@@ -1,0 +1,43 @@
+{
+  "required" : [ "userUtterance" ],
+  "unevaluatedProperties" : false,
+  "properties" : {
+    "userUtterance" : {
+      "title" : "User Utterance",
+      "description" : "The raw natural-language segment request from the user.",
+      "lightning:type" : "lightning__textType",
+      "lightning:isPII" : false,
+      "copilotAction:isUserInput" : false
+    },
+    "dataspace" : {
+      "title" : "Dataspace",
+      "description" : "Optional. Scopes the DMO catalog to a data space.",
+      "lightning:type" : "lightning__textType",
+      "lightning:isPII" : false,
+      "copilotAction:isUserInput" : false
+    },
+    "providedEntity" : {
+      "title" : "Provided Entity",
+      "description" : "Optional. An explicit segment-on entity hint (apiName or label).",
+      "lightning:type" : "lightning__textType",
+      "lightning:isPII" : false,
+      "copilotAction:isUserInput" : false
+    },
+    "userSelection" : {
+      "title" : "User Selection",
+      "description" : "Optional. On a disambiguation turn, the apiName the user picked from candidatesJson.",
+      "lightning:type" : "lightning__textType",
+      "lightning:isPII" : false,
+      "copilotAction:isUserInput" : false
+    },
+    "previousResponseId" : {
+      "title" : "Previous Response Id",
+      "description" : "Optional. Shared LLM session id; pass it back to continue the same conversation across segment-builder actions.",
+      "lightning:type" : "lightning__textType",
+      "lightning:isPII" : false,
+      "copilotAction:isUserInput" : false
+    }
+  },
+  "lightning:type" : "lightning__objectType",
+  "lightning:textIndexed" : true
+}

@@ -1,0 +1,170 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<GenAiPlannerBundle xmlns="http://soap.sforce.com/2006/04/metadata">
+    <description>Helps Coral Cloud employees to work on customers enquiries.</description>
+    <localActionLinks>
+        <genAiFunctionName>AnswerQuestionsWithKnowledge_16jg500000150Ob</genAiFunctionName>
+    </localActionLinks>
+    <localTopicLinks>
+        <genAiPluginName>Customer_Service_Assistant_16jg500000150Ob</genAiPluginName>
+    </localTopicLinks>
+    <localTopics>
+        <fullName>Customer_Service_Assistant_16jg500000150Ob</fullName>
+        <canEscalate>false</canEscalate>
+        <description>Engages and interacts with the user about any request related to the resort. This could be tasks such as identify and summarize records, answer queries, aggregate data, find and query objects, update records, or drafting and refining emails.</description>
+        <developerName>Customer_Service_Assistant_16jg500000150Ob</developerName>
+        <genAiPluginInstructions>
+            <description>When issuing resort credits to more than one contact, use the Bulk Issue Credit action.. When generating a personalized schedule, never ask for the user preferences.Use the &apos;Get Customer from Email or Membership Number&apos; action to identify the customer when booking, scheduling or issuing credit to a single customer.  Use the &apos;Get Customer from Email or Membership Number&apos; action to identify the customer when booking, scheduling or issuing credit to a single customer.Do not display or request record IDs apart from membership numbers. Decline to provide weather information if the provided date is today or before today.</description>
+            <developerName>instruction_checkweather</developerName>
+            <language>en_US</language>
+            <masterLabel>instruction_checkweather</masterLabel>
+            <sortOrder>0</sortOrder>
+        </genAiPluginInstructions>
+        <language>en_US</language>
+        <localActionLinks>
+            <functionName>Check_Weather_179g5000001dSjp</functionName>
+        </localActionLinks>
+        <localActionLinks>
+            <functionName>GetRecordDetails_179g5000001dSjp</functionName>
+        </localActionLinks>
+        <localActionLinks>
+            <functionName>Issue_Bulk_Resort_Credits_179g5000001dSjp</functionName>
+        </localActionLinks>
+        <localActionLinks>
+            <functionName>Issue_Resort_Credit_179g5000001dSjp</functionName>
+        </localActionLinks>
+        <localActionLinks>
+            <functionName>QueryRecords_179g5000001dSjp</functionName>
+        </localActionLinks>
+        <localActionLinks>
+            <functionName>SummarizeRecord_179g5000001dSjp</functionName>
+        </localActionLinks>
+        <localActionLinks>
+            <functionName>Get_Customer_From_Email_or_Membership_Number_179g5000001dSjp</functionName>
+        </localActionLinks>
+        <localActionLinks>
+            <functionName>Generate_Personalized_Schedule_EA_179g5000001dSjp</functionName>
+        </localActionLinks>
+        <localActions>
+            <fullName>QueryRecords_179g5000001dSjp</fullName>
+            <description>Finds and retrieves Salesforce CRM records based on user input and specific conditions, such as field values. This action automatically identifies the correct records and object type. e.g. &apos;Find all open opportunities created in the last 5 days sorted by created date.&apos;</description>
+            <developerName>QueryRecords_179g5000001dSjp</developerName>
+            <invocationTarget>queryRecords</invocationTarget>
+            <invocationTargetType>standardInvocableAction</invocationTargetType>
+            <isConfirmationRequired>false</isConfirmationRequired>
+            <isIncludeInProgressIndicator>true</isIncludeInProgressIndicator>
+            <localDeveloperName>QueryRecords</localDeveloperName>
+            <masterLabel>Query Records</masterLabel>
+            <source>EmployeeCopilot__QueryRecords</source>
+        </localActions>
+        <localActions>
+            <fullName>Issue_Resort_Credit_179g5000001dSjp</fullName>
+            <description>Issue a resort credit for a Contact</description>
+            <developerName>Issue_Resort_Credit_179g5000001dSjp</developerName>
+            <invocationTarget>tubot__Issue_Resort_Credit</invocationTarget>
+            <invocationTargetType>flow</invocationTargetType>
+            <isConfirmationRequired>false</isConfirmationRequired>
+            <isIncludeInProgressIndicator>true</isIncludeInProgressIndicator>
+            <localDeveloperName>Issue_Resort_Credit</localDeveloperName>
+            <masterLabel>Issue Resort Credit</masterLabel>
+            <progressIndicatorMessage>Issuing resort credit...</progressIndicatorMessage>
+            <source>tubot__Issue_Resort_Credit</source>
+        </localActions>
+        <localActions>
+            <fullName>Get_Customer_From_Email_or_Membership_Number_179g5000001dSjp</fullName>
+            <description>Get the contact record associated to a customer from their email or membership number</description>
+            <developerName>Get_Customer_From_Email_or_Membership_Number_179g5000001dSjp</developerName>
+            <invocationTarget>tubot__Get_Customer_From_Email_or_Membership_Number</invocationTarget>
+            <invocationTargetType>flow</invocationTargetType>
+            <isConfirmationRequired>false</isConfirmationRequired>
+            <isIncludeInProgressIndicator>true</isIncludeInProgressIndicator>
+            <localDeveloperName>Get_Customer_From_Email_or_Membership_Number</localDeveloperName>
+            <masterLabel>Get Customer From Email or Membership Number</masterLabel>
+            <progressIndicatorMessage>Finding customer record...</progressIndicatorMessage>
+            <source>tubot__Get_Customer_From_Email_or_Membership_Number</source>
+        </localActions>
+        <localActions>
+            <fullName>SummarizeRecord_179g5000001dSjp</fullName>
+            <description>Summarizes a single Salesforce CRM record. You must call summarizeRecord only if the user explicitly asks for a summary (e.g: &apos;Summary&apos;, &apos;Recap&apos;, &apos;Highlights&apos;). This action should be called only when there isn&apos;t a more specific summarization action.</description>
+            <developerName>SummarizeRecord_179g5000001dSjp</developerName>
+            <invocationTarget>getRecordSummarizationPrompt</invocationTarget>
+            <invocationTargetType>standardInvocableAction</invocationTargetType>
+            <isConfirmationRequired>false</isConfirmationRequired>
+            <isIncludeInProgressIndicator>true</isIncludeInProgressIndicator>
+            <localDeveloperName>SummarizeRecord</localDeveloperName>
+            <masterLabel>Summarize Record</masterLabel>
+            <progressIndicatorMessage>Summarizing</progressIndicatorMessage>
+            <source>EmployeeCopilot__SummarizeRecord</source>
+        </localActions>
+        <localActions>
+            <fullName>Check_Weather_179g5000001dSjp</fullName>
+            <description>Check weather at Coral Cloud Resorts at a specific date. The date must be in the future, not today or earlier.</description>
+            <developerName>Check_Weather_179g5000001dSjp</developerName>
+            <invocationTarget>tubot__CheckWeather</invocationTarget>
+            <invocationTargetType>apex</invocationTargetType>
+            <isConfirmationRequired>false</isConfirmationRequired>
+            <isIncludeInProgressIndicator>true</isIncludeInProgressIndicator>
+            <localDeveloperName>Check_Weather</localDeveloperName>
+            <masterLabel>Check Weather</masterLabel>
+            <progressIndicatorMessage>Retrieving weather...</progressIndicatorMessage>
+            <source>tubot__Check_Weather</source>
+        </localActions>
+        <localActions>
+            <fullName>Issue_Bulk_Resort_Credits_179g5000001dSjp</fullName>
+            <description>Issue resort credits for one of multiple contacts identified by an array of Contact Ids.</description>
+            <developerName>Issue_Bulk_Resort_Credits_179g5000001dSjp</developerName>
+            <invocationTarget>tubot__Issue_Bulk_Resort_Credits</invocationTarget>
+            <invocationTargetType>flow</invocationTargetType>
+            <isConfirmationRequired>false</isConfirmationRequired>
+            <isIncludeInProgressIndicator>true</isIncludeInProgressIndicator>
+            <localDeveloperName>Issue_Bulk_Resort_Credits</localDeveloperName>
+            <masterLabel>Issue Bulk Resort Credits</masterLabel>
+            <progressIndicatorMessage>Issuing a batch of resort credits...</progressIndicatorMessage>
+            <source>tubot__Issue_Bulk_Resort_Credits</source>
+        </localActions>
+        <localActions>
+            <fullName>GetRecordDetails_179g5000001dSjp</fullName>
+            <description>Generates a text blob containing record details, including object fields and values and records from related lists.</description>
+            <developerName>GetRecordDetails_179g5000001dSjp</developerName>
+            <invocationTarget>getDataForGrounding</invocationTarget>
+            <invocationTargetType>standardInvocableAction</invocationTargetType>
+            <isConfirmationRequired>false</isConfirmationRequired>
+            <isIncludeInProgressIndicator>true</isIncludeInProgressIndicator>
+            <localDeveloperName>GetRecordDetails</localDeveloperName>
+            <masterLabel>Get Record Details</masterLabel>
+            <progressIndicatorMessage>Getting details</progressIndicatorMessage>
+            <source>EmployeeCopilot__GetRecordDetails</source>
+        </localActions>
+        <localActions>
+            <fullName>Generate_Personalized_Schedule_EA_179g5000001dSjp</fullName>
+            <description>Generate a personalized schedule that includes the time and location of resort experiences that are available today, and that match the guest&apos;s interests.</description>
+            <developerName>Generate_Personalized_Schedule_EA_179g5000001dSjp</developerName>
+            <invocationTarget>tubot__Generate_Personalized_Schedule</invocationTarget>
+            <invocationTargetType>generatePromptResponse</invocationTargetType>
+            <isConfirmationRequired>false</isConfirmationRequired>
+            <isIncludeInProgressIndicator>true</isIncludeInProgressIndicator>
+            <localDeveloperName>Generate_Personalized_Schedule_EA</localDeveloperName>
+            <masterLabel>Generate Personalized Schedule (EA)</masterLabel>
+            <progressIndicatorMessage>Generating personalized schedule...</progressIndicatorMessage>
+            <source>tubot__Generate_Personalized_Schedule_EA</source>
+        </localActions>
+        <localDeveloperName>Customer_Service_Assistant</localDeveloperName>
+        <masterLabel>Customer Service Assistant</masterLabel>
+        <pluginType>Topic</pluginType>
+        <scope>Your role is to assist a Customer Service Representative in supporting guests with inquiries about reservations and experiences available at the hotel.</scope>
+    </localTopics>
+    <masterLabel>Coral Cloud Employee Agent</masterLabel>
+    <plannerActions>
+        <fullName>AnswerQuestionsWithKnowledge_16jg500000150Ob</fullName>
+        <description>Answers questions about company policies and procedures, troubleshooting steps, or product information. For example: “What is your return policy?” “How do I fix an issue?” or “What features does a product have?”</description>
+        <developerName>AnswerQuestionsWithKnowledge_16jg500000150Ob</developerName>
+        <invocationTarget>streamKnowledgeSearch</invocationTarget>
+        <invocationTargetType>standardInvocableAction</invocationTargetType>
+        <isConfirmationRequired>false</isConfirmationRequired>
+        <isIncludeInProgressIndicator>true</isIncludeInProgressIndicator>
+        <localDeveloperName>AnswerQuestionsWithKnowledge</localDeveloperName>
+        <masterLabel>Answer Questions with Knowledge</masterLabel>
+        <progressIndicatorMessage>Getting answers</progressIndicatorMessage>
+        <source>EmployeeCopilot__AnswerQuestionsWithKnowledge</source>
+    </plannerActions>
+    <plannerType>AiCopilot__ReAct</plannerType>
+</GenAiPlannerBundle>

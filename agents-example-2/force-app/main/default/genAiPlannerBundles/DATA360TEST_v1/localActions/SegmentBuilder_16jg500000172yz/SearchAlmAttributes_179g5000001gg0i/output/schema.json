@@ -1,0 +1,55 @@
+{
+  "unevaluatedProperties" : false,
+  "properties" : {
+    "status" : {
+      "title" : "Status",
+      "description" : "RESOLVED, NEEDS_USER_INPUT, or ERROR.",
+      "lightning:type" : "lightning__textType",
+      "lightning:isPII" : false,
+      "copilotAction:isDisplayable" : false,
+      "copilotAction:isUsedByPlanner" : false
+    },
+    "resultJson" : {
+      "title" : "Result Json",
+      "description" : "JSON 'attributes' map (dmoApiName -> {category, relevantAttributes[]}) when RESOLVED; working concepts + refs on a NEEDS_USER_INPUT turn.",
+      "lightning:type" : "lightning__textType",
+      "lightning:isPII" : false,
+      "copilotAction:isDisplayable" : false,
+      "copilotAction:isUsedByPlanner" : false
+    },
+    "question" : {
+      "title" : "Question",
+      "description" : "Question to present to the user (when NEEDS_USER_INPUT); planner-visible so it is phrased per the agent's tone.",
+      "lightning:type" : "lightning__textType",
+      "lightning:isPII" : false,
+      "copilotAction:isDisplayable" : false,
+      "copilotAction:isUsedByPlanner" : true
+    },
+    "candidatesJson" : {
+      "title" : "Candidates Json",
+      "description" : "JSON array of candidate DMO+attribute options (when NEEDS_USER_INPUT); planner-visible so the user's pick maps to 'ref=dmoApiName.attributeApiName'.",
+      "lightning:type" : "lightning__textType",
+      "lightning:isPII" : false,
+      "copilotAction:isDisplayable" : false,
+      "copilotAction:isUsedByPlanner" : true
+    },
+    "nextStep" : {
+      "title" : "Next Step",
+      "description" : "The next state-machine step: 'map_conditions' when RESOLVED, 'extract_conditions' on an attribute override, else 'search_attributes'.",
+      "lightning:type" : "lightning__textType",
+      "lightning:isPII" : false,
+      "copilotAction:isDisplayable" : false,
+      "copilotAction:isUsedByPlanner" : false
+    },
+    "rewrittenUtterance" : {
+      "title" : "Rewritten Utterance",
+      "description" : "On an attribute override, the rewritten request to re-run ExtractConditions with; empty otherwise.",
+      "lightning:type" : "lightning__textType",
+      "lightning:isPII" : false,
+      "copilotAction:isDisplayable" : false,
+      "copilotAction:isUsedByPlanner" : false
+    }
+  },
+  "lightning:type" : "lightning__objectType",
+  "lightning:textIndexed" : true
+}

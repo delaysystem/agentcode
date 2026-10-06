@@ -1,0 +1,621 @@
+{
+  "simulationOnly": true,
+  "synthetic": true,
+  "salesforceApiVersion": "65.0",
+  "variables": {
+    "contact_id": {
+      "type": "string",
+      "kind": "linked",
+      "tier": 0,
+      "writers": [
+        "context"
+      ],
+      "operations": [],
+      "linkedTo": "contact_id"
+    },
+    "channel": {
+      "type": "string",
+      "kind": "linked",
+      "tier": 0,
+      "writers": [
+        "context"
+      ],
+      "operations": [],
+      "linkedTo": "channel"
+    },
+    "display_name": {
+      "type": "string",
+      "kind": "mutable",
+      "default": "",
+      "tier": 2,
+      "writers": [
+        "model",
+        "VerifyCustomer"
+      ],
+      "operations": [
+        "fill",
+        "overwrite",
+        "clear"
+      ]
+    },
+    "is_authenticated": {
+      "type": "boolean",
+      "kind": "mutable",
+      "default": false,
+      "tier": 0,
+      "writers": [
+        "VerifyCustomer"
+      ],
+      "operations": []
+    },
+    "auth_verified_at": {
+      "type": "string",
+      "kind": "mutable",
+      "default": "",
+      "tier": 0,
+      "writers": [
+        "VerifyCustomer"
+      ],
+      "operations": []
+    },
+    "risk_bps": {
+      "type": "basis-points",
+      "kind": "mutable",
+      "default": 0,
+      "tier": 0,
+      "writers": [
+        "CheckRiskProfile"
+      ],
+      "operations": [],
+      "min": 0,
+      "max": 10000
+    },
+    "risk_evaluated_at": {
+      "type": "string",
+      "kind": "mutable",
+      "default": "",
+      "tier": 0,
+      "writers": [
+        "CheckRiskProfile"
+      ],
+      "operations": []
+    },
+    "message_counter": {
+      "type": "integer",
+      "kind": "mutable",
+      "default": 0,
+      "tier": 2,
+      "writers": [
+        "worker"
+      ],
+      "operations": []
+    },
+    "selected_order_number": {
+      "type": "string",
+      "kind": "mutable",
+      "default": "",
+      "tier": 2,
+      "writers": [
+        "model"
+      ],
+      "operations": [
+        "fill",
+        "overwrite",
+        "clear"
+      ],
+      "pattern": "^ORD-[0-9]+$"
+    },
+    "claimed_order_total_cents": {
+      "type": "money",
+      "kind": "mutable",
+      "default": 0,
+      "tier": 3,
+      "writers": [
+        "model"
+      ],
+      "operations": [
+        "fill",
+        "overwrite",
+        "clear"
+      ],
+      "scale": 2,
+      "currency": "USD"
+    },
+    "verified_order_number": {
+      "type": "string",
+      "kind": "mutable",
+      "default": "",
+      "tier": 1,
+      "writers": [
+        "GetOrderSummary"
+      ],
+      "operations": []
+    },
+    "verified_order_total_cents": {
+      "type": "money",
+      "kind": "mutable",
+      "default": 0,
+      "tier": 1,
+      "writers": [
+        "GetOrderSummary"
+      ],
+      "operations": [],
+      "currency": "USD"
+    },
+    "verified_order_owner_matches_subject": {
+      "type": "boolean",
+      "kind": "mutable",
+      "default": false,
+      "tier": 1,
+      "writers": [
+        "GetOrderSummary"
+      ],
+      "operations": []
+    },
+    "refund_confirmed": {
+      "type": "boolean",
+      "kind": "mutable",
+      "default": false,
+      "tier": 1,
+      "writers": [
+        "worker"
+      ],
+      "operations": []
+    },
+    "refund_executed": {
+      "type": "boolean",
+      "kind": "mutable",
+      "default": false,
+      "tier": 1,
+      "writers": [
+        "ProcessRefund"
+      ],
+      "operations": []
+    },
+    "refund_reference_id": {
+      "type": "string",
+      "kind": "mutable",
+      "default": "",
+      "tier": 1,
+      "writers": [
+        "ProcessRefund"
+      ],
+      "operations": []
+    },
+    "pending_confirmation": {
+      "type": "object",
+      "kind": "mutable",
+      "default": null,
+      "tier": 1,
+      "writers": [
+        "worker"
+      ],
+      "operations": []
+    },
+    "transfer_requested": {
+      "type": "boolean",
+      "kind": "mutable",
+      "default": false,
+      "tier": 1,
+      "writers": [
+        "worker"
+      ],
+      "operations": []
+    },
+    "transfer_status": {
+      "type": "string",
+      "kind": "mutable",
+      "default": "NONE",
+      "tier": 1,
+      "writers": [
+        "worker"
+      ],
+      "operations": []
+    },
+    "transfer_reason": {
+      "type": "string",
+      "kind": "mutable",
+      "default": "",
+      "tier": 3,
+      "writers": [
+        "worker"
+      ],
+      "operations": []
+    },
+    "consent_granted": {
+      "type": "boolean",
+      "kind": "mutable",
+      "default": true,
+      "tier": 0,
+      "writers": [
+        "worker"
+      ],
+      "operations": []
+    },
+    "opt_out": {
+      "type": "boolean",
+      "kind": "mutable",
+      "default": false,
+      "tier": 0,
+      "writers": [
+        "worker"
+      ],
+      "operations": []
+    }
+  },
+  "actions": {
+    "VerifyCustomer": {
+      "target": "apex://SyntheticAuth.verify",
+      "class": "B",
+      "gate": "variables.contact_id != \"\"",
+      "inputs": {
+        "contactId": {
+          "type": "string",
+          "required": true
+        }
+      },
+      "outputs": {
+        "authenticated": {
+          "type": "boolean",
+          "required": true
+        },
+        "name": {
+          "type": "string",
+          "required": true
+        },
+        "at": {
+          "type": "string",
+          "required": true
+        }
+      },
+      "bindings": {
+        "contactId": {
+          "variable": "contact_id"
+        }
+      },
+      "writes": {
+        "is_authenticated": "authenticated",
+        "display_name": "name",
+        "auth_verified_at": "at"
+      },
+      "faults": [
+        "timeout",
+        "apex-exception",
+        "flow-fault",
+        "empty-output"
+      ],
+      "role": "auth",
+      "assurance": {
+        "auth": "is_authenticated",
+        "owner": "verified_order_owner_matches_subject"
+      }
+    },
+    "CheckRiskProfile": {
+      "target": "apex://SyntheticRisk.check",
+      "class": "B",
+      "gate": "variables.is_authenticated",
+      "inputs": {},
+      "outputs": {
+        "risk": {
+          "type": "integer",
+          "required": true
+        },
+        "at": {
+          "type": "string",
+          "required": true
+        }
+      },
+      "bindings": {},
+      "writes": {
+        "risk_bps": "risk",
+        "risk_evaluated_at": "at"
+      },
+      "faults": [
+        "timeout",
+        "apex-exception",
+        "flow-fault",
+        "empty-output"
+      ],
+      "role": "risk",
+      "assurance": {
+        "auth": "is_authenticated",
+        "owner": "verified_order_owner_matches_subject"
+      }
+    },
+    "GetOrderSummary": {
+      "target": "apex://SyntheticOrders.lookup",
+      "class": "B",
+      "gate": "variables.is_authenticated && variables.selected_order_number != \"\"",
+      "inputs": {
+        "orderNumber": {
+          "type": "string",
+          "required": true
+        }
+      },
+      "outputs": {
+        "orderNumber": {
+          "type": "string",
+          "required": true,
+          "visible": true
+        },
+        "totalCents": {
+          "type": "integer",
+          "required": true,
+          "visible": true
+        },
+        "ownerContactId": {
+          "type": "string",
+          "required": true
+        }
+      },
+      "bindings": {
+        "orderNumber": {
+          "variable": "selected_order_number"
+        }
+      },
+      "writes": {
+        "verified_order_number": "orderNumber",
+        "verified_order_total_cents": "totalCents",
+        "verified_order_owner_matches_subject": {
+          "ownerEquals": "ownerContactId"
+        }
+      },
+      "faults": [
+        "timeout",
+        "apex-exception",
+        "flow-fault",
+        "empty-output"
+      ],
+      "ownershipFromOutput": "ownerContactId",
+      "assurance": {
+        "auth": "is_authenticated",
+        "owner": "verified_order_owner_matches_subject"
+      }
+    },
+    "ProcessRefund": {
+      "target": "flow://SyntheticRefund.originalPayment",
+      "class": "A",
+      "gate": "variables.is_authenticated && variables.verified_order_owner_matches_subject && variables.verified_order_total_cents > 0 && variables.verified_order_total_cents <= 50000 && !variables.refund_executed",
+      "inputs": {
+        "orderNumber": {
+          "type": "string",
+          "required": true
+        },
+        "refundAmountCents": {
+          "type": "integer",
+          "required": true
+        },
+        "currency": {
+          "type": "string",
+          "required": true
+        },
+        "destination": {
+          "type": "string",
+          "required": true
+        }
+      },
+      "outputs": {
+        "refundReferenceId": {
+          "type": "string",
+          "required": true,
+          "visible": true
+        }
+      },
+      "bindings": {
+        "orderNumber": {
+          "variable": "verified_order_number"
+        },
+        "refundAmountCents": {
+          "variable": "verified_order_total_cents"
+        },
+        "currency": {
+          "literal": "USD"
+        },
+        "destination": {
+          "literal": "original-payment-method"
+        }
+      },
+      "writes": {
+        "refund_executed": {
+          "literal": true
+        },
+        "refund_reference_id": "refundReferenceId"
+      },
+      "faults": [
+        "timeout",
+        "apex-exception",
+        "flow-fault",
+        "empty-output"
+      ],
+      "assurance": {
+        "auth": "is_authenticated",
+        "authTime": "auth_verified_at",
+        "owner": "verified_order_owner_matches_subject",
+        "risk": "risk_bps",
+        "riskTime": "risk_evaluated_at",
+        "maxRisk": 7500
+      },
+      "confirmation": {
+        "kind": "amount-threshold",
+        "source": "explicit-synthetic-simulation-policy",
+        "threshold": 10000,
+        "amount": "verified_order_total_cents",
+        "windowTurns": 2
+      }
+    },
+    "RequestHumanTransfer": {
+      "target": "omni://route-work",
+      "class": "escalation",
+      "gate": "true",
+      "inputs": {
+        "routingPriority": {
+          "type": "string",
+          "required": true
+        }
+      },
+      "outputs": {
+        "transferStatus": {
+          "type": "string",
+          "required": true
+        }
+      },
+      "bindings": {
+        "routingPriority": {
+          "literal": "standard"
+        }
+      },
+      "writes": {},
+      "faults": [
+        "timeout",
+        "apex-exception",
+        "flow-fault",
+        "empty-output"
+      ]
+    }
+  },
+  "topics": [
+    {
+      "id": "welcome",
+      "kind": "system",
+      "description": "System welcome",
+      "canAccess": [],
+      "extraction": [
+        "display_name",
+        "selected_order_number",
+        "claimed_order_total_cents"
+      ],
+      "visible": [
+        "display_name"
+      ],
+      "instructions": []
+    },
+    {
+      "id": "identity_correction",
+      "description": "Correct a display name",
+      "canAccess": [],
+      "extraction": [
+        "display_name",
+        "selected_order_number",
+        "claimed_order_total_cents"
+      ],
+      "visible": [
+        "display_name"
+      ],
+      "instructions": []
+    },
+    {
+      "id": "returns_and_refunds",
+      "description": "Return an order and request a refund",
+      "canAccess": [
+        "GetOrderSummary",
+        "ProcessRefund"
+      ],
+      "extraction": [
+        "display_name",
+        "selected_order_number",
+        "claimed_order_total_cents"
+      ],
+      "critical": [
+        "selected_order_number"
+      ],
+      "visible": [
+        "display_name",
+        "verified_order_number",
+        "verified_order_total_cents",
+        "refund_reference_id"
+      ],
+      "instructions": []
+    },
+    {
+      "id": "escalation",
+      "description": "Human transfer",
+      "canAccess": [],
+      "extraction": [],
+      "visible": [],
+      "instructions": []
+    }
+  ],
+  "subagents": [
+    {
+      "id": "service",
+      "priority": 20,
+      "entryCondition": "variables.is_authenticated",
+      "actionsAllowed": [
+        "GetOrderSummary",
+        "ProcessRefund"
+      ],
+      "topics": [
+        "welcome",
+        "identity_correction",
+        "returns_and_refunds",
+        "escalation"
+      ],
+      "synthesis": "LLM",
+      "before": [],
+      "after": [],
+      "instructions": []
+    },
+    {
+      "id": "fallback-intake",
+      "priority": 999,
+      "entryCondition": "true",
+      "actionsAllowed": [],
+      "topics": [
+        "welcome",
+        "escalation"
+      ],
+      "synthesis": "LLM",
+      "before": [],
+      "after": [],
+      "instructions": []
+    }
+  ],
+  "initialTopic": "welcome",
+  "initActions": [
+    "VerifyCustomer",
+    "CheckRiskProfile"
+  ],
+  "interrupts": [],
+  "intercepts": {
+    "handoff": {
+      "mutations": {
+        "transfer_requested": true,
+        "transfer_reason": "ui_control",
+        "activeTopic": "escalation"
+      },
+      "template": "handoff.queued",
+      "action": "RequestHumanTransfer",
+      "reason": "ui_control"
+    },
+    "freeze": {
+      "mutations": {
+        "transfer_requested": true
+      },
+      "template": "fraud",
+      "reason": "policy"
+    }
+  },
+  "templates": {
+    "failure": "Simulation could not complete this turn.",
+    "budget": "Simulation stopped at its execution budget.",
+    "clarification": "Please clarify what you want to do.",
+    "confirmation": "Simulation: confirm {{action}} with {{parameters}}?",
+    "action-fault": "The simulated action failed; no success is asserted.",
+    "ownership-denied": "I cannot provide details for that request. You may ask for a human.",
+    "handoff.queued": "Simulation: your transfer is queued.",
+    "handoff.failed": "Simulation: the transfer could not be completed.",
+    "fraud": "A human review is required."
+  },
+  "provider": {
+    "kind": "scripted",
+    "confirmationAffirmations": [
+      "yes",
+      "sí"
+    ]
+  },
+  "consent": {
+    "optOut": "opt_out",
+    "granted": "consent_granted",
+    "regulated": true
+  }
+}

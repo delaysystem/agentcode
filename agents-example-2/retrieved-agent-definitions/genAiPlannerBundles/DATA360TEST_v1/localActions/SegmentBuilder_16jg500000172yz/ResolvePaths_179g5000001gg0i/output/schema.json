@@ -1,0 +1,63 @@
+{
+  "unevaluatedProperties" : false,
+  "properties" : {
+    "status" : {
+      "title" : "Status",
+      "description" : "RESOLVED, NEEDS_USER_INPUT, or ERROR.",
+      "lightning:type" : "lightning__textType",
+      "lightning:isPII" : false,
+      "copilotAction:isDisplayable" : false,
+      "copilotAction:isUsedByPlanner" : true
+    },
+    "resultJson" : {
+      "title" : "Result Json",
+      "description" : "JSON with 'pathMappings' when RESOLVED.",
+      "lightning:type" : "lightning__textType",
+      "lightning:isPII" : false,
+      "copilotAction:isDisplayable" : false,
+      "copilotAction:isUsedByPlanner" : true
+    },
+    "conditionMappingsJson" : {
+      "title" : "Condition Mappings Json",
+      "description" : "The (possibly rewritten) conditionMappings: direct comparisons the user chose to aggregate are converted into count>=1 aggregations. Threaded on to GenerateSegmentDsl.",
+      "lightning:type" : "lightning__textType",
+      "lightning:isPII" : false,
+      "copilotAction:isDisplayable" : false,
+      "copilotAction:isUsedByPlanner" : true
+    },
+    "question" : {
+      "title" : "Question",
+      "description" : "Question to present to the user (when NEEDS_USER_INPUT).",
+      "lightning:type" : "lightning__textType",
+      "lightning:isPII" : false,
+      "copilotAction:isDisplayable" : false,
+      "copilotAction:isUsedByPlanner" : true
+    },
+    "candidatesJson" : {
+      "title" : "Candidates Json",
+      "description" : "JSON array of unreachable DMOs; for one needing aggregation, each entry has 'ref', 'filterDmo' and 'aggregationCandidates' (the entities to count).",
+      "lightning:type" : "lightning__textType",
+      "lightning:isPII" : false,
+      "copilotAction:isDisplayable" : false,
+      "copilotAction:isUsedByPlanner" : true
+    },
+    "previousResponseId" : {
+      "title" : "Previous Response Id",
+      "description" : "Shared LLM session id, threaded back on the next turn.",
+      "lightning:type" : "lightning__textType",
+      "lightning:isPII" : false,
+      "copilotAction:isDisplayable" : false,
+      "copilotAction:isUsedByPlanner" : true
+    },
+    "nextStep" : {
+      "title" : "Next Step",
+      "description" : "The next state-machine step: 'add_to_canvas' when RESOLVED, else 'resolve_paths'.",
+      "lightning:type" : "lightning__textType",
+      "lightning:isPII" : false,
+      "copilotAction:isDisplayable" : false,
+      "copilotAction:isUsedByPlanner" : true
+    }
+  },
+  "lightning:type" : "lightning__objectType",
+  "lightning:textIndexed" : true
+}

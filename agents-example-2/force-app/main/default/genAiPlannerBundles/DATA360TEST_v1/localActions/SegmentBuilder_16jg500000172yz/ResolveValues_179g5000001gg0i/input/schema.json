@@ -1,0 +1,57 @@
+{
+  "required" : [ "conditionMappingsJson", "segmentOnEntity" ],
+  "unevaluatedProperties" : false,
+  "properties" : {
+    "userUtterance" : {
+      "title" : "User Utterance",
+      "description" : "The raw natural-language segment request from the user.",
+      "lightning:type" : "lightning__textType",
+      "lightning:isPII" : false,
+      "copilotAction:isUserInput" : false
+    },
+    "conditionMappingsJson" : {
+      "title" : "Condition Mappings Json",
+      "description" : "The conditionMappings produced by MapConditions (each leaf has operator + value).",
+      "lightning:type" : "lightning__textType",
+      "lightning:isPII" : false,
+      "copilotAction:isUserInput" : false
+    },
+    "segmentOnEntity" : {
+      "title" : "Segment On Entity",
+      "description" : "The resolved segment-on DMO api name.",
+      "lightning:type" : "lightning__textType",
+      "lightning:isPII" : false,
+      "copilotAction:isUserInput" : false
+    },
+    "dataspace" : {
+      "title" : "Dataspace",
+      "description" : "Optional. Scopes metadata lookups to a data space.",
+      "lightning:type" : "lightning__textType",
+      "lightning:isPII" : false,
+      "copilotAction:isUserInput" : false
+    },
+    "userSelection" : {
+      "title" : "User Selection",
+      "description" : "Optional. On a follow-up turn, the user's answers as semicolon-separated 'ref=value' pairs.",
+      "lightning:type" : "lightning__textType",
+      "lightning:isPII" : false,
+      "copilotAction:isUserInput" : false
+    },
+    "priorMappingsJson" : {
+      "title" : "Prior Mappings Json",
+      "description" : "Optional. The conditionMappings + pendingRefs from the prior turn; used to apply the user's answers deterministically.",
+      "lightning:type" : "lightning__textType",
+      "lightning:isPII" : false,
+      "copilotAction:isUserInput" : false
+    },
+    "selectedCisJson" : {
+      "title" : "Selected Cis Json",
+      "description" : "Optional. The calculated insights from SelectMappingDmos; a measure that does not roll up requires a value for every filterable dimension.",
+      "lightning:type" : "lightning__textType",
+      "lightning:isPII" : false,
+      "copilotAction:isUserInput" : false
+    }
+  },
+  "lightning:type" : "lightning__objectType",
+  "lightning:textIndexed" : true
+}

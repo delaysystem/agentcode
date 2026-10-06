@@ -1,0 +1,39 @@
+{
+  "unevaluatedProperties" : false,
+  "properties" : {
+    "status" : {
+      "title" : "Status",
+      "description" : "RESOLVED or ERROR.",
+      "lightning:type" : "lightning__textType",
+      "lightning:isPII" : false,
+      "copilotAction:isDisplayable" : false,
+      "copilotAction:isUsedByPlanner" : true
+    },
+    "generatedFilters" : {
+      "title" : "Generated Filters",
+      "description" : "The finalized segment filter DSL JSON to add to the canvas; empty when the request only removes members, so the segment's existing include criteria is left untouched.",
+      "lightning:type" : "lightning__textType",
+      "lightning:isPII" : false,
+      "copilotAction:isDisplayable" : false,
+      "copilotAction:isUsedByPlanner" : true
+    },
+    "generatedExcludeFilters" : {
+      "title" : "Generated Exclude Filters",
+      "description" : "The finalized negated (exclude) filter DSL JSON; empty when there are no exclusions.",
+      "lightning:type" : "lightning__textType",
+      "lightning:isPII" : false,
+      "copilotAction:isDisplayable" : false,
+      "copilotAction:isUsedByPlanner" : true
+    },
+    "nextStep" : {
+      "title" : "Next Step",
+      "description" : "'done' when the DSL is generated.",
+      "lightning:type" : "lightning__textType",
+      "lightning:isPII" : false,
+      "copilotAction:isDisplayable" : false,
+      "copilotAction:isUsedByPlanner" : true
+    }
+  },
+  "lightning:type" : "lightning__objectType",
+  "lightning:textIndexed" : true
+}

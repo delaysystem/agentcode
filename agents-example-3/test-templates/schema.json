@@ -1,0 +1,145 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "AgentScriptDebugTemplate",
+  "description": "Schema for Agentforce AgentScript debugging and testing templates",
+  "type": "object",
+  "required": [
+    "id",
+    "name",
+    "agentFile",
+    "description",
+    "initialState",
+    "testExecution",
+    "expectedTriggers"
+  ],
+  "properties": {
+    "id": {
+      "type": "string",
+      "description": "Unique identifier for this test template"
+    },
+    "name": {
+      "type": "string",
+      "description": "Display name of the agent or template"
+    },
+    "agentFile": {
+      "type": "string",
+      "description": "Path to the target agent or template file relative to workspace root"
+    },
+    "description": {
+      "type": "string",
+      "description": "Summary of the debugging scenario being tested"
+    },
+    "category": {
+      "type": "string",
+      "description": "Category or topic of the test scenario"
+    },
+    "initialState": {
+      "type": "object",
+      "required": ["currentSubagent", "variables", "conversation"],
+      "properties": {
+        "currentSubagent": {
+          "type": "string",
+          "description": "Active subagent before the test turn starts"
+        },
+        "variables": {
+          "type": "object",
+          "description": "Initial variable state including linked and mutable variables"
+        },
+        "conversation": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": ["role", "content"],
+            "properties": {
+              "role": { "type": "string", "enum": ["user", "assistant", "system"] },
+              "content": { "type": "string" }
+            }
+          },
+          "description": "Prior conversational history setting up session context"
+        }
+      }
+    },
+    "testExecution": {
+      "type": "object",
+      "required": ["userInput"],
+      "properties": {
+        "userInput": {
+          "type": "string",
+          "description": "Test input utterance sent by the human user"
+        },
+        "actionFixtures": {
+          "type": "object",
+          "description": "Mock outputs for external flow, Apex, or knowledge base actions"
+        }
+      }
+    },
+    "expectedTriggers": {
+      "type": "object",
+      "required": ["targetSubagent", "subagentHistory", "actionCalls", "stateMutations", "llmPrompt"],
+      "properties": {
+        "targetSubagent": {
+          "type": "string",
+          "description": "Subagent expected to handle or conclude this turn"
+        },
+        "subagentHistory": {
+          "type": "array",
+          "items": { "type": "string" },
+          "description": "Path of subagents traversed during this turn"
+        },
+        "actionCalls": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": ["name", "target", "inputs"],
+            "properties": {
+              "name": { "type": "string" },
+              "target": { "type": "string" },
+              "inputs": { "type": "object" },
+              "expectedOutputs": { "type": "object" }
+            }
+          },
+          "description": "List of actions/tools expected to be called during simulation"
+        },
+        "stateMutations": {
+          "type": "object",
+          "description": "Variables expected to be updated or mutated after execution"
+        },
+        "llmPrompt": {
+          "type": "object",
+          "properties": {
+            "expectedSnippets": {
+              "type": "array",
+              "items": { "type": "string" },
+              "description": "Text fragments expected in the rendered bot output"
+            }
+          }
+        },
+        "operations": {
+          "type": "array",
+          "items": { "type": "string" },
+          "description": "Specific language and runtime operations tested in this scenario"
+        }
+      }
+    },
+    "debugGuide": {
+      "type": "object",
+      "properties": {
+        "breakpoints": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "properties": {
+              "location": { "type": "string" },
+              "check": { "type": "string" }
+            }
+          }
+        },
+        "troubleshooting": { "type": "string" }
+      }
+    },
+    "cliCommand": {
+      "type": "string",
+      "description": "Sample CLI command to run this test interactively"
+    }
+  }
+}

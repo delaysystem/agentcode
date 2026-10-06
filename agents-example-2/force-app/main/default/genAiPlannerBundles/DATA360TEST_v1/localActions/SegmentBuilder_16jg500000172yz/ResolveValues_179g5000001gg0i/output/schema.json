@@ -1,0 +1,47 @@
+{
+  "unevaluatedProperties" : false,
+  "properties" : {
+    "status" : {
+      "title" : "Status",
+      "description" : "RESOLVED, NEEDS_USER_INPUT, or ERROR.",
+      "lightning:type" : "lightning__textType",
+      "lightning:isPII" : false,
+      "copilotAction:isDisplayable" : false,
+      "copilotAction:isUsedByPlanner" : true
+    },
+    "resultJson" : {
+      "title" : "Result Json",
+      "description" : "JSON with 'conditionMappings' (values resolved) when RESOLVED.",
+      "lightning:type" : "lightning__textType",
+      "lightning:isPII" : false,
+      "copilotAction:isDisplayable" : false,
+      "copilotAction:isUsedByPlanner" : true
+    },
+    "question" : {
+      "title" : "Question",
+      "description" : "Question to present to the user (when NEEDS_USER_INPUT).",
+      "lightning:type" : "lightning__textType",
+      "lightning:isPII" : false,
+      "copilotAction:isDisplayable" : false,
+      "copilotAction:isUsedByPlanner" : true
+    },
+    "candidatesJson" : {
+      "title" : "Candidates Json",
+      "description" : "JSON array of the values still needed from the user (when NEEDS_USER_INPUT).",
+      "lightning:type" : "lightning__textType",
+      "lightning:isPII" : false,
+      "copilotAction:isDisplayable" : false,
+      "copilotAction:isUsedByPlanner" : true
+    },
+    "nextStep" : {
+      "title" : "Next Step",
+      "description" : "The next state-machine step: 'resolve_paths' when RESOLVED, else 'resolve_values'.",
+      "lightning:type" : "lightning__textType",
+      "lightning:isPII" : false,
+      "copilotAction:isDisplayable" : false,
+      "copilotAction:isUsedByPlanner" : true
+    }
+  },
+  "lightning:type" : "lightning__objectType",
+  "lightning:textIndexed" : true
+}

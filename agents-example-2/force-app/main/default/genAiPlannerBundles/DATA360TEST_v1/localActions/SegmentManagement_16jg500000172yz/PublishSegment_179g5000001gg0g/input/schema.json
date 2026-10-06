@@ -1,0 +1,22 @@
+{
+  "required" : [ "segmentId", "publishType" ],
+  "unevaluatedProperties" : false,
+  "properties" : {
+    "segmentId" : {
+      "title" : "Segment Id",
+      "description" : "ID of the segment to publish.",
+      "lightning:type" : "lightning__textType",
+      "lightning:isPII" : false,
+      "copilotAction:isUserInput" : false
+    },
+    "publishType" : {
+      "title" : "Publish Type",
+      "description" : "Publish type: immediate, scheduled, or manual.",
+      "lightning:type" : "lightning__textType",
+      "lightning:isPII" : false,
+      "copilotAction:isUserInput" : false
+    }
+  },
+  "lightning:type" : "lightning__objectType",
+  "lightning:textIndexed" : true
+}

@@ -1,0 +1,19 @@
+[
+  {
+    "id": "m1",
+    "text": "Hello, my name is Paul."
+  },
+  {
+    "id": "m2",
+    "text": "Return order ORD-99214. It cost 189 dollars."
+  },
+  {
+    "id": "m3",
+    "text": "Yes, please refund to the original payment method."
+  },
+  {
+    "id": "m4",
+    "text": "Talk to a person",
+    "control": "handoff"
+  }
+]

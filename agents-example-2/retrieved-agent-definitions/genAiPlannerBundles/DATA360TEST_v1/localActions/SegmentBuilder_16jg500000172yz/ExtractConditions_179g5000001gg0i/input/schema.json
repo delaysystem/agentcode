@@ -1,0 +1,50 @@
+{
+  "required" : [ "userUtterance" ],
+  "unevaluatedProperties" : false,
+  "properties" : {
+    "userUtterance" : {
+      "title" : "User Utterance",
+      "description" : "The raw natural-language segment request from the user.",
+      "lightning:type" : "lightning__textType",
+      "lightning:isPII" : false,
+      "copilotAction:isUserInput" : false
+    },
+    "userSelection" : {
+      "title" : "User Selection",
+      "description" : "Optional. On a disambiguation turn, the candidate grouping id the user picked from candidatesJson.",
+      "lightning:type" : "lightning__textType",
+      "lightning:isPII" : false,
+      "copilotAction:isUserInput" : false
+    },
+    "previousResponseId" : {
+      "title" : "Previous Response Id",
+      "description" : "Optional. Shared LLM session id from the prior turn; pass it back to continue the same conversation across actions.",
+      "lightning:type" : "lightning__textType",
+      "lightning:isPII" : false,
+      "copilotAction:isUserInput" : false
+    },
+    "priorConditionsJson" : {
+      "title" : "Prior Conditions Json",
+      "description" : "Optional. Conditions extracted on a previous turn, to be refined and merged.",
+      "lightning:type" : "lightning__textType",
+      "lightning:isPII" : false,
+      "copilotAction:isUserInput" : false
+    },
+    "priorCandidatesJson" : {
+      "title" : "Prior Candidates Json",
+      "description" : "Optional. The candidate groupings returned on the prior turn; used to resolve the user's selection deterministically without an LLM session.",
+      "lightning:type" : "lightning__textType",
+      "lightning:isPII" : false,
+      "copilotAction:isUserInput" : false
+    },
+    "rewrittenUtterance" : {
+      "title" : "Rewritten Utterance",
+      "description" : "Optional. A request rewritten by SearchAlmAttributes after an attribute override; when present it REPLACES userUtterance and forces a fresh extraction.",
+      "lightning:type" : "lightning__textType",
+      "lightning:isPII" : false,
+      "copilotAction:isUserInput" : false
+    }
+  },
+  "lightning:type" : "lightning__objectType",
+  "lightning:textIndexed" : true
+}

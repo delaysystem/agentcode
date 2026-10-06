@@ -1,0 +1,80 @@
+{
+  "$schema": "./schema.json",
+  "id": "generate-personalized-schedule",
+  "name": "Generate_Personalized_Schedule",
+  "agentFile": "example-agents/Generate_Personalized_Schedule.genAiPromptTemplate",
+  "description": "Debugging template for GenAiPromptTemplate resolution, Apex prompt provider grounding ({!$Apex:PersonalizedGuestExperiences.Prompt}), user/org variable substitution, and schedule layout constraints.",
+  "category": "GenAI Prompt Template",
+  "initialState": {
+    "currentSubagent": "PromptTemplateEngine",
+    "variables": {
+      "$User.FirstName": "Jordan",
+      "$Organization.Name": "Coral Cloud Resorts",
+      "guest_name": "Morgan Smith",
+      "guest_interests": ["kayaking", "snorkeling", "sunset yoga"],
+      "activity_date": "2026-09-29"
+    },
+    "conversation": [
+      {
+        "role": "user",
+        "content": "Hi, I am staying at the resort and would love an activity itinerary for today based on water sports and relaxation."
+      }
+    ]
+  },
+  "testExecution": {
+    "userInput": "Can you generate a personalized daily schedule for Morgan Smith with our available resort experiences?",
+    "actionFixtures": {
+      "PersonalizedGuestExperiences": {
+        "Prompt": "• Morning Kayaking Tour - 09:00 AM - Lagoon Dock - 90 mins\n• Coral Reef Snorkeling - 01:00 PM - Reef Pier - 60 mins\n• Sunset Beach Yoga - 05:30 PM - South Beach - 45 mins"
+      }
+    }
+  },
+  "expectedTriggers": {
+    "targetSubagent": "PromptTemplateEngine",
+    "subagentHistory": ["PromptTemplateEngine"],
+    "actionCalls": [
+      {
+        "name": "PersonalizedGuestExperiences.Prompt",
+        "target": "apex://PersonalizedGuestExperiences",
+        "inputs": {
+          "guest_name": "Morgan Smith",
+          "interests": ["kayaking", "snorkeling", "sunset yoga"]
+        },
+        "expectedOutputs": {
+          "Prompt": "• Morning Kayaking Tour - 09:00 AM - Lagoon Dock - 90 mins\n• Coral Reef Snorkeling - 01:00 PM - Reef Pier - 60 mins\n• Sunset Beach Yoga - 05:30 PM - South Beach - 45 mins"
+        }
+      }
+    ],
+    "stateMutations": {},
+    "llmPrompt": {
+      "expectedSnippets": [
+        "Your name is Jordan. You work in the guest success team at Coral Cloud Resorts.",
+        "Introduce yourself, then present the list of resort activities happening today that match the guest's interests.",
+        "• Morning Kayaking Tour - 09:00 AM - Lagoon Dock - 90 mins",
+        "• Coral Reef Snorkeling - 01:00 PM - Reef Pier - 60 mins",
+        "• Sunset Beach Yoga - 05:30 PM - South Beach - 45 mins",
+        "Make sure the guest has at least 60 minutes of free time between activities."
+      ]
+    },
+    "operations": [
+      "Merge field substitution for $User.FirstName and $Organization.Name",
+      "Apex prompt template integration {!$Apex:PersonalizedGuestExperiences.Prompt}",
+      "Validation of single-line format: name, time, location, duration without date",
+      "Chronological sequencing with 60-minute buffer gap between resort activities"
+    ]
+  },
+  "debugGuide": {
+    "breakpoints": [
+      {
+        "location": "Generate_Personalized_Schedule.genAiPromptTemplate:templateVersions",
+        "check": "Verify merge fields {!$User.FirstName} and {!$Organization.Name} are populated from runtime context"
+      },
+      {
+        "location": "Generate_Personalized_Schedule.genAiPromptTemplate:ApexCall",
+        "check": "Verify {!$Apex:PersonalizedGuestExperiences.Prompt} is substituted with activity feed from action fixture"
+      }
+    ],
+    "troubleshooting": "If prompt output contains unparsed {!$Apex:...} tags, check that the Apex mock fixture is provided in actionFixtures under 'PersonalizedGuestExperiences'."
+  },
+  "cliCommand": "bun run cli --agent ../example-agents/Generate_Personalized_Schedule.genAiPromptTemplate"
+}

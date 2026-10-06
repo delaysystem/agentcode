@@ -1,0 +1,28 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "type": "object",
+  "properties": {
+    "RecipientEmail": {
+      "type": "string",
+      "description": "The email address where the Skills Gap Study Pack will be sent"
+    },
+    "TargetRole": {
+      "type": "string",
+      "description": "The Salesforce role the candidate is targeting"
+    },
+    "GapsList": {
+      "type": "string",
+      "description": "A bullet list describing the candidate's biggest missing skills"
+    },
+    "TrailheadModules": {
+      "type": "string",
+      "description": "A list of recommended Trailhead modules with links"
+    },
+    "StudySchedule": {
+      "type": "string",
+      "description": "A suggested weekly study schedule based on available time"
+    }
+  },
+  "required": ["RecipientEmail", "TargetRole", "GapsList", "TrailheadModules", "StudySchedule"]
+}
+

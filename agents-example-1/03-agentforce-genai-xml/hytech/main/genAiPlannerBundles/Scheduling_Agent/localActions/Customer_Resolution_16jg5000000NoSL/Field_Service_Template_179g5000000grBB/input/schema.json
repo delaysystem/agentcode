@@ -1,0 +1,21 @@
+{
+  "required": ["Input:Input"],
+  "unevaluatedProperties": false,
+  "properties": {
+    "Input:Input": {
+      "title": "Input",
+      "description": "Input",
+      "lightning:type": "lightning__textType",
+      "lightning:isPII": false,
+      "copilotAction:isUserInput": false
+    },
+    "isPreviewOnly": {
+      "title": "Preview Only",
+      "description": "Resolves the prompt template without generating an LLM response.",
+      "lightning:type": "lightning__booleanType",
+      "lightning:isPII": false,
+      "copilotAction:isUserInput": false
+    }
+  },
+  "lightning:type": "lightning__objectType"
+}

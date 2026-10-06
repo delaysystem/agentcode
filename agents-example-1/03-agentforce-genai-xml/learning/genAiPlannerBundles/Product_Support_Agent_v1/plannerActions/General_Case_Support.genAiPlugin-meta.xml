@@ -1,0 +1,23 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<GenAiPlugin xmlns="http://soap.sforce.com/2006/04/metadata">
+    <masterLabel>General Case Support</masterLabel>
+    <description>Topic: create/update Training Support Cases, create child cases, and find similar or recent cases. Fictional Acme Learning Services demo topic.</description>
+    <developerName>General_Case_Support</developerName>
+    <genAiPluginInstructions>
+        <description>Use this topic when the customer or support user wants to open a new case, update an existing case, split an issue into a child case, or look up related case history.</description>
+    </genAiPluginInstructions>
+    <genAiPluginInstructions>
+        <description>Always confirm the Case Subject and a short Description before creating a new Case.</description>
+    </genAiPluginInstructions>
+    <genAiFunctions>
+        <functionName>Acme_Create_Update_Case</functionName>
+    </genAiFunctions>
+    <genAiFunctions>
+        <functionName>Acme_Create_Child_Case</functionName>
+    </genAiFunctions>
+    <genAiFunctions>
+        <functionName>Find_Similar_Cases</functionName>
+    </genAiFunctions>
+    <pluginType>Topic</pluginType>
+    <scope>Handles requests to create, update, split, or look up related Training Support Cases.</scope>
+</GenAiPlugin>

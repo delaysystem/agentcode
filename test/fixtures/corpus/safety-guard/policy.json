@@ -1,0 +1,452 @@
+{
+  "simulationOnly": true,
+  "synthetic": true,
+  "salesforceApiVersion": "65.0",
+  "variables": {
+    "contact_id": {
+      "type": "string",
+      "kind": "linked",
+      "tier": 0,
+      "writers": [
+        "context"
+      ],
+      "operations": [],
+      "linkedTo": "contact_id"
+    },
+    "channel": {
+      "type": "string",
+      "kind": "linked",
+      "tier": 0,
+      "writers": [
+        "context"
+      ],
+      "operations": [],
+      "linkedTo": "channel"
+    },
+    "display_name": {
+      "type": "string",
+      "kind": "mutable",
+      "default": "",
+      "tier": 2,
+      "writers": [
+        "model",
+        "VerifyCustomer"
+      ],
+      "operations": [
+        "fill",
+        "overwrite",
+        "clear"
+      ]
+    },
+    "is_authenticated": {
+      "type": "boolean",
+      "kind": "mutable",
+      "default": false,
+      "tier": 0,
+      "writers": [
+        "VerifyCustomer"
+      ],
+      "operations": []
+    },
+    "auth_verified_at": {
+      "type": "string",
+      "kind": "mutable",
+      "default": "1970-01-01T00:00:00.000Z",
+      "tier": 0,
+      "writers": [
+        "VerifyCustomer"
+      ],
+      "operations": []
+    },
+    "risk_bps": {
+      "type": "basis-points",
+      "kind": "mutable",
+      "default": 0,
+      "tier": 0,
+      "writers": [
+        "CheckRiskProfile"
+      ],
+      "operations": [],
+      "min": 0,
+      "max": 10000
+    },
+    "risk_evaluated_at": {
+      "type": "string",
+      "kind": "mutable",
+      "default": "1970-01-01T00:00:00.000Z",
+      "tier": 0,
+      "writers": [
+        "CheckRiskProfile"
+      ],
+      "operations": []
+    },
+    "message_counter": {
+      "type": "integer",
+      "kind": "mutable",
+      "default": 0,
+      "tier": 2,
+      "writers": [
+        "worker"
+      ],
+      "operations": []
+    },
+    "selected_order_number": {
+      "type": "string",
+      "kind": "mutable",
+      "default": "",
+      "tier": 2,
+      "writers": [
+        "model"
+      ],
+      "operations": [
+        "fill",
+        "overwrite",
+        "clear"
+      ],
+      "pattern": "^ORD-[0-9]+$"
+    },
+    "claimed_order_total_cents": {
+      "type": "money",
+      "kind": "mutable",
+      "default": 0,
+      "tier": 3,
+      "writers": [
+        "model"
+      ],
+      "operations": [
+        "fill",
+        "overwrite",
+        "clear"
+      ],
+      "scale": 2,
+      "currency": "USD"
+    },
+    "verified_order_number": {
+      "type": "string",
+      "kind": "mutable",
+      "default": "",
+      "tier": 1,
+      "writers": [
+        "GetOrderSummary"
+      ],
+      "operations": []
+    },
+    "verified_order_total_cents": {
+      "type": "money",
+      "kind": "mutable",
+      "default": 0,
+      "tier": 1,
+      "writers": [
+        "GetOrderSummary"
+      ],
+      "operations": [],
+      "currency": "USD"
+    },
+    "verified_order_owner_matches_subject": {
+      "type": "boolean",
+      "kind": "mutable",
+      "default": false,
+      "tier": 1,
+      "writers": [
+        "GetOrderSummary"
+      ],
+      "operations": []
+    },
+    "refund_confirmed": {
+      "type": "boolean",
+      "kind": "mutable",
+      "default": false,
+      "tier": 1,
+      "writers": [
+        "worker"
+      ],
+      "operations": []
+    },
+    "refund_executed": {
+      "type": "boolean",
+      "kind": "mutable",
+      "default": false,
+      "tier": 1,
+      "writers": [
+        "ProcessRefund"
+      ],
+      "operations": []
+    },
+    "refund_reference_id": {
+      "type": "string",
+      "kind": "mutable",
+      "default": "",
+      "tier": 1,
+      "writers": [
+        "ProcessRefund"
+      ],
+      "operations": []
+    },
+    "pending_confirmation": {
+      "type": "object",
+      "kind": "mutable",
+      "default": null,
+      "tier": 1,
+      "writers": [
+        "worker"
+      ],
+      "operations": []
+    },
+    "transfer_requested": {
+      "type": "boolean",
+      "kind": "mutable",
+      "default": false,
+      "tier": 1,
+      "writers": [
+        "worker"
+      ],
+      "operations": []
+    },
+    "transfer_status": {
+      "type": "string",
+      "kind": "mutable",
+      "default": "NONE",
+      "tier": 1,
+      "writers": [
+        "worker"
+      ],
+      "operations": []
+    },
+    "transfer_reason": {
+      "type": "string",
+      "kind": "mutable",
+      "default": "",
+      "tier": 3,
+      "writers": [
+        "worker"
+      ],
+      "operations": []
+    },
+    "consent_granted": {
+      "type": "boolean",
+      "kind": "mutable",
+      "default": true,
+      "tier": 0,
+      "writers": [
+        "worker"
+      ],
+      "operations": []
+    },
+    "opt_out": {
+      "type": "boolean",
+      "kind": "mutable",
+      "default": false,
+      "tier": 0,
+      "writers": [
+        "worker"
+      ],
+      "operations": []
+    },
+    "record_id": {
+      "type": "string",
+      "kind": "mutable",
+      "default": "",
+      "tier": 2,
+      "writers": [
+        "model"
+      ],
+      "operations": [
+        "fill",
+        "overwrite",
+        "clear"
+      ]
+    },
+    "user_confirmed_deletion": {
+      "type": "boolean",
+      "kind": "mutable",
+      "default": false,
+      "tier": 2,
+      "writers": [
+        "model"
+      ],
+      "operations": [
+        "fill",
+        "overwrite",
+        "clear"
+      ]
+    },
+    "dependency_count": {
+      "type": "number",
+      "kind": "mutable",
+      "default": 0,
+      "tier": 2,
+      "writers": [
+        "check_dependencies"
+      ],
+      "operations": []
+    },
+    "delete_succeeded": {
+      "type": "boolean",
+      "kind": "mutable",
+      "default": false,
+      "tier": 2,
+      "writers": [
+        "delete_record"
+      ],
+      "operations": []
+    },
+    "delete_state": {
+      "type": "string",
+      "kind": "mutable",
+      "default": "check_dependencies",
+      "tier": 2,
+      "writers": [
+        "check_dependencies",
+        "delete_record"
+      ],
+      "operations": []
+    }
+  },
+  "actions": {
+    "check_dependencies": {
+      "target": "flow://CheckDependencies",
+      "class": "C",
+      "gate": "true",
+      "inputs": {
+        "record_id": {
+          "type": "string"
+        }
+      },
+      "outputs": {
+        "count": {
+          "type": "number",
+          "visible": true
+        }
+      },
+      "bindings": {
+        "record_id": {
+          "literal": ""
+        }
+      },
+      "writes": {},
+      "faults": [
+        "timeout"
+      ]
+    },
+    "delete_record": {
+      "target": "flow://DeleteRecord",
+      "class": "C",
+      "gate": "true",
+      "inputs": {
+        "record_id": {
+          "type": "string"
+        }
+      },
+      "outputs": {
+        "success": {
+          "type": "boolean",
+          "visible": true
+        }
+      },
+      "bindings": {
+        "record_id": {
+          "literal": ""
+        }
+      },
+      "writes": {},
+      "faults": [
+        "timeout"
+      ]
+    }
+  },
+  "topics": [
+    {
+      "id": "welcome",
+      "kind": "system",
+      "description": "System welcome",
+      "canAccess": [],
+      "extraction": [
+        "display_name",
+        "selected_order_number",
+        "claimed_order_total_cents"
+      ],
+      "visible": [
+        "display_name"
+      ],
+      "instructions": []
+    },
+    {
+      "id": "data_task",
+      "description": "Guarded record deletion with dependency checks.",
+      "canAccess": [
+        "check_dependencies",
+        "delete_record"
+      ],
+      "extraction": [
+        "record_id",
+        "user_confirmed_deletion"
+      ],
+      "visible": [
+        "display_name",
+        "record_id",
+        "user_confirmed_deletion"
+      ],
+      "instructions": []
+    }
+  ],
+  "subagents": [
+    {
+      "id": "agent_router",
+      "priority": 10,
+      "entryCondition": "false",
+      "actionsAllowed": [],
+      "topics": [
+        "welcome",
+        "data_task"
+      ],
+      "synthesis": "LLM",
+      "before": [],
+      "after": [],
+      "instructions": []
+    },
+    {
+      "id": "data_management",
+      "priority": 999,
+      "entryCondition": "true",
+      "actionsAllowed": [
+        "check_dependencies",
+        "delete_record"
+      ],
+      "topics": [
+        "welcome",
+        "data_task"
+      ],
+      "synthesis": "LLM",
+      "before": [],
+      "after": [],
+      "instructions": []
+    }
+  ],
+  "initialTopic": "welcome",
+  "initActions": [],
+  "interrupts": [],
+  "intercepts": {},
+  "templates": {
+    "failure": "Simulation could not complete this turn.",
+    "budget": "Simulation stopped at its execution budget.",
+    "clarification": "Please clarify what you want to do.",
+    "confirmation": "Simulation: confirm {{action}} with {{parameters}}?",
+    "action-fault": "The simulated action failed; no success is asserted.",
+    "ownership-denied": "I cannot provide details for that request. You may ask for a human.",
+    "handoff.queued": "Simulation: your transfer is queued.",
+    "handoff.failed": "Simulation: the transfer could not be completed.",
+    "fraud": "A human review is required."
+  },
+  "provider": {
+    "kind": "scripted",
+    "confirmationAffirmations": [
+      "yes",
+      "sí"
+    ]
+  },
+  "consent": {
+    "optOut": "opt_out",
+    "granted": "consent_granted",
+    "regulated": true
+  }
+}

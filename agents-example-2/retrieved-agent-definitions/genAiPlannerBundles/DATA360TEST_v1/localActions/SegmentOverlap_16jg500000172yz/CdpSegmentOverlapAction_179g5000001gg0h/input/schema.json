@@ -1,0 +1,15 @@
+{
+  "required" : [ "segmentIdentifiers" ],
+  "unevaluatedProperties" : false,
+  "properties" : {
+    "segmentIdentifiers" : {
+      "title" : "Segment Identifiers",
+      "description" : "Multiple segment names or IDs, separated by a comma.",
+      "lightning:type" : "lightning__textType",
+      "lightning:isPII" : false,
+      "copilotAction:isUserInput" : false
+    }
+  },
+  "lightning:type" : "lightning__objectType",
+  "lightning:textIndexed" : true
+}

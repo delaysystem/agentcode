@@ -1,0 +1,14 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<GenAiPlugin xmlns="http://soap.sforce.com/2006/04/metadata">
+    <masterLabel>Case Summarization</masterLabel>
+    <description>Topic: summarize a Training Support Case using the GenerateCaseSummary function and Acme_Case_Summary prompt template. Fictional Acme Learning Services demo topic.</description>
+    <developerName>Case_Summarization</developerName>
+    <genAiPluginInstructions>
+        <description>Use this topic whenever a support user asks "summarize this case" or similar for a specific Case record.</description>
+    </genAiPluginInstructions>
+    <genAiFunctions>
+        <functionName>Generate_Case_Summary</functionName>
+    </genAiFunctions>
+    <pluginType>Topic</pluginType>
+    <scope>Handles requests to summarize an existing Training Support Case.</scope>
+</GenAiPlugin>

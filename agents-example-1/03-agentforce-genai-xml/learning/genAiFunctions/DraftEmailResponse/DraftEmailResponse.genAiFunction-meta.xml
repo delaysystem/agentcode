@@ -1,0 +1,8 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<GenAiFunction xmlns="http://soap.sforce.com/2006/04/metadata">
+    <masterLabel>Draft Email Response</masterLabel>
+    <description>Learning-project genAiFunction wrapping the DraftEmailResponseService Apex invocable action (use case 7). Builds grounding context (Case data, Contact name, tone, extra instructions) consumed by the Draft_Email_Response prompt template.</description>
+    <invocationTarget>DraftEmailResponseService</invocationTarget>
+    <invocationTargetType>apex</invocationTargetType>
+    <isConfirmationRequired>false</isConfirmationRequired>
+</GenAiFunction>

@@ -1,0 +1,15 @@
+{
+  "required" : [ "segmentNameOrId" ],
+  "unevaluatedProperties" : false,
+  "properties" : {
+    "segmentNameOrId" : {
+      "title" : "Segment Name Or Id",
+      "description" : "The segment as the user referred to it: its id (starts with 1sg), its display name, or its developer name. On a disambiguation turn, the id the user picked from candidatesJson.",
+      "lightning:type" : "lightning__textType",
+      "lightning:isPII" : false,
+      "copilotAction:isUserInput" : false
+    }
+  },
+  "lightning:type" : "lightning__objectType",
+  "lightning:textIndexed" : true
+}

@@ -1,0 +1,29 @@
+{
+  "required" : [ "segmentIdentifier", "profileInfoJsonList" ],
+  "unevaluatedProperties" : false,
+  "properties" : {
+    "profileInfoJsonList" : {
+      "title" : "Profile Info Json List",
+      "description" : "JSON list of profiles to check, e.g. [{\"idValue\": \"738941943\", \"kQIdValue\": \"123\"}].",
+      "lightning:type" : "lightning__textType",
+      "lightning:isPII" : false,
+      "copilotAction:isUserInput" : false
+    },
+    "segmentIdentifier" : {
+      "title" : "Segment Identifier",
+      "description" : "The segment name or ID to check. Segment IDs start with '1sg'.",
+      "lightning:type" : "lightning__textType",
+      "lightning:isPII" : false,
+      "copilotAction:isUserInput" : false
+    },
+    "useCurrentDefinition" : {
+      "title" : "Use Current Definition",
+      "description" : "When true (default), checks the current segment definition; set false to check the last published population.",
+      "lightning:type" : "lightning__booleanType",
+      "lightning:isPII" : false,
+      "copilotAction:isUserInput" : false
+    }
+  },
+  "lightning:type" : "lightning__objectType",
+  "lightning:textIndexed" : true
+}

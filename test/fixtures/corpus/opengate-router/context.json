@@ -1,0 +1,72 @@
+{
+  "mode": "simulated-mock",
+  "subject": "synthetic-corpus-opengate-router",
+  "channel": "synthetic-cli",
+  "linked": {
+    "contact_id": "synthetic-contact",
+    "channel": "synthetic-cli"
+  },
+  "reasoning": {
+    "1": {
+      "inference": {
+        "topicCandidates": [
+          {
+            "topicId": "support_task",
+            "selfScore": 0.9
+          },
+          {
+            "topicId": "__other__",
+            "selfScore": 0.1
+          }
+        ],
+        "slotOps": [
+          {
+            "variable": "order_id",
+            "op": "fill",
+            "value": "ORD-555",
+            "evidence": "ORD-555"
+          },
+          {
+            "variable": "return_reason",
+            "op": "fill",
+            "value": "arrived damaged",
+            "evidence": "arrived damaged"
+          }
+        ],
+        "flags": {
+          "language": "en",
+          "needsClarification": false
+        }
+      },
+      "synthesis": [
+        {
+          "reply": "Hello! I can help with your return of order ORD-555."
+        }
+      ]
+    },
+    "2": {
+      "inference": {
+        "topicCandidates": [
+          {
+            "topicId": "support_task",
+            "selfScore": 0.9
+          },
+          {
+            "topicId": "__other__",
+            "selfScore": 0.1
+          }
+        ],
+        "slotOps": [],
+        "flags": {
+          "language": "en",
+          "needsClarification": false
+        }
+      },
+      "synthesis": [
+        {
+          "reply": "Our policy allows returns within 30 days with receipt."
+        }
+      ]
+    }
+  }
+}

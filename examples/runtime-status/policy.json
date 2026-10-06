@@ -1,0 +1,122 @@
+{
+  "simulationOnly": true,
+  "synthetic": false,
+  "executionMode": "local-live",
+  "salesforceApiVersion": "65.0",
+  "variables": {
+    "message_counter": {
+      "type": "integer",
+      "kind": "mutable",
+      "default": 0,
+      "tier": 2,
+      "writers": [
+        "worker"
+      ],
+      "operations": []
+    }
+  },
+  "actions": {
+    "Status": {
+      "target": "prompt://Runtime_Status",
+      "class": "C",
+      "gate": "true",
+      "inputs": {},
+      "outputs": {
+        "text": {
+          "type": "string",
+          "required": true,
+          "visible": true
+        }
+      },
+      "bindings": {},
+      "writes": {},
+      "faults": []
+    }
+  },
+  "topics": [
+    {
+      "id": "status",
+      "kind": "system",
+      "description": "Runtime status",
+      "canAccess": [
+        "Status"
+      ],
+      "extraction": [],
+      "visible": [
+        "message_counter"
+      ],
+      "instructions": []
+    }
+  ],
+  "subagents": [
+    {
+      "id": "status",
+      "priority": 999,
+      "entryCondition": "true",
+      "actionsAllowed": [
+        "Status"
+      ],
+      "topics": [
+        "status"
+      ],
+      "synthesis": "LLM",
+      "before": [],
+      "after": [],
+      "instructions": []
+    }
+  ],
+  "initialTopic": "status",
+  "initActions": [],
+  "interrupts": [],
+  "intercepts": {},
+  "templates": {
+    "failure": "Execution failed.",
+    "budget": "Execution budget exhausted."
+  },
+  "provider": {
+    "kind": "workers-ai",
+    "confirmationAffirmations": [
+      "yes"
+    ],
+    "privacy": {
+      "variables": {}
+    }
+  },
+  "resolvers": {
+    "d1://runtime-status": {
+      "kind": "d1",
+      "binding": "STATE",
+      "tenants": [],
+      "query": "SELECT COUNT(*) AS sessions, MAX(version) AS latest_version FROM sessions WHERE tenant = ?",
+      "parameters": [
+        "$tenant"
+      ],
+      "inputSchema": {
+        "type": "object",
+        "additionalProperties": false
+      },
+      "outputSchema": {
+        "type": "array",
+        "items": {
+          "type": "object",
+          "properties": {
+            "sessions": {
+              "type": "integer"
+            },
+            "latest_version": {
+              "type": [
+                "integer",
+                "null"
+              ]
+            }
+          },
+          "required": [
+            "sessions",
+            "latest_version"
+          ],
+          "additionalProperties": false
+        }
+      }
+    }
+  }
+}

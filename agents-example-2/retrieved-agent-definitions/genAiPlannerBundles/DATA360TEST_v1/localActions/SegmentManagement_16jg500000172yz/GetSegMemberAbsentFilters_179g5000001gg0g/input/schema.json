@@ -1,0 +1,29 @@
+{
+  "required" : [ "segmentIdentifier", "profileIdentifier" ],
+  "unevaluatedProperties" : false,
+  "properties" : {
+    "profileIdentifier" : {
+      "title" : "Profile Identifier",
+      "description" : "The member's profile ID being checked for absence in the segment population.",
+      "lightning:type" : "lightning__textType",
+      "lightning:isPII" : false,
+      "copilotAction:isUserInput" : false
+    },
+    "profileKqId" : {
+      "title" : "Profile Kq Id",
+      "description" : "The member's profile KQ ID being checked for absence in the segment population.",
+      "lightning:type" : "lightning__textType",
+      "lightning:isPII" : false,
+      "copilotAction:isUserInput" : false
+    },
+    "segmentIdentifier" : {
+      "title" : "Segment Identifier",
+      "description" : "The segment name or ID to check. Segment IDs start with '1sg'.",
+      "lightning:type" : "lightning__textType",
+      "lightning:isPII" : false,
+      "copilotAction:isUserInput" : false
+    }
+  },
+  "lightning:type" : "lightning__objectType",
+  "lightning:textIndexed" : true
+}

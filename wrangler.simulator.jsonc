@@ -1,0 +1,19 @@
+{
+  "name": "agentcode-simulator-local",
+  "main": "cli/worker.ts",
+  "tsconfig": "cli/tsconfig.json",
+  "compatibility_date": "2026-10-05",
+  "compatibility_flags": ["nodejs_compat"],
+  "workers_dev": false,
+  "services": [{"binding":"CEL","service":"n-cel","entrypoint":"CelRpcService"}],
+  "d1_databases": [{"binding":"STATE","database_name":"agentcode-simulation","database_id":"00000000-0000-0000-0000-000000000001","migrations_dir":"migrations"}],
+  "vars": {"SIMULATION_LOCAL":"true","HARNESS_SECRET":"","CEL_ENGINE_VERSION":"","STATE_ENCRYPTION_KEY":""},
+  "env": {
+    "hosted": {
+      "ai": { "binding": "AI", "remote": true },
+      "services": [{"binding":"CEL","service":"n-cel","entrypoint":"CelRpcService"}],
+      "d1_databases": [{"binding":"STATE","database_name":"agentcode-simulation","database_id":"00000000-0000-0000-0000-000000000001","migrations_dir":"migrations"}],
+      "vars": {"SIMULATION_LOCAL":"true","HARNESS_SECRET":"","CEL_ENGINE_VERSION":"","STATE_ENCRYPTION_KEY":""}
+    }
+  }
+}

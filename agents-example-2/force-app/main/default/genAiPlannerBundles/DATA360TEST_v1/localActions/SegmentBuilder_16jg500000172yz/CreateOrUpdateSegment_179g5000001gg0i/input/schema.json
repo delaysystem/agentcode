@@ -1,0 +1,71 @@
+{
+  "required" : [ "segmentOnEntity" ],
+  "unevaluatedProperties" : false,
+  "properties" : {
+    "includeFilters" : {
+      "title" : "Include Filters",
+      "description" : "The finalized include-criteria filter DSL JSON to save. Blank when the request only removes members; either this or excludeFilters must be provided.",
+      "lightning:type" : "lightning__textType",
+      "lightning:isPII" : false,
+      "copilotAction:isUserInput" : false
+    },
+    "excludeFilters" : {
+      "title" : "Exclude Filters",
+      "description" : "The finalized exclude-criteria filter DSL JSON. Blank when the request has no exclusions; either this or includeFilters must be provided.",
+      "lightning:type" : "lightning__textType",
+      "lightning:isPII" : false,
+      "copilotAction:isUserInput" : false
+    },
+    "segmentOnEntity" : {
+      "title" : "Segment On Entity",
+      "description" : "The segment-on DMO api name.",
+      "lightning:type" : "lightning__textType",
+      "lightning:isPII" : false,
+      "copilotAction:isUserInput" : false
+    },
+    "dataspace" : {
+      "title" : "Dataspace",
+      "description" : "Optional. The data space (default 'default').",
+      "lightning:type" : "lightning__textType",
+      "lightning:isPII" : false,
+      "copilotAction:isUserInput" : false
+    },
+    "segmentId" : {
+      "title" : "Segment Id",
+      "description" : "Optional. When present the existing segment is updated; otherwise a new segment is created.",
+      "lightning:type" : "lightning__textType",
+      "lightning:isPII" : false,
+      "copilotAction:isUserInput" : false
+    },
+    "displayName" : {
+      "title" : "Display Name",
+      "description" : "A concise, human-friendly segment name. MUST be 60 characters or fewer.",
+      "lightning:type" : "lightning__textType",
+      "lightning:isPII" : false,
+      "copilotAction:isUserInput" : false
+    },
+    "description" : {
+      "title" : "Description",
+      "description" : "A one-sentence description of what the segment targets.",
+      "lightning:type" : "lightning__textType",
+      "lightning:isPII" : false,
+      "copilotAction:isUserInput" : false
+    },
+    "criteriaMode" : {
+      "title" : "Criteria Mode",
+      "description" : "Optional, for an update only: 'merge' (default) combines the filters with the segment's existing criteria, 'replace' saves them as they are - only for filters that already hold that existing criteria, as MergeSegmentCriteria's output does.",
+      "lightning:type" : "lightning__textType",
+      "lightning:isPII" : false,
+      "copilotAction:isUserInput" : false
+    },
+    "publishSchedule" : {
+      "title" : "Publish Schedule",
+      "description" : "Optional, for a create only: the refresh interval - NO_REFRESH (default, publish manually), 1h, 4h, 12h or 24h. This is what sets the segment's publish cadence: the hourly intervals make it a rapid-publish segment, the rest standard. Ignored on an update, which leaves the segment's own cadence alone.",
+      "lightning:type" : "lightning__textType",
+      "lightning:isPII" : false,
+      "copilotAction:isUserInput" : false
+    }
+  },
+  "lightning:type" : "lightning__objectType",
+  "lightning:textIndexed" : true
+}

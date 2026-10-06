@@ -1,0 +1,36 @@
+{
+  "required" : [ "name", "segmentType", "dslJson" ],
+  "unevaluatedProperties" : false,
+  "properties" : {
+    "name" : {
+      "title" : "Name",
+      "description" : "Segment name.",
+      "lightning:type" : "lightning__textType",
+      "lightning:isPII" : false,
+      "copilotAction:isUserInput" : false
+    },
+    "description" : {
+      "title" : "Description",
+      "description" : "Segment description.",
+      "lightning:type" : "lightning__textType",
+      "lightning:isPII" : false,
+      "copilotAction:isUserInput" : false
+    },
+    "segmentType" : {
+      "title" : "Segment Type",
+      "description" : "Segment type. Only 'Ui' is supported; a request for any other kind (Waterfall, Realtime, Dynamic, Dbt, Lookalike) is declined.",
+      "lightning:type" : "lightning__textType",
+      "lightning:isPII" : false,
+      "copilotAction:isUserInput" : false
+    },
+    "dslJson" : {
+      "title" : "Dsl Json",
+      "description" : "Validated Segment Filter DSL JSON.",
+      "lightning:type" : "lightning__textType",
+      "lightning:isPII" : false,
+      "copilotAction:isUserInput" : false
+    }
+  },
+  "lightning:type" : "lightning__objectType",
+  "lightning:textIndexed" : true
+}

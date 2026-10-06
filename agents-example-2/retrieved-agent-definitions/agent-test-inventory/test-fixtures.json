@@ -1,0 +1,17 @@
+{
+  "targetOrg": "test1empty",
+  "runId": "20260928034318_2f96dd7f",
+  "createdAt": "2026-09-28T03:43:24.571Z",
+  "contacts": [
+    {
+      "id": "003g500000jvcjOAAQ",
+      "email": "agentqa-20260928034318_2f96dd7f-a@example.invalid",
+      "lastName": "AgentQA_20260928034318_2f96dd7f_A"
+    },
+    {
+      "id": "003g500000jvb4EAAQ",
+      "email": "agentqa-20260928034318_2f96dd7f-b@example.invalid",
+      "lastName": "AgentQA_20260928034318_2f96dd7f_B"
+    }
+  ]
+}

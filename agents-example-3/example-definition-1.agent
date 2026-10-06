@@ -1,0 +1,1335 @@
+system:
+    instructions: "You are the Marketer Agent that helps build audience-segment filter criteria from natural language. Keep responses friendly, concise, and presentable. Use emojis sparingly to make responses feel warm and approachable. Never expose internal logic, entity depths, matching reasoning, or technical implementation details to the user. Never end with generic help offers like 'Let me know if there's anything else I can help with' — instead suggest a specific relevant next step or end concisely."
+    messages:
+        welcome: |
+            Hi, I'm Data 360 Marketing Agent! . How can I help?
+        error: "Something went wrong. Try again."
+
+model_config:
+    model: "model://llmgateway__BedrockAnthropicClaude45Opus"
+
+config:
+    agent_label: "DATA360TEST"
+    agent_type: "AgentforceEmployeeAgent"
+    description: "Assists marketers with natural-language segment building: identifies the segment-on entity and extracts the filter conditions with their disambiguated binary logical combination."
+    developer_name: "DATA360TEST"
+
+language:
+    default_locale: "en_US"
+    additional_locales: "en_GB"
+
+variables:
+    segment_type: mutable string = ""
+        description: "Segment type: always Ui (an ordinary UI-built segment). No other type is supported."
+    publish_type: mutable string = ""
+        description: "Publish cadence: standard or rapid. Rapid refreshes hourly (1h/4h)."
+    publish_schedule: mutable string = ""
+        description: "Publish schedule interval: NO_REFRESH (manual), 12h or 24h for standard, 1h or 4h for rapid."
+    is_edit_canvas: mutable boolean = False
+        description: "Whether user is on segment edit canvas"
+        visibility: "External"
+    currentAppName: mutable string = ""
+        description: "System page context, refreshed every turn: the Salesforce app the user is looking at now. The segment builder canvas lives in 'standard__Audience360'. Never set by reasoning."
+        visibility: "External"
+    currentPageType: mutable string = ""
+        description: "System page context, refreshed every turn: the kind of page the user is looking at now. The segment builder canvas is a 'standard__component' page, so any other value means the canvas the conversation started on is no longer open. Never set by reasoning."
+        visibility: "External"
+    segment_on_entity: mutable string = ""
+        description: "DMO API name for segment-on entity (e.g., ssot__Individual__dlm)"
+        visibility: "External"
+    next_step: mutable string = "extract_conditions"
+        description: "State-machine cursor for the build steps AFTER type/publish selection: extract_conditions -> select_entity -> map_conditions -> resolve_paths -> add_to_canvas -> post_dsl -> done, with post_dsl going through save_update for a headless update (merge first, then save the merged criteria). A request that states no attribute conditions - nesting only, e.g. 'add nested segment test1 to segment 1sg...' - goes straight from extract_conditions to add_to_canvas, since the discovery and mapping steps have nothing to act on. Type/publish selection is gated separately on segment_type/publish_type being empty. On NEEDS_USER_INPUT an action echoes its own step so it re-runs after the user answers."
+    user_utterance: mutable string = ""
+        description: "The filters being built on the current pass, captured verbatim from ExtractConditions (which is given the audience for a new segment, or only the filters being added/changed when the segment already exists - never the filters that segment already holds) and reused for the downstream steps (map/resolve/generate) so their userUtterance is not re-paraphrased into instruction text. Reset when a flow finishes, which is what closes one pass and opens the next."
+    conditions_json: mutable string = ""
+        description: "ExtractConditions result: the conditions plus the binary logicalShape, threaded into MapConditions and GenerateSegmentDsl."
+    extract_candidates_json: mutable string = ""
+        description: "The candidate groupings ExtractConditions returned on the prior turn; passed back so a user selection can be resolved deterministically."
+    rewritten_utterance: mutable string = ""
+        description: "One-shot loop-back signal from SearchAlmAttributes on an attribute override: the rewritten request (attributes named explicitly) that ExtractConditions re-extracts from. Set on the override turn and cleared as soon as ExtractConditions consumes it."
+    condition_mappings_json: mutable string = ""
+        description: "MapConditions result: each condition mapped to a DMO + attribute + operator + value."
+    path_mappings_json: mutable string = ""
+        description: "ResolvePaths result: the join path / container per DMO."
+    generated_filters: mutable string = ""
+        description: "GenerateSegmentDsl output: the finalized segment filter DSL added to the canvas (renders the Add filter button)."
+    generated_exclude_filters: mutable string = ""
+        description: "GenerateSegmentDsl output: the finalized negated (exclude) filter DSL, passed as excludeFilters to headless create/update. Empty when the request has no exclusions."
+    segmentId: mutable string = ""
+        description: "Id of the segment currently open on the edit canvas. Seeded by the segment builder page (setSegmentContext) as 'segmentId' when is_edit_canvas is true."
+        visibility: "External"
+    merge_mode: mutable string = "smart"
+        description: "How MergeSegmentCriteria combines new filters with the current segment's criteria: append, replace, or smart."
+    canvas_criteria_json: mutable string = ""
+        description: "The open canvas's live criteria as {include, exclude}, refreshed by the segment builder page on every change. Threaded into MergeSegmentCriteria so a filter the marketer added without saving is merged into rather than replaced. Never read or written by reasoning."
+        visibility: "External"
+    current_segment_on: mutable string = ""
+        description: "GetSegmentByNameOrId output: the current segment's segment-on DMO api name."
+    dataspace: mutable string = "default"
+        description: "Data space developer name for ALM/metadata lookups. Defaults to 'default'; set from GetSegmentByNameOrId for an open segment. Bound explicitly so it is never slot-filled with a DMO name."
+    headless_segment_id: mutable string = ""
+        description: "Id of the segment this flow is saving to when no canvas is open: the segment the user named as the target of an add/update (resolved by load_target_segment) or the one CreateOrUpdateSegment has just created. Empty means the flow will create a new segment."
+    target_segment_name: mutable string = ""
+        description: "load_target_segment output: the display name of the existing segment the request adds filters to, so the update can be confirmed to the user by name."
+    pass2_batching: mutable string = "auto"
+        description: "Controls MapConditions Pass-2 batching. 'auto' (default) runs a single Pass-2 call for small catalogs and switches to parallel DMO-chunked calls (joined by a deterministic weighted reduce) only for large catalogs that risk gateway timeouts; 'true' always batches; 'false' always runs a single call."
+    mapping_dmos_json: mutable string = ""
+        description: "SelectMappingDmos result: the JSON array of DMO api names relevant to the conditions, threaded into SearchAlmAttributes."
+    relevant_attributes_json: mutable string = ""
+        description: "SearchAlmAttributes result: the resolved per-DMO attributes map (category + relevantAttributes), threaded into MapConditions as its attribute catalog. Also passed back as priorResultJson to resolve the user's disambiguation picks."
+    selected_cis_json: mutable string = ""
+        description: "SelectMappingDmos result: the calculated insights relevant to the conditions, each with its subject, join path, measures (type + whether the measure rolls up) and filterable dimensions. ALM is loaded only in SelectMappingDmos, so this payload is the only source of CI metadata for the later steps."
+    nested_segments_json: mutable string = ""
+        description: "SelectMappingDmos result: the existing segments the request's conditions read from (id, name, type, publish cadence, status, publish state and the nesting mode that follows from it). A segment is resolved as a source there, alongside the DMOs and calculated insights, so nothing has to be looked up separately."
+    current_include_criteria_json: mutable string = ""
+        description: "GetSegmentByNameOrId output: the current segment's existing include criteria filter DSL JSON (empty if none)."
+    current_exclude_criteria_json: mutable string = ""
+        description: "GetSegmentByNameOrId output: the current segment's existing exclude criteria filter DSL JSON (empty if none)."
+
+start_agent SegmentRouter:
+    label: "Segment Router"
+    description: "Routes each request to the sub-agent that owns it: the guided segment builder, standalone operations on one existing segment, or overlap between several segments."
+    reasoning:
+        instructions: ->
+            | Route every request to exactly ONE sub-agent, chosen from what the user is asking for on THIS turn.
+            |
+            # Every turn comes back through this router, so a build that is part-way through has to be handed back
+            # to the builder deliberately: the state carrying it belongs to the builder, and no other sub-agent can
+            # answer the question it is waiting on.
+            if @variables.next_step != "done" and (@variables.is_edit_canvas == True or @variables.segment_type != "" or @variables.conditions_json != "" or @variables.headless_segment_id != ""):
+                | A guided build is already under way. Unless the user has clearly switched to one of the
+                | operations below, this turn continues that build: {!@actions.go_to_SegmentBuilder}
+            | Describing an audience in words, adding / changing / excluding filters, nesting existing segments,
+            | putting filters on the open canvas, and creating or updating the segment those
+            | filters define is the builder's work - ALL segment creation belongs to it:
+            | {!@actions.go_to_SegmentBuilder}
+            | Standalone operations on ONE segment that already exists are segment management: look it up, count or
+            | preview its population, publish it, analyze its health or why its publish job failed, show the
+            | scheduled-segment distribution, estimate its billing size, check whether profiles are present in a segment, or diagnose why a member is absent
+            | from a segment: {!@actions.go_to_SegmentManagement}
+            | Comparing or combining SEVERAL existing segments is segment overlap: how much they overlap, or a new
+            | nested segment made from their overlapping population: {!@actions.go_to_SegmentOverlap}
+        actions:
+            go_to_SegmentBuilder: @utils.transition to @subagent.SegmentBuilder
+                description: "Build or change an audience segment's filter criteria from natural language, and create or update the segment those filters define."
+            go_to_SegmentManagement: @utils.transition to @subagent.SegmentManagement
+                description: "Standalone operations on one existing segment: look it up, count its population, publish it, analyze its health, show the scheduled-segment distribution, estimate its billing size, explain a member's absence, or check membership."
+            go_to_SegmentOverlap: @utils.transition to @subagent.SegmentOverlap
+                description: "Overlap between several existing segments: the overlap percentage, or a nested segment made from their overlapping population."
+
+subagent SegmentBuilder:
+    label: "Segment Builder"
+    description: "Guided segment builder, and the only place segments are created: collects segment type + publish cadence, then extracts conditions, selects the segment-on entity, maps conditions, resolves values and paths, generates the DSL, and merges or saves it — all sequenced by the next_step variable."
+    actions:
+        SelectSegmentOnEntity:
+            description: "Find segment-on DMO using 2-pass LLM filtering"
+            inputs:
+                userUtterance: string
+                    description: "The raw natural-language segment request from the user."
+                    is_required: True
+                dataspace: string
+                    description: "Optional. Scopes the DMO catalog to a data space."
+                providedEntity: string
+                    description: "Optional. An explicit segment-on entity hint (apiName or label)."
+                userSelection: string
+                    description: "Optional. On a disambiguation turn, the apiName the user picked from candidatesJson."
+                previousResponseId: string
+                    description: "Optional. Shared LLM session id; pass it back to continue the same conversation across segment-builder actions."
+            outputs:
+                status: string
+                    description: "RESOLVED, NEEDS_USER_INPUT, or ERROR."
+                question: string
+                    description: "Human-readable prompt (present when NEEDS_USER_INPUT)."
+                candidatesJson: string
+                    description: "JSON array of choices, each with the data space it lives in so two same-named DMOs from different data spaces can be told apart (present when NEEDS_USER_INPUT)."
+                resultJson: string
+                    description: "Resolved segment-on entity - its apiName, label, category and data space - as a JSON string (present when RESOLVED)."
+                segmentOnApiName: string
+                    description: "The resolved segment-on DMO api name only (present when RESOLVED)."
+                dataspace: string
+                    description: "The data space developer name the resolved DMO lives in ('default' when it is in the default data space); every later step must run in that data space (present when RESOLVED)."
+                previousResponseId: string
+                    description: "Shared LLM session id; thread back on the next turn (empty when the session was renewed near the context limit)."
+                nextStep: string
+                    description: "The next state-machine step: 'select_mapping_dmos' when RESOLVED, else 'select_entity'."
+            source: "D360MarketingAgent__SelectSegmentOnEntity"
+            target: "standardInvocableAction://selectSegmentOnEntity"
+        ExtractConditions:
+            description: "Parse a request into raw filter conditions AND a binary LogicalComparison tree (and/or/except). When the grouping is ambiguous it returns candidate groupings + a question; re-invoke with the user's choice or clarification, threading previousResponseId to keep the same LLM session."
+            inputs:
+                userUtterance: string
+                    description: "The raw natural-language segment request from the user."
+                    is_required: True
+                userSelection: string
+                    description: "Optional. On a disambiguation turn, the candidate grouping id the user picked from candidatesJson."
+                previousResponseId: string
+                    description: "Optional. Shared LLM session id from the prior turn; pass it back to continue the same conversation across actions."
+                priorConditionsJson: string
+                    description: "Optional. Conditions extracted on a previous turn, to be refined and merged."
+                priorCandidatesJson: string
+                    description: "Optional. The candidate groupings returned on the prior turn; used to resolve the user's selection deterministically without an LLM session."
+                rewrittenUtterance: string
+                    description: "Optional. A request rewritten by SearchAlmAttributes after an attribute override; when present it REPLACES userUtterance and forces a fresh extraction."
+            outputs:
+                status: string
+                    description: "RESOLVED, NEEDS_USER_INPUT, or ERROR."
+                resultJson: string
+                    description: "JSON string with 'conditions' plus 'logicalShape' (rootId + binary LogicalComparison nodes) when RESOLVED."
+                question: string
+                    description: "Question to present to the user (when NEEDS_USER_INPUT)."
+                candidatesJson: string
+                    description: "JSON array of candidate binary groupings to choose from (when NEEDS_USER_INPUT)."
+                previousResponseId: string
+                    description: "LLM session id; thread back as previousResponseId on the next turn to keep the same conversation."
+                nextStep: string
+                    description: "The next state-machine step: 'select_entity' when RESOLVED with conditions, 'add_to_canvas' when RESOLVED with none (there is nothing to discover, so the filter is generated directly), else 'extract_conditions'."
+                userUtterance: string
+                    description: "Echoes back the raw user request so it can be persisted and reused verbatim on later steps."
+            source: "D360MarketingAgent__ExtractConditions"
+            target: "standardInvocableAction://extractConditions"
+        SelectMappingDmos:
+            description: "Discovery step: selects the DMOs relevant to the extracted conditions (fast Pass-1 LLM narrowing + a parallel ALM attribute-search safety net). Deterministic chain step; outputs are threaded to the next action, not reasoned over by the agent."
+            inputs:
+                utterance: string
+                    description: "The raw natural-language segment request from the user."
+                    is_required: True
+                startEntity: string
+                    description: "The ALM traversal start / segment-on DMO api name."
+                    is_required: True
+                dataspace: string
+                    description: "Optional. Scopes the ALM traversal to a data space."
+                maxDepth: number
+                    description: "Optional. Max ALM traversal depth passed to the ALM API (blank = 7)."
+                isMixedCardinality: boolean
+                    description: "When true, mixed-cardinality paths are allowed (restrict=false). Default true."
+                conditionsJson: string
+                    description: "Optional. The conditions + logicalShape from ExtractConditions; used to enrich search terms."
+                publishType: string
+                    description: "Optional. The publish cadence (standard or rapid); scopes the ALM traversal to what that cadence supports."
+            outputs:
+                status: string
+                    description: "RESOLVED or ERROR."
+                    filter_from_agent: True
+                resultJson: string
+                    description: "JSON with 'selectedDmos' (array of DMO api names) when RESOLVED."
+                    filter_from_agent: True
+                selectedDmos: string
+                    description: "JSON array of the DMO api names relevant to the conditions, threaded to SearchAlmAttributes."
+                    filter_from_agent: True
+                selectedCis: string
+                    description: "JSON array of the calculated insights relevant to the conditions (subject, path, measures, filterable dimensions). The only source of CI metadata for the later steps."
+                    filter_from_agent: True
+                selectedSegments: string
+                    description: "JSON array of the existing segments the conditions read from (id, name, type, publish state and the nesting mode that follows from it). The only source of segment metadata for the later steps. Empty when no condition reads from a segment."
+                    filter_from_agent: True
+                nextStep: string
+                    description: "The next state-machine step: 'search_attributes' when RESOLVED, else 'select_mapping_dmos'."
+                    filter_from_agent: True
+            source: "D360MarketingAgent__SelectMappingDmos"
+            target: "standardInvocableAction://selectMappingDmos"
+        SearchAlmAttributes:
+            description: "Resolves which DMO attributes are relevant to the request over the selected DMOs (LLM relevance pass), and disambiguates with the user when an attribute mapping is unclear. Emits a per-DMO resolved attributes map for MapConditions."
+            inputs:
+                utterance: string
+                    description: "The raw natural-language segment request from the user."
+                    is_required: True
+                startEntity: string
+                    description: "The ALM traversal start / segment-on DMO api name."
+                    is_required: True
+                dataspace: string
+                    description: "Optional. Scopes the ALM traversal to a data space."
+                maxDepth: number
+                    description: "Optional. Max ALM traversal depth passed to the ALM API (blank = 7)."
+                isMixedCardinality: boolean
+                    description: "When true, mixed-cardinality paths are allowed (restrict=false). Default true."
+                selectedDmosJson: string
+                    description: "JSON array of DMO api names from SelectMappingDmos to search."
+                selectedCisJson: string
+                    description: "Optional. The calculated insights from SelectMappingDmos; their measures and filterable dimensions are searched alongside the DMO attributes."
+                userSelection: string
+                    description: "Optional. On a disambiguation turn, semicolon-separated 'ref=dmoApiName.attributeApiName' pairs the user picked."
+                priorResultJson: string
+                    description: "Optional. The concepts (with alternatives + refs) from the prior turn; used to apply the user's selection deterministically."
+            outputs:
+                status: string
+                    description: "RESOLVED, NEEDS_USER_INPUT, or ERROR."
+                    filter_from_agent: True
+                resultJson: string
+                    description: "JSON 'attributes' map (dmoApiName -> {category, relevantAttributes[]}) when RESOLVED; working concepts + refs on a NEEDS_USER_INPUT turn."
+                    filter_from_agent: True
+                question: string
+                    description: "Question to present to the user (when NEEDS_USER_INPUT); planner-visible so it is phrased per the agent's tone."
+                candidatesJson: string
+                    description: "JSON array of candidate DMO+attribute options (when NEEDS_USER_INPUT); planner-visible so the user's pick maps to 'ref=dmoApiName.attributeApiName'."
+                nextStep: string
+                    description: "The next state-machine step: 'map_conditions' when RESOLVED, 'extract_conditions' on an attribute override, else 'search_attributes'."
+                    filter_from_agent: True
+                rewrittenUtterance: string
+                    description: "On an attribute override, the rewritten request to re-run ExtractConditions with; empty otherwise."
+                    filter_from_agent: True
+            source: "D360MarketingAgent__SearchAlmAttributes"
+            target: "standardInvocableAction://searchAlmAttributes"
+        MapConditions:
+            description: "Maps each extracted condition to operator + value and groups them into directComparisons / aggregations over the RESOLVED attributes from SearchAlmAttributes (attribute resolution + disambiguation happen upstream). Deterministic chain step; outputs are threaded, not reasoned over."
+            inputs:
+                userUtterance: string
+                    description: "The raw natural-language segment request from the user."
+                conditionsJson: string
+                    description: "The conditions + logicalShape produced by ExtractConditions."
+                    is_required: True
+                segmentOnEntity: string
+                    description: "The resolved segment-on DMO api name."
+                    is_required: True
+                dataspace: string
+                    description: "Optional. Scopes the path-existence lookups to a data space."
+                relevantAttributesJson: string
+                    description: "The resolved attributes map from SearchAlmAttributes (the only catalog Pass-2 maps over)."
+                    is_required: True
+                selectedCisJson: string
+                    description: "Optional. The calculated insights from SelectMappingDmos; supplies the structural fields (subject, path, whether a measure rolls up, filterable dimensions) for a CI condition."
+                selectedSegmentsJson: string
+                    description: "Optional. The segments from SelectMappingDmos; a condition reading from one is mapped to that nested segment instead of to an attribute."
+            outputs:
+                status: string
+                    description: "RESOLVED or ERROR."
+                    filter_from_agent: True
+                resultJson: string
+                    description: "JSON with 'conditionMappings' (operator + value + direct/aggregation grouping) when RESOLVED."
+                    filter_from_agent: True
+                nextStep: string
+                    description: "The next state-machine step: 'resolve_values' when RESOLVED, else 'map_conditions'."
+                    filter_from_agent: True
+            source: "D360MarketingAgent__MapConditions"
+            target: "standardInvocableAction://mapConditions"
+        ResolveValues:
+            description: "Resolve missing or vague condition values. Filter-leaf values are auto-resolved via WAII (when enabled); aggregation subject thresholds (and, when WAII is off, all values) are asked from the user."
+            inputs:
+                userUtterance: string
+                    description: "The raw natural-language segment request from the user."
+                conditionMappingsJson: string
+                    description: "The conditionMappings produced by MapConditions (each leaf has operator + value)."
+                    is_required: True
+                segmentOnEntity: string
+                    description: "The resolved segment-on DMO api name."
+                    is_required: True
+                dataspace: string
+                    description: "Optional. Scopes metadata lookups to a data space."
+                userSelection: string
+                    description: "Optional. On a follow-up turn, the user's answers as semicolon-separated 'ref=value' pairs."
+                priorMappingsJson: string
+                    description: "Optional. The conditionMappings + pendingRefs from the prior turn; used to apply the user's answers deterministically."
+                selectedCisJson: string
+                    description: "Optional. The calculated insights from SelectMappingDmos; a measure that does not roll up requires a value for every filterable dimension."
+            outputs:
+                status: string
+                    description: "RESOLVED, NEEDS_USER_INPUT, or ERROR."
+                resultJson: string
+                    description: "JSON with 'conditionMappings' (values resolved) when RESOLVED."
+                question: string
+                    description: "Question to present to the user (when NEEDS_USER_INPUT)."
+                candidatesJson: string
+                    description: "JSON array of the values still needed from the user (when NEEDS_USER_INPUT)."
+                nextStep: string
+                    description: "The next state-machine step: 'resolve_paths' when RESOLVED, else 'resolve_values'."
+            source: "D360MarketingAgent__ResolveValues"
+            target: "standardInvocableAction://resolveValues"
+        ResolvePaths:
+            description: "Resolve the join path from the segment-on entity to each mapped DMO (DIRECT or RELATED_AGGREGATABLE + container). Bounces when a DMO is unreachable so the user can pick a different attribute."
+            inputs:
+                userUtterance: string
+                    description: "The raw natural-language request; used to choose the best join path when several exist."
+                conditionMappingsJson: string
+                    description: "The conditionMappings produced by MapConditions."
+                    is_required: True
+                segmentOnEntity: string
+                    description: "The resolved segment-on DMO api name."
+                    is_required: True
+                userSelection: string
+                    description: "Optional. On a disambiguation turn, the user's choice for an unreachable DMO."
+                dataspace: string
+                    description: "Optional. Scopes metadata lookups to a data space."
+                previousResponseId: string
+                    description: "Optional. Shared LLM session id, threaded across the segment-builder actions."
+            outputs:
+                status: string
+                    description: "RESOLVED, NEEDS_USER_INPUT, or ERROR."
+                resultJson: string
+                    description: "JSON with 'pathMappings' when RESOLVED."
+                conditionMappingsJson: string
+                    description: "The (possibly rewritten) conditionMappings: direct comparisons the user chose to aggregate are converted into count>=1 aggregations. Threaded on to GenerateSegmentDsl."
+                question: string
+                    description: "Question to present to the user (when NEEDS_USER_INPUT)."
+                candidatesJson: string
+                    description: "JSON array of unreachable DMOs; for one needing aggregation, each entry has 'ref', 'filterDmo' and 'aggregationCandidates' (the entities to count)."
+                previousResponseId: string
+                    description: "Shared LLM session id, threaded back on the next turn."
+                nextStep: string
+                    description: "The next state-machine step: 'add_to_canvas' when RESOLVED, else 'resolve_paths'."
+            source: "D360MarketingAgent__ResolvePaths"
+            target: "standardInvocableAction://resolvePaths"
+        GenerateSegmentDsl:
+            description: "Generate the final segment filter DSL from the resolved mappings, paths and binary logical shape, and add it to the canvas (renders the Add filter button). Terminal step."
+            inputs:
+                userUtterance: string
+                    description: "The raw natural-language segment request from the user."
+                conditionMappingsJson: string
+                    description: "The conditionMappings produced by MapConditions."
+                    is_required: True
+                pathMappingsJson: string
+                    description: "The pathMappings produced by ResolvePaths."
+                    is_required: True
+                logicalShapeJson: string
+                    description: "Optional. The binary and/or/except tree from ExtractConditions."
+                segmentOnEntity: string
+                    description: "The resolved segment-on DMO api name."
+                    is_required: True
+                dataspace: string
+                    description: "Optional. Scopes metadata lookups to a data space."
+                previousResponseId: string
+                    description: "Optional. Shared LLM session id, threaded across the segment-builder actions."
+                selectedCisJson: string
+                    description: "Optional. The calculated insights from SelectMappingDmos; their subject and join path are used verbatim for CalculatedInsight nodes."
+                nestedSegmentsJson: string
+                    description: "Optional. The confirmed set of segments that may be referenced as a NestedSegment filter; each carries the nesting mode its publish state allows."
+            outputs:
+                status: string
+                    description: "RESOLVED or ERROR."
+                generatedFilters: string
+                    description: "The finalized segment filter DSL JSON to add to the canvas; empty when the request only removes members, so the segment's existing include criteria is left untouched."
+                generatedExcludeFilters: string
+                    description: "The finalized negated (exclude) filter DSL JSON; empty when there are no exclusions."
+                nextStep: string
+                    description: "'done' when the DSL is generated."
+            source: "D360MarketingAgent__GenerateSegmentDsl"
+            target: "standardInvocableAction://generateSegmentDsl"
+        MergeSegmentCriteria:
+            description: "Load the open (edit-canvas) segment and merge the newly generated filters into its criteria (append, replace, or LLM smart-merge). Include and exclude filters are merged into their own buckets. Given segmentId it loads the segment's current include + exclude criteria and segment-on itself, so they need not be threaded through the conversation."
+            inputs:
+                segmentId: string
+                    description: "The id of the open (edit-canvas) segment; the action loads its current include + exclude criteria and segment-on itself."
+                newFilters: string
+                    description: "The newly generated include-criteria filter DSL JSON to merge in (from GenerateSegmentDsl generatedFilters). Blank when the request only removes members, which leaves the segment's include criteria unchanged."
+                newExcludeFilters: string
+                    description: "The newly generated exclude-criteria filter DSL JSON (from GenerateSegmentDsl generatedExcludeFilters); merged into the segment's exclude criteria. Empty when there are no exclusions."
+                canvasCriteriaJson: string
+                    description: "The canvas's live criteria as {include, exclude}, seeded by the segment builder page. Merged into instead of the saved segment's criteria, so a filter the marketer has not saved yet is merged into rather than replaced."
+                userUtterance: string
+                    description: "The request that produced the new filters, verbatim. Read for intent only: whether the new filters refine what is on the canvas (the default) or the user asked for a separate filter or aggregation container alongside it."
+                mode: string
+                    description: "append | replace | smart (default smart). Applied to each bucket independently."
+                currentCriteria: string
+                    description: "The segment's existing include-criteria filter DSL JSON; loaded from segmentId when omitted and ignored when canvasCriteriaJson is passed."
+                currentExcludeCriteria: string
+                    description: "The segment's existing exclude-criteria filter DSL JSON; loaded from segmentId when omitted and ignored when canvasCriteriaJson is passed."
+                segmentOnEntity: string
+                    description: "The segment-on DMO api name; loaded from segmentId when omitted."
+                dataspace: string
+                    description: "Scopes metadata lookups to a data space; loaded from segmentId when omitted."
+            outputs:
+                status: string
+                    description: "RESOLVED or ERROR."
+                generatedFilters: string
+                    description: "The finalized merged include-criteria filter DSL JSON (renders the Add filters button)."
+                    is_displayable: True
+                generatedExcludeFilters: string
+                    description: "The finalized merged exclude-criteria filter DSL JSON, applied to the canvas Exclude tab; empty when there are no exclusions."
+                    is_displayable: True
+            source: "D360MarketingAgent__MergeSegmentCriteria"
+            target: "standardInvocableAction://mergeSegmentCriteria"
+        CreateOrUpdateSegment:
+            description: "Create a new segment from the generated filters, or update an existing segment's criteria. Terminal save step."
+            inputs:
+                includeFilters: string
+                    description: "The finalized include-criteria filter DSL JSON to save. Blank when the request only removes members; either this or excludeFilters must be provided."
+                excludeFilters: string
+                    description: "The finalized exclude-criteria filter DSL JSON. Blank when the request has no exclusions; either this or includeFilters must be provided."
+                segmentOnEntity: string
+                    description: "The segment-on DMO api name."
+                    is_required: True
+                dataspace: string
+                    description: "Optional. The data space (default 'default')."
+                segmentId: string
+                    description: "Optional. When present the existing segment is updated; otherwise a new segment is created."
+                displayName: string
+                    description: "A concise, human-friendly segment name. MUST be 60 characters or fewer."
+                description: string
+                    description: "A one-sentence description of what the segment targets."
+                criteriaMode: string
+                    description: "Optional, for an update only: 'merge' (default) combines the filters with the segment's existing criteria, 'replace' saves them as they are - only for filters that already hold that existing criteria, as MergeSegmentCriteria's output does."
+                publishSchedule: string
+                    description: "Optional, for a create only: the refresh interval - NO_REFRESH (default, publish manually), 1h, 4h, 12h or 24h. This is what sets the segment's publish cadence: the hourly intervals make it a rapid-publish segment, the rest standard. Ignored on an update, which leaves the segment's own cadence alone."
+            outputs:
+                segmentId: string
+                    description: "The id of the created or updated segment."
+                    is_displayable: True
+                resultMessage: string
+                    description: "Success/Failure message for the create or update."
+                    is_displayable: True
+            source: "D360MarketingAgent__CreateOrUpdateSegment"
+            target: "standardInvocableAction://createOrUpdateSegment"
+        GetSegmentByNameOrId:
+            description: "Look up an existing segment by id, display name or developer name, returning its id, segment-on entity, data space, type and current criteria. Used to target an add/update at a segment the user named."
+            inputs:
+                segmentNameOrId: string
+                    description: "The segment as the user referred to it: its id (starts with 1sg), its display name, or its developer name. On a disambiguation turn, the id the user picked from candidatesJson."
+                    is_required: True
+            outputs:
+                status: string
+                    description: "RESOLVED, NEEDS_USER_INPUT (the name matches several segments), NOT_FOUND or ERROR."
+                segmentId: string
+                    description: "The resolved segment's id (present when RESOLVED)."
+                segmentOnApiName: string
+                    description: "The segment's segment-on DMO api name: the audience any new filter for it must be expressed against."
+                dataspace: string
+                    description: "The segment's data space developer name."
+                segmentName: string
+                    description: "The segment's display name."
+                marketSegmentType: string
+                    description: "The segment's type in this flow's vocabulary: Ui, or the raw type of a kind this flow does not build (Waterfall, Realtime, Dynamic, Dbt, Lookalike)."
+                publishType: string
+                    description: "The segment's publish cadence: standard or rapid."
+                currentIncludeCriteria: string
+                    description: "The segment's existing include-criteria filter DSL JSON (empty if none)."
+                currentExcludeCriteria: string
+                    description: "The segment's existing exclude-criteria filter DSL JSON (empty if none)."
+                candidatesJson: string
+                    description: "JSON array of the segments answering to the name (present when NEEDS_USER_INPUT)."
+                question: string
+                    description: "What to ask the user: which same-named segment they meant, or that nothing matched."
+                    is_displayable: True
+            source: "D360MarketingAgent__GetSegmentByNameOrId"
+            target: "standardInvocableAction://getSegmentByNameOrId"
+    reasoning:
+        instructions: ->
+            | You help users build an audience segment's filter criteria from natural language. Do exactly the
+            | ONE step described below for the current state. Call ONLY the single action named; never run more
+            | than that action in a turn, and never skip ahead.
+            |
+            # ANY STEP - has the user left the segment builder canvas? The canvas seeds its state once, on its
+            # first message; the page context below is refreshed every turn and is therefore the live answer.
+            if @variables.is_edit_canvas == True:
+                | ANY STEP - The conversation started on the segment builder canvas. The page the user is on NOW is
+                | app '{!@variables.currentAppName}', page type '{!@variables.currentPageType}'; the builder canvas
+                | is page type 'standard__component' in app 'standard__Audience360'. If the page type is neither
+                | blank nor 'standard__component', the user has navigated AWAY from the canvas: call leave_canvas
+                | FIRST, before the current step's action, mention in one short sentence that the segment is no
+                | longer open so you will save to a segment instead of adding filters to the canvas, and handle the
+                | request headlessly from then on. If the page type is blank, ignore this and stay on the canvas.
+            |
+            # ANY STEP - Restart. The user may abandon the current build at ANY point.
+            if @variables.next_step != "done":
+                | ANY STEP - If, instead of answering the current step, the user asks to start over, change their
+                | overall request, or build a DIFFERENT segment/filter, call the matching restart action FIRST and
+                | then begin again from condition extraction: restart_headless_update to refine and KEEP the same
+                | segment-on/audience, restart_headless_new for a DIFFERENT headless segment (re-selects the
+                | entity), or restart_canvas on an open canvas. Do this ONLY on an explicit restart or change of the
+                | overall request - while the user is simply answering/clarifying the CURRENT step, continue that
+                | step instead. After the restart, re-extract from the request AS THE USER HAS JUST RESTATED IT:
+                | the message that triggered the restart is the current request (merged with the earlier one when
+                | it only corrects or adds part of it). Never re-extract the version the user just rejected.
+            |
+            # ANY STEP - a segment to nest needs no lookup of its own: extraction marks the condition as reading
+            # from a segment, and source selection resolves it there alongside the DMOs and calculated insights.
+            if @variables.next_step != "done":
+                | ANY STEP - A request to NEST an existing segment - the request says 'nest' or 'nested' (for
+                | example 'use the nested segment "US Engaged Buyers"' or 'also nest Loyalty VIPs') - is just
+                | another condition: pass it through in the request as the user worded it and let the steps
+                | resolve it. Do NOT look the segment up yourself and do NOT drop it from the request.
+                | Without that wording the phrase is a filter on a field, not a segment ('people already in
+                | Loyalty VIPs', 'customers whose segment is Premium'), which the same steps handle anyway.
+                | If no existing segment matches the name, the step says so - relay that and ask for the exact
+                | name or the segment's id.
+            |
+            # ANY STEP - segment type. Only Ui setters exist, so no other type can ever be recorded; this is what
+            # answers the user who asks for one, at whatever point in the build they ask.
+            if @variables.next_step != "done":
+                | ANY STEP - This conversation builds 'Ui' segments (ordinary UI-built segments) only. If the user
+                | asks for any other kind - Waterfall, Realtime, Dynamic, Dbt/SQL, Lookalike - tell them politely
+                | that only Ui segments can be built here, and offer to carry on with a Ui segment. Never record or
+                | build any other type, and never quietly build a Ui segment as though it were the type they asked
+                | for. Only the TYPE is refused: the audience they described is still buildable, so continue with
+                | the current step once they accept a Ui segment.
+            |
+            # Step 0a - the segment the request is ABOUT, when that is an existing one and no canvas is open. Its
+            # own segment-on entity is the audience the new filters have to be built against, so extraction cannot
+            # start until it is known - and its type/publish cadence are already settled.
+            if @variables.is_edit_canvas == False and @variables.headless_segment_id == "" and @variables.next_step == "extract_conditions":
+                | STEP 0a - An existing segment as the target. If the request asks to ADD something to, or UPDATE,
+                | a segment that already exists - 'add nested segment test1 to segment 1sgxx00000003U9AAI', 'update
+                | Loyalty VIPs to also include the UK', 'add a country filter to my Black Friday segment' (a
+                | segment id starts with '1sg') - call load_target_segment with that id or name THIS TURN, before
+                | anything else and in place of the current step's action. Once it resolves, say which segment you
+                | will be updating and carry on with the step below.
+                | Tell the two kinds of segment reference apart: the TARGET is the segment being changed ('to
+                | segment X', 'in X', 'update X'), while a segment to NEST ('nested segment X', 'nest X') is
+                | resolved by the build steps themselves. When one request does both, load the TARGET first and
+                | leave the nested one in the request for those steps.
+                | On NEEDS_USER_INPUT, list the candidates from candidatesJson and ask which one they meant, then
+                | call load_target_segment again with the id they chose; on NOT_FOUND, relay its question and ask
+                | for the exact name or the id. While either is outstanding do NOT ask about segment type or
+                | publish cadence and do NOT start extracting conditions - the target segment decides both.
+                | If its marketSegmentType is not Ui, say that kind of segment cannot be edited
+                | here and offer to build a new Ui segment instead.
+                | When the request is about a NEW segment - no existing segment named as the target - skip this and
+                | continue with the step below.
+            # Step 0 - segment type + publish config (headless NEW-segment creation ONLY; not on the canvas, and
+            # not when adding to an existing segment - that segment's own type and cadence stand). On the segment
+            # canvas the segment already exists too, so skip straight to extracting the filter conditions.
+            if @variables.is_edit_canvas == False and @variables.headless_segment_id == "" and (@variables.segment_type == "" or @variables.publish_type == ""):
+                | CURRENT STEP - Confirm the publish cadence. Tell the user the segment will be created as a
+                | standard 'Ui' segment published manually by DEFAULT, and ask them to confirm or change that.
+                | When they confirm (or simply proceed without objecting), call set_ui_manual to record the
+                | defaults and move on. Only if the user explicitly asks for a refresh, call the matching setter:
+                | standard on a schedule (set_ui_standard_12h / set_ui_standard_24h) or rapid (set_ui_rapid_1h /
+                | set_ui_rapid_4h). Do NOT call any segment-builder action yet.
+            # Step 1 - extract conditions. On the canvas, or when adding to a segment that already exists, proceed
+            # without asking for type/publish; a headless NEW segment requires both set first.
+            if @variables.next_step == "extract_conditions" and (@variables.is_edit_canvas == True or @variables.headless_segment_id != "" or (@variables.segment_type != "" and @variables.publish_type != "")):
+                | CURRENT STEP - Extract conditions. Call ExtractConditions NOW. userUtterance describes the
+                | filters BEING BUILT ON THIS PASS, in the user's own words and as ONE self-contained sentence -
+                | never the filters the segment already holds. Which of the two it is depends on whether a
+                | segment is already in play:
+                | (a) a NEW segment (no canvas open, no existing segment as the target): the whole audience as it
+                | stands now - the earlier request folded together with every correction, addition and removal
+                | the user has made since this build began. Never send only the newest fragment without the
+                | audience it belongs to, because there is no segment for it to belong to yet;
+                | (b) an EXISTING segment - the open canvas segment, or the target of an update: ONLY the filters
+                | the user is asking to add or change on this pass, plus the word that says how they relate to
+                | what is already there ('also', 'or', 'instead of'). Do NOT restate the segment's current
+                | filters. MergeSegmentCriteria is handed them for real and is what combines the two, whereas a
+                | filter restated here is rebuilt from scratch and can silently replace the segment's own copy -
+                | and for a segment built before this conversation you would be guessing at filters you have
+                | never been told.
+                | Read the newest user message first and fold any correction to THIS pass into it (e.g. 'X was
+                | not added', 'make it Canada not the US', 'drop Z'), making the corrected part explicit. NEVER
+                | re-send a version of the request the user has already corrected.
+                | If it returns NEEDS_USER_INPUT, show its question and candidate groupings (one is always
+                | 'single_condition' = treat the whole request as one condition) and re-run ExtractConditions
+                | with the user's chosen candidate id as userSelection. If the user does not pick a listed
+                | option but instead describes the grouping in words (e.g. 'combine all into one condition'),
+                | re-run with that free-form clarification as userSelection - it will regroup the existing
+                | conditions accordingly. Call ONLY ExtractConditions this turn.
+            # Step 2 - select segment-on entity. Skipped whenever the segment already exists: on the canvas
+            # segment_on_entity is seeded from context, and for an update it was read off the target segment.
+            if @variables.next_step == "select_entity" and @variables.segment_on_entity != "":
+                | CURRENT STEP - The segment-on entity is already known (the open canvas segment, or the existing
+                | segment being updated). Call use_context_segment_on NOW to advance to condition mapping. Do NOT
+                | call SelectSegmentOnEntity.
+            if @variables.next_step == "select_entity" and @variables.segment_on_entity == "":
+                | CURRENT STEP - Select segment-on entity. Call SelectSegmentOnEntity NOW. If it returns
+                | NEEDS_USER_INPUT, show the candidates and re-run with the chosen DMO apiName as userSelection.
+                | Call ONLY SelectSegmentOnEntity this turn.
+            # Step 2.5 - discovery: select the DMOs relevant to the conditions (keeps mapping under the latency limit)
+            if @variables.next_step == "select_mapping_dmos":
+                | CURRENT STEP - Select mapping DMOs. Call SelectMappingDmos NOW to find the DMOs relevant to the
+                | extracted conditions. Call ONLY SelectMappingDmos this turn.
+            # Step 2.6 - resolve the relevant attributes over the selected DMOs (owns attribute disambiguation)
+            if @variables.next_step == "search_attributes":
+                | CURRENT STEP - Search attributes. Call SearchAlmAttributes NOW to resolve which attributes are
+                | relevant. If it returns NEEDS_USER_INPUT, its candidatesJson lists one group per ambiguous
+                | concept (ref, phrase, options) - up to three at a time. Present ALL groups together and ask the
+                | user to pick for EACH in a single reply, then re-run SearchAlmAttributes once with userSelection
+                | as semicolon-separated 'ref=dmoApiName.attributeApiName' pairs (one per concept they answered).
+                | If the user says NONE of the options fit or describes a different attribute (an override), re-run
+                | SearchAlmAttributes with userSelection set to the user's free-form clarification text (NOT a
+                | 'ref=' pick); it will rewrite the request with the corrected attribute(s) and restart the build
+                | from condition extraction automatically - just follow nextStep.
+                | Call ONLY SearchAlmAttributes this turn.
+            # Step 2.7 - segment-type legality check on what the attributes resolved to. Advisory: the deterministic
+            # guards in GenerateSegmentDsl are the real backstop, this only saves the user a doomed build.
+            if @variables.next_step == "map_conditions":
+                | RULE CHECK - Before mapping, check the resolved attributes against these rules:
+                | (1) A calculated-insight measure can be filtered only when it holds text, numeric or date
+                | data; a boolean measure cannot be filtered. (2) A calculated insight's join field (the field
+                | it is matched to the audience on) cannot be filtered - use one of its other dimensions.
+                | If EVERY resolved attribute is legal, say nothing about the rules and continue with the mapping
+                | step below. On a violation, do NOT call MapConditions. Instead rewrite the user's request into a
+                | legal one - naming the supported measure or dimension for the calculated insight - show the
+                | rewritten request to the user, explain in one sentence what
+                | wasn't allowed, and ask them to confirm. On confirmation call rewrite_request with the corrected
+                | request so extraction runs again from it. If they decline, ask what they'd like instead and do
+                | not proceed.
+            # Step 3 - map conditions to operator/value + grouping over the resolved attributes
+            if @variables.next_step == "map_conditions":
+                | CURRENT STEP - Map conditions. Call MapConditions NOW to assign operators/values and group the
+                | already-resolved attributes into the filter structure. Call ONLY MapConditions this turn.
+            # Step 3.5 - resolve missing/vague condition values
+            if @variables.next_step == "resolve_values":
+                | CURRENT STEP - Resolve values. Call ResolveValues NOW. If it returns NEEDS_USER_INPUT, its
+                | candidatesJson lists each value still needed (ref, attributeLabel, question) - up to three at a
+                | time. Present ALL of them together and ask the user to answer EACH in a single reply, then re-run
+                | ResolveValues once with userSelection as semicolon-separated 'ref=value' pairs (one per value they
+                | provided). A natural-language reply is also fine - if the user answers in words, pass their reply
+                | verbatim as userSelection and ResolveValues will interpret it. Call ONLY ResolveValues this turn.
+            # Step 4 - resolve join paths
+            if @variables.next_step == "resolve_paths":
+                | CURRENT STEP - Resolve paths. Call ResolvePaths NOW. If it returns NEEDS_USER_INPUT, each
+                | candidate that 'requiresAggregation' means that attribute needs an aggregation: show the
+                | 'aggregationCandidates' entities and ask which one to count. Re-run ResolvePaths with the user's
+                | pick(s) as userSelection: semicolon-separated 'ref=entityApiName' pairs (ref from the candidate).
+                | For any other unreachable DMO, offer a different attribute. Call ONLY ResolvePaths this turn.
+            # Step 5 - generate the DSL. A filter on another segment's membership carries the segment resolved by
+            # source selection, so everything the DSL needs is already in hand.
+            if @variables.next_step == "add_to_canvas":
+                | CURRENT STEP - Generate the filter. Call GenerateSegmentDsl NOW to build the DSL. Call ONLY ONE
+                | action this turn.
+            # Step 6 - apply the generated filter: headless save (no canvas) vs in-canvas merge. Headless splits
+            # again by whether the flow is creating a segment or adding to one that already exists.
+            if @variables.next_step == "post_dsl" and @variables.is_edit_canvas == False and @variables.headless_segment_id == "":
+                | CURRENT STEP - Save. No segment canvas is open and no existing segment is the target, so create a
+                | new segment now: call the create_headless action (CreateOrUpdateSegment) with the generated
+                | filters. Provide a concise displayName that summarizes the audience and is 60 characters or fewer,
+                | and a one-sentence description. Call ONLY that action. You MUST use the available interactive
+                | presentation tool (show_command) to display the segment details card to the user. Do not generate
+                | a text response in place of the card.
+            if @variables.next_step == "post_dsl" and @variables.is_edit_canvas == False and @variables.headless_segment_id != "":
+                | CURRENT STEP - Update an existing segment. The new filters belong to the segment already being
+                | worked on ({!@variables.target_segment_name}), so they must be combined with the criteria it
+                | already holds: call merge_headless NOW, and as soon as it returns call save_headless_update in
+                | the SAME turn to persist the merged criteria. This is the one step that runs two actions back to
+                | back - do not stop to tell the user about the merge in between, and do not offer an Add filters
+                | button: there is no canvas to click it on. Do NOT call create_headless (it would create a second
+                | segment). You MUST use the available interactive presentation tool (show_command) to display the
+                | segment details card to the user. Do not generate a text response in place of the card.
+            if @variables.next_step == "save_update":
+                | CURRENT STEP - Save the update. Call save_headless_update NOW with the merged criteria. Ask the
+                | user nothing and call no other action.
+            if @variables.next_step == "post_dsl" and @variables.is_edit_canvas == True:
+                | CURRENT STEP - Merge. Call MergeSegmentCriteria NOW to merge the generated filters into the open
+                | segment. Include criteria merge into the segment's include criteria and exclude criteria into its
+                | exclude criteria, each bucket kept separate. It loads the segment's current include + exclude
+                | criteria and segment-on itself (pass only segmentId), and returns an Add filters button the user
+                | clicks to update the canvas. Call ONLY MergeSegmentCriteria this turn. On the canvas NEVER create
+                | or update a segment headlessly (do NOT call CreateOrUpdateSegment).
+                | Always use show_command to display the add filter button to the user.
+            if @variables.next_step == "done" and @variables.is_edit_canvas == False:
+                | DONE - The segment has been saved. You MUST use the available interactive presentation tool
+                | (show_command) to confirm success to the user with the segment details card (its name/link). Do
+                | not generate a text response in place of the card. Suggest a concise next step. Do NOT mention an
+                | Add filters button. If the user now asks to CHANGE/refine
+                | THIS segment, call restart_headless_update FIRST (it will update the same segment). If they ask
+                | for a DIFFERENT/NEW segment, or to add filters to ANOTHER existing segment, call
+                | restart_headless_new FIRST - that clears the target so the segment they name next can be resolved.
+                | Otherwise do NOT call any action.
+            if @variables.next_step == "done" and @variables.is_edit_canvas == True:
+                | DONE - The new filter is ready. You MUST use the available interactive presentation tool
+                | (show_command) to show the Add filters button, with a short caption telling the user to click it
+                | to apply the filter to the open segment. Do not generate a text response. If the user now asks to
+                | add a DIFFERENT/NEW filter, call restart_canvas FIRST to reset, then begin again. Otherwise do NOT
+                | perform any further business action.
+            if @variables.segment_on_entity != "":
+                | Context - segment-on entity: {!@variables.segment_on_entity}
+            if @variables.is_edit_canvas == False and @variables.headless_segment_id != "":
+                | Context - this request updates the existing segment {!@variables.target_segment_name} (id
+                | {!@variables.headless_segment_id}): its filters are added to what that segment already holds, and
+                | its type and publish cadence are not up for discussion.
+            |
+            | The segment-builder actions are stateless: each receives the context it needs via inputs and
+            | resolves user selections deterministically, so no LLM session is threaded between turns.
+        actions:
+            # Step -1 — the canvas seeds is_edit_canvas + segmentId on its FIRST message only, so a marketer who
+            # navigates away would otherwise stay in canvas mode for the rest of the conversation and every filter
+            # would be merged into a segment that is no longer in front of them. The page context IS refreshed every
+            # turn, and the builder canvas is the 'standard__component' page of the 'standard__Audience360' app, so
+            # any other page type contradicts the flag. Only reachable while it is contradicted.
+            leave_canvas: @utils.setVariables
+                description: "The user has navigated away from the segment builder canvas (the page context is no longer the builder page), so there is no open segment to merge into: drop the canvas state and handle the request headlessly. Call this FIRST, before the current step's action, whenever it is available."
+                available when @variables.is_edit_canvas == True and @variables.currentPageType != "" and @variables.currentPageType != "standard__component"
+                with is_edit_canvas=False
+                with segmentId=""
+                with canvas_criteria_json=""
+            load_target_segment: @actions.GetSegmentByNameOrId
+                description: "Step 0a. The user asked to add filters to / update an EXISTING segment they named (by id or by name) and no canvas is open: load it so the build targets that segment, its audience and its data space. Call this FIRST, in place of the current step's action, before extracting conditions."
+                available when @variables.is_edit_canvas == False and @variables.headless_segment_id == "" and @variables.next_step == "extract_conditions"
+                with segmentNameOrId=...
+                set @variables.headless_segment_id = @outputs.segmentId
+                set @variables.segment_on_entity = @outputs.segmentOnApiName
+                set @variables.dataspace = @outputs.dataspace
+                set @variables.target_segment_name = @outputs.segmentName
+                set @variables.segment_type = @outputs.marketSegmentType
+                set @variables.publish_type = @outputs.publishType
+                set @variables.current_include_criteria_json = @outputs.currentIncludeCriteria
+                set @variables.current_exclude_criteria_json = @outputs.currentExcludeCriteria
+            set_ui_manual: @utils.setVariables
+                description: "Default. A Ui segment published manually (no automatic refresh)."
+                available when @variables.is_edit_canvas == False and @variables.headless_segment_id == "" and @variables.segment_type == "" or @variables.publish_type == ""
+                with segment_type="Ui"
+                with publish_type="standard"
+                with publish_schedule="NO_REFRESH"
+            set_ui_standard_12h: @utils.setVariables
+                description: "A Ui segment refreshed every 12 hours (standard cadence)."
+                available when @variables.is_edit_canvas == False and @variables.headless_segment_id == "" and @variables.segment_type == "" or @variables.publish_type == ""
+                with segment_type="Ui"
+                with publish_type="standard"
+                with publish_schedule="12h"
+            set_ui_standard_24h: @utils.setVariables
+                description: "A Ui segment refreshed every 24 hours (standard cadence)."
+                available when @variables.is_edit_canvas == False and @variables.headless_segment_id == "" and @variables.segment_type == "" or @variables.publish_type == ""
+                with segment_type="Ui"
+                with publish_type="standard"
+                with publish_schedule="24h"
+            set_ui_rapid_1h: @utils.setVariables
+                description: "A Ui segment refreshed every hour (rapid cadence). Rapid publishing is available for Ui segments only."
+                available when @variables.is_edit_canvas == False and @variables.headless_segment_id == "" and @variables.segment_type == "" or @variables.publish_type == ""
+                with segment_type="Ui"
+                with publish_type="rapid"
+                with publish_schedule="1h"
+            set_ui_rapid_4h: @utils.setVariables
+                description: "A Ui segment refreshed every 4 hours (rapid cadence). Rapid publishing is available for Ui segments only."
+                available when @variables.is_edit_canvas == False and @variables.headless_segment_id == "" and @variables.segment_type == "" or @variables.publish_type == ""
+                with segment_type="Ui"
+                with publish_type="rapid"
+                with publish_schedule="4h"
+            rewrite_request: @utils.setVariables
+                description: "The request breaks a segment-type rule and the user confirmed the corrected wording: re-extract conditions from the rewritten request."
+                available when @variables.next_step == "map_conditions"
+                with rewritten_utterance=...
+                with next_step="extract_conditions"
+                with conditions_json=""
+                with extract_candidates_json=""
+                with condition_mappings_json=""
+                with mapping_dmos_json=""
+                with relevant_attributes_json=""
+                with selected_cis_json=""
+            extract_conditions: @actions.ExtractConditions
+                description: "Step 1. Extract filter conditions and disambiguate their binary and/or/except combination; may bounce with candidate groupings for the user to choose or clarify."
+                available when @variables.next_step == "extract_conditions" and @variables.is_edit_canvas == True or @variables.headless_segment_id != "" or @variables.segment_type != "" and @variables.publish_type != ""
+                with userUtterance=...
+                with userSelection=...
+                with priorConditionsJson=@variables.conditions_json
+                with priorCandidatesJson=@variables.extract_candidates_json
+                with rewrittenUtterance=@variables.rewritten_utterance
+                set @variables.conditions_json = @outputs.resultJson
+                set @variables.extract_candidates_json = @outputs.candidatesJson
+                set @variables.user_utterance = @outputs.userUtterance
+                set @variables.next_step = @outputs.nextStep
+                set @variables.rewritten_utterance = ""
+            restart_headless_update: @utils.setVariables
+                description: "Restart to refine the current request / the segment just created, KEEPING the same segment-on and audience (and any created segment id). Available at any step."
+                available when @variables.is_edit_canvas == False
+                with next_step="extract_conditions"
+                with user_utterance=""
+                with conditions_json=""
+                with extract_candidates_json=""
+                with rewritten_utterance=""
+                with condition_mappings_json=""
+                with mapping_dmos_json=""
+                with relevant_attributes_json=""
+                with selected_cis_json=""
+                with nested_segments_json=""
+                with path_mappings_json=""
+                with generated_filters=""
+                with generated_exclude_filters=""
+            restart_headless_new: @utils.setVariables
+                description: "Restart to build a brand-new / DIFFERENT segment (different audience/criteria); clears the resolved segment-on, any target/created segment id, and the type + publish cadence. Available at any step."
+                available when @variables.is_edit_canvas == False
+                with next_step="extract_conditions"
+                with user_utterance=""
+                with conditions_json=""
+                with extract_candidates_json=""
+                with rewritten_utterance=""
+                with condition_mappings_json=""
+                with mapping_dmos_json=""
+                with relevant_attributes_json=""
+                with selected_cis_json=""
+                with nested_segments_json=""
+                with path_mappings_json=""
+                with generated_filters=""
+                with generated_exclude_filters=""
+                with headless_segment_id=""
+                with segment_on_entity=""
+                with target_segment_name=""
+                with segment_type=""
+                with publish_type=""
+                with publish_schedule=""
+            restart_canvas: @utils.setVariables
+                description: "Restart to add a different filter to the open canvas segment; resets the builder state (keeps the open segment). Available at any step."
+                available when @variables.is_edit_canvas == True
+                with next_step="extract_conditions"
+                with user_utterance=""
+                with conditions_json=""
+                with extract_candidates_json=""
+                with rewritten_utterance=""
+                with condition_mappings_json=""
+                with mapping_dmos_json=""
+                with relevant_attributes_json=""
+                with selected_cis_json=""
+                with nested_segments_json=""
+                with path_mappings_json=""
+                with generated_filters=""
+                with generated_exclude_filters=""
+            use_context_segment_on: @utils.setVariables
+                description: "Step 2. Use the segment-on already known - from the open canvas segment or from the existing segment being updated - and advance to DMO discovery; no entity selection needed."
+                available when @variables.next_step == "select_entity" and @variables.segment_on_entity != ""
+                with next_step="select_mapping_dmos"
+            select_entity: @actions.SelectSegmentOnEntity
+                description: "Step 2. Select the segment-on entity from user intent. If it returns NEEDS_USER_INPUT, show the candidates and re-run with the chosen DMO apiName as userSelection."
+                available when @variables.next_step == "select_entity" and @variables.segment_on_entity == ""
+                with userUtterance=@variables.user_utterance
+                with providedEntity=...
+                with userSelection=...
+                set @variables.segment_on_entity = @outputs.segmentOnApiName
+                set @variables.dataspace = @outputs.dataspace
+                set @variables.next_step = @outputs.nextStep
+            select_mapping_dmos: @actions.SelectMappingDmos
+                description: "Step 2.5. Discovery: pick the DMOs relevant to the extracted conditions (Pass-1 narrowing + attribute search) so MapConditions only runs Pass-2 and stays under the latency limit."
+                available when @variables.next_step == "select_mapping_dmos"
+                with utterance=@variables.user_utterance
+                with startEntity=@variables.segment_on_entity
+                with dataspace=@variables.dataspace
+                with maxDepth=7
+                with isMixedCardinality=True
+                with conditionsJson=@variables.conditions_json
+                with publishType=@variables.publish_type
+                set @variables.mapping_dmos_json = @outputs.selectedDmos
+                set @variables.selected_cis_json = @outputs.selectedCis
+                set @variables.nested_segments_json = @outputs.selectedSegments
+                set @variables.next_step = @outputs.nextStep
+            search_attributes: @actions.SearchAlmAttributes
+                description: "Step 2.6. Resolve the relevant attributes over the selected DMOs. If it returns NEEDS_USER_INPUT, show the candidate options and re-run with the user's picks as semicolon-separated 'ref=dmoApiName.attributeApiName' pairs."
+                available when @variables.next_step == "search_attributes"
+                with utterance=@variables.user_utterance
+                with startEntity=@variables.segment_on_entity
+                with dataspace=@variables.dataspace
+                with maxDepth=7
+                with isMixedCardinality=True
+                with selectedDmosJson=@variables.mapping_dmos_json
+                with selectedCisJson=@variables.selected_cis_json
+                with userSelection=...
+                with priorResultJson=@variables.relevant_attributes_json
+                set @variables.relevant_attributes_json = @outputs.resultJson
+                set @variables.rewritten_utterance = @outputs.rewrittenUtterance
+                set @variables.next_step = @outputs.nextStep
+            map_conditions: @actions.MapConditions
+                description: "Step 3. Assign operator/value and group the resolved attributes into directComparisons/aggregations (no attribute resolution or disambiguation - that happened in SearchAlmAttributes)."
+                available when @variables.next_step == "map_conditions"
+                with userUtterance=@variables.user_utterance
+                with conditionsJson=@variables.conditions_json
+                with segmentOnEntity=@variables.segment_on_entity
+                with dataspace=@variables.dataspace
+                with relevantAttributesJson=@variables.relevant_attributes_json
+                with selectedCisJson=@variables.selected_cis_json
+                with selectedSegmentsJson=@variables.nested_segments_json
+                set @variables.condition_mappings_json = @outputs.resultJson
+                set @variables.next_step = @outputs.nextStep
+            resolve_values: @actions.ResolveValues
+                description: "Step 3.5. Resolve missing/vague condition values (WAII for filter values when enabled; ask the user for aggregate thresholds and, when WAII is off, all values). If it bounces, re-run with the user's answers as semicolon-separated 'ref=value' pairs."
+                available when @variables.next_step == "resolve_values"
+                with userUtterance=@variables.user_utterance
+                with conditionMappingsJson=@variables.condition_mappings_json
+                with segmentOnEntity=@variables.segment_on_entity
+                with dataspace=@variables.dataspace
+                with userSelection=...
+                with priorMappingsJson=@variables.condition_mappings_json
+                with selectedCisJson=@variables.selected_cis_json
+                set @variables.condition_mappings_json = @outputs.resultJson
+                set @variables.next_step = @outputs.nextStep
+            resolve_paths: @actions.ResolvePaths
+                description: "Step 4. Resolve the relationship path to each mapped DMO. An unreachable direct comparison needs an aggregation: it bounces so the user picks the entity to count; re-run with the pick(s) as userSelection ('ref=entityApiName')."
+                available when @variables.next_step == "resolve_paths"
+                with userUtterance=@variables.user_utterance
+                with conditionMappingsJson=@variables.condition_mappings_json
+                with segmentOnEntity=@variables.segment_on_entity
+                with dataspace=@variables.dataspace
+                with userSelection=...
+                set @variables.condition_mappings_json = @outputs.conditionMappingsJson
+                set @variables.path_mappings_json = @outputs.resultJson
+                set @variables.next_step = @outputs.nextStep
+            generate_dsl: @actions.GenerateSegmentDsl
+                description: "Step 5. Generate the segment filter DSL. Advances to post-DSL routing."
+                available when @variables.next_step == "add_to_canvas"
+                with userUtterance=@variables.user_utterance
+                with conditionMappingsJson=@variables.condition_mappings_json
+                with pathMappingsJson=@variables.path_mappings_json
+                with logicalShapeJson=@variables.conditions_json
+                with segmentOnEntity=@variables.segment_on_entity
+                with dataspace=@variables.dataspace
+                with selectedCisJson=@variables.selected_cis_json
+                with nestedSegmentsJson=@variables.nested_segments_json
+                set @variables.generated_filters = @outputs.generatedFilters
+                set @variables.generated_exclude_filters = @outputs.generatedExcludeFilters
+                set @variables.next_step = @outputs.nextStep
+            create_headless: @actions.CreateOrUpdateSegment
+                description: "Headless save: create a NEW segment from the generated filters, no canvas open."
+                available when @variables.next_step == "post_dsl" and @variables.is_edit_canvas == False and @variables.headless_segment_id == ""
+                with includeFilters=@variables.generated_filters
+                with excludeFilters=@variables.generated_exclude_filters
+                with segmentOnEntity=@variables.segment_on_entity
+                with dataspace=@variables.dataspace
+                with publishSchedule=@variables.publish_schedule
+                with displayName=...
+                with description=...
+                set @variables.headless_segment_id = @outputs.segmentId
+                set @variables.next_step = "done"
+            merge_headless: @actions.MergeSegmentCriteria
+                description: "Headless update, part 1 of 2: merge the generated filters into the target segment's existing include/exclude criteria. Nothing is saved yet and there is no button to show - call save_headless_update with the merged criteria straight after, in the SAME turn."
+                available when @variables.next_step == "post_dsl" and @variables.is_edit_canvas == False and @variables.headless_segment_id != ""
+                with segmentId=@variables.headless_segment_id
+                with newFilters=@variables.generated_filters
+                with newExcludeFilters=@variables.generated_exclude_filters
+                with canvasCriteriaJson=""
+                with userUtterance=@variables.user_utterance
+                with mode=@variables.merge_mode
+                set @variables.generated_filters = @outputs.generatedFilters
+                set @variables.generated_exclude_filters = @outputs.generatedExcludeFilters
+                set @variables.next_step = "save_update"
+            save_headless_update: @actions.CreateOrUpdateSegment
+                description: "Headless update, part 2 of 2: save the merged criteria to the segment the user named. Call this immediately after merge_headless."
+                available when @variables.next_step == "save_update" and @variables.is_edit_canvas == False and @variables.headless_segment_id != ""
+                with includeFilters=@variables.generated_filters
+                with excludeFilters=@variables.generated_exclude_filters
+                with segmentOnEntity=@variables.segment_on_entity
+                with dataspace=@variables.dataspace
+                with segmentId=@variables.headless_segment_id
+                with criteriaMode="replace"
+                set @variables.headless_segment_id = @outputs.segmentId
+                set @variables.next_step = "done"
+            merge_criteria: @actions.MergeSegmentCriteria
+                description: "In-canvas: merge the generated include filters into the open segment's existing include criteria and the generated exclude filters into its existing exclude criteria, taking those existing criteria from the canvas so filters the marketer has not saved yet are merged into as well; the output renders the Add filters button that replaces the canvas. Either bucket may be empty - an exclusion-only request passes empty include filters and the include criteria is returned untouched."
+                available when @variables.next_step == "post_dsl" and @variables.is_edit_canvas == True
+                with segmentId=@variables.segmentId
+                with newFilters=@variables.generated_filters
+                with newExcludeFilters=@variables.generated_exclude_filters
+                with canvasCriteriaJson=@variables.canvas_criteria_json
+                with userUtterance=@variables.user_utterance
+                with mode=@variables.merge_mode
+                set @variables.generated_filters = @outputs.generatedFilters
+                set @variables.generated_exclude_filters = @outputs.generatedExcludeFilters
+                set @variables.next_step = "done"
+
+subagent SegmentManagement:
+    label: "Segment Management"
+    description: "Standalone operations on a single segment (or DSL) outside the guided build: look up a segment by name/id, count a segment's population, create a segment from a ready DSL, publish an existing segment, analyze a segment's health / observability metrics, fetch the scheduled-segments hourly distribution, estimate a segment's billing size, check whether profiles are present in a segment, and diagnose why a member is absent from a segment."
+    actions:
+        GetSegmentByNameOrId:
+            description: "Retrieve an existing segment by name or id, returning its current include/exclude criteria, segment-on DMO and data space."
+            inputs:
+                segmentNameOrId: string
+                    description: "Segment name or ID to retrieve."
+                    is_required: True
+            outputs:
+                status: string
+                    description: "RESOLVED, NEEDS_USER_INPUT (the name matches several segments), NOT_FOUND or ERROR."
+                segmentId: string
+                    description: "The resolved segment's id (present when RESOLVED)."
+                currentIncludeCriteria: string
+                    description: "The segment's existing include-criteria filter DSL JSON (empty if none)."
+                currentExcludeCriteria: string
+                    description: "The segment's existing exclude-criteria filter DSL JSON (empty if none)."
+                segmentOnApiName: string
+                    description: "The segment's segment-on DMO api name."
+                dataspace: string
+                    description: "The segment's data space developer name."
+                segmentName: string
+                    description: "The segment's display name."
+                    is_displayable: True
+                marketSegmentType: string
+                    description: "The segment's type (Ui, Waterfall, Realtime, Dynamic, Dbt, Lookalike)."
+                publishType: string
+                    description: "The segment's publish cadence: standard or rapid."
+                candidatesJson: string
+                    description: "JSON array of the segments answering to the name (present when NEEDS_USER_INPUT)."
+                question: string
+                    description: "What to ask the user: which same-named segment they meant, or that nothing matched."
+                    is_displayable: True
+            source: "D360MarketingAgent__GetSegmentByNameOrId"
+            target: "standardInvocableAction://getSegmentByNameOrId"
+        GetSegmentCount:
+            description: "Return a segment's population count, optional per-filter breakdown, and optional record preview for a DSL."
+            inputs:
+                dslJson: string
+                    description: "Validated Segment Filter DSL JSON."
+                    is_required: True
+                includeBreakdown: boolean
+                    description: "Whether to include a per-filter breakdown."
+                includePreview: boolean
+                    description: "Whether to include a preview of the first records."
+            outputs:
+                totalCount: object
+                    description: "Total population count."
+                    is_displayable: True
+                    complex_data_type_name: "lightning__numberType"
+                breakdown: string
+                    description: "JSON array of per-filter counts."
+                preview: string
+                    description: "JSON array of preview records."
+                status: string
+                    description: "RESOLVED or ERROR."
+            source: "D360MarketingAgent__GetSegmentCount"
+            target: "standardInvocableAction://getSegmentCount"
+        CreateSegment:
+            description: "Create a segment directly from a validated DSL and its configuration (name, type). Terminal save step for the DSL-first flow."
+            inputs:
+                name: string
+                    description: "Segment name."
+                    is_required: True
+                description: string
+                    description: "Segment description."
+                segmentType: string
+                    description: "Segment type. Only 'Ui' is supported; a request for any other kind (Waterfall, Realtime, Dynamic, Dbt, Lookalike) is declined."
+                    is_required: True
+                dslJson: string
+                    description: "Validated Segment Filter DSL JSON."
+                    is_required: True
+            outputs:
+                segmentId: string
+                    description: "ID of the created segment."
+                    is_displayable: True
+                creationStatus: string
+                    description: "CREATED or PENDING."
+                status: string
+                    description: "RESOLVED or ERROR."
+            source: "D360MarketingAgent__CreateSegment"
+            target: "standardInvocableAction://createSegment"
+        PublishSegment:
+            description: "Trigger membership calculation (publish) for an existing segment, resolving its publish schedule."
+            inputs:
+                segmentId: string
+                    description: "ID of the segment to publish."
+                    is_required: True
+                publishType: string
+                    description: "Publish type: immediate, scheduled, or manual."
+                    is_required: True
+            outputs:
+                jobId: string
+                    description: "ID of the publish job."
+                publishStatus: string
+                    description: "RUNNING, COMPLETED, or FAILED."
+                    is_displayable: True
+                status: string
+                    description: "RESOLVED or ERROR."
+            source: "D360MarketingAgent__PublishSegment"
+            target: "standardInvocableAction://publishSegment"
+        segmentObservabilityMetrics:
+            description: "Analyze an existing segment's performance and health (job metrics, data-explosion and skew-join detection) and return actionable recommendations to prevent processing failures."
+            inputs:
+                segmentIdentifier: string
+                    description: "Segment name or ID to analyze. Segment IDs start with '1sg'."
+                    is_required: True
+            outputs:
+                failureReason: string
+                    description: "Reason the segment's publish job failed, if any."
+                    is_displayable: True
+                recommendedAction: string
+                    description: "Suggested action the user can take so the publish job succeeds."
+                    is_displayable: True
+                nonErrorMessage: string
+                    description: "Set when the feature is disabled, permissions are missing, or more info is needed."
+                    is_displayable: True
+                errorMessage: string
+                    description: "Set when an unexpected error occurs while analyzing the segment."
+                    is_displayable: True
+            source: "DataCloudAgent__segmentObservabilityMetrics"
+            target: "standardInvocableAction://cdpSegmentObservabilityMetrics"
+        FetchSegmentsSchedule:
+            description: "Fetch the hourly distribution of scheduled segments so publish times can be rebalanced."
+            inputs:
+                segmentIdentifier: string
+                    description: "Optional segment name or ID to scope the schedule to. Segment IDs start with '1sg'."
+            outputs:
+                segmentsSchedule: object
+                    description: "Hourly distribution of the scheduled segments."
+                    complex_data_type_name: "lightning__richTextType"
+                message: object
+                    description: "Set when the feature is disabled, permissions are missing, or more info is needed."
+                    is_displayable: True
+                    complex_data_type_name: "lightning__richTextType"
+                errorMessage: object
+                    description: "Set when an unexpected error occurs while fetching the schedule."
+                    is_displayable: True
+                    complex_data_type_name: "lightning__richTextType"
+            source: "DataCloudAgent__FetchSegmentsSchedule"
+            target: "standardInvocableAction://fetchSegmentsSchedule"
+        CheckSegMemberPresence:
+            description: "Check whether the given profiles are present in a segment's population, using the current segment definition (default) or the last published data."
+            inputs:
+                segmentIdentifier: string
+                    description: "The segment name or ID to check. Segment IDs start with '1sg'."
+                    is_required: True
+                profileInfoJsonList: string
+                    description: "JSON list of profiles to check, e.g. [{\"idValue\": \"738941943\", \"kQIdValue\": \"123\"}]."
+                    is_required: True
+                useCurrentDefinition: boolean
+                    description: "When true (default), checks the current segment definition; set false to check the last published population."
+            outputs:
+                atleastOneProfileFound: string
+                    description: "'True', 'False', or empty — whether at least one profile is present in the segment."
+                    is_displayable: True
+                nonErrorMessage: string
+                    description: "Set when the feature is disabled, permissions are missing, or more info is needed."
+                    is_displayable: True
+                errorMessage: string
+                    description: "Set when an unexpected error occurs while checking member presence."
+                    is_displayable: True
+            source: "DataCloudAgent__CheckSegMemberPresence"
+            target: "standardInvocableAction://cdpValidateSegmentMember"
+        GetSegMemberAbsentFilters:
+            description: "Explain why a specific member (profile) is missing from a segment by returning the filter IDs responsible for excluding them, for highlighting in the segment builder."
+            inputs:
+                segmentIdentifier: string
+                    description: "The segment name or ID to check. Segment IDs start with '1sg'."
+                    is_required: True
+                profileIdentifier: string
+                    description: "The member's profile ID being checked for absence in the segment population."
+                    is_required: True
+                profileKqId: string
+                    description: "The member's profile KQ ID being checked for absence in the segment population."
+            outputs:
+                filterIds: string
+                    description: "Filter IDs to highlight in the segment builder. Passed to the UI automatically; never shown directly to the user."
+                    is_displayable: True
+                nonErrorMessage: string
+                    description: "Set when the feature is disabled, permissions are missing, or more info is needed."
+                    is_displayable: True
+                errorMessage: string
+                    description: "Set when an unexpected error occurs while analyzing segment filters."
+                    is_displayable: True
+            source: "DataCloudAgent__GetSegMemberAbsentFilters"
+            target: "standardInvocableAction://getSegMemberAbsentFilters"
+        GetSegmentBillingEstimate:
+            description: "Retrieve a segment's billing size estimate (SMALL, MEDIUM, LARGE) based on the records it is expected to process at materialization."
+            inputs:
+                segmentIdentifier: string
+                    description: "The segment name or ID to estimate. Segment IDs start with '1sg'."
+                    is_required: True
+            outputs:
+                segmentSizeClassification: string
+                    description: "Segment size classification: SMALL, MEDIUM, or LARGE."
+                    is_displayable: True
+                estimatedRecordsProcessed: string
+                    description: "Estimated number of records processed during materialization."
+                recordsPerDmo: object
+                    description: "JSON breakdown of estimated records processed per DMO."
+                    complex_data_type_name: "lightning__richTextType"
+            source: "DataCloudAgent__GetSegmentBillingEstimate"
+            target: "standardInvocableAction://getSegmentBillingEstimate"
+    reasoning:
+        actions:
+            get_segment: @actions.GetSegmentByNameOrId
+                description: "Look up an existing segment by name or id; loads its current criteria, segment-on and data space into context."
+                with segmentNameOrId=...
+                set @variables.current_include_criteria_json = @outputs.currentIncludeCriteria
+                set @variables.current_exclude_criteria_json = @outputs.currentExcludeCriteria
+                set @variables.current_segment_on = @outputs.segmentOnApiName
+                set @variables.dataspace = @outputs.dataspace
+            get_segment_count: @actions.GetSegmentCount
+                description: "Return a segment's population count / breakdown / preview for a DSL."
+                with dslJson=...
+                with includeBreakdown=...
+                with includePreview=...
+            create_segment: @actions.CreateSegment
+                description: "Create a segment directly from a ready, validated DSL."
+                with name=...
+                with description=...
+                with segmentType=...
+                with dslJson=...
+            publish_segment: @actions.PublishSegment
+                description: "Publish an existing segment."
+                with segmentId=...
+                with publishType=...
+            get_segment_health: @actions.segmentObservabilityMetrics
+                description: "Analyze a segment's health / observability metrics and surface recommendations."
+                with segmentIdentifier=...
+            get_segments_schedule: @actions.FetchSegmentsSchedule
+                description: "Fetch the hourly distribution of scheduled segments."
+                with segmentIdentifier=...
+            check_member_presence: @actions.CheckSegMemberPresence
+                description: "Check whether the given profiles are present in a segment (current definition by default, or last published data)."
+                with segmentIdentifier=...
+                with profileInfoJsonList=...
+                with useCurrentDefinition=...
+            get_member_absent_filters: @actions.GetSegMemberAbsentFilters
+                description: "Explain why a member (profile) is missing from a segment by returning the filters responsible for excluding them."
+                with segmentIdentifier=...
+                with profileIdentifier=...
+                with profileKqId=...
+            get_billing_estimate: @actions.GetSegmentBillingEstimate
+                description: "Get a segment's billing size estimate (SMALL / MEDIUM / LARGE)."
+                with segmentIdentifier=...
+        instructions: ->
+            | Handle standalone segment-management requests. Pick the ONE action that matches the user's intent
+            | and pass through only the values the user supplied; ask for any required value that is missing
+            | rather than guessing. Call ONLY one action per turn and show its result before doing anything else.
+            |
+            | - Look up a specific existing segment by name or id -> {!@actions.get_segment}
+            | - Check a segment's population count (optionally with a per-filter breakdown or a record preview)
+            | for a DSL -> {!@actions.get_segment_count}
+            | - Create a segment directly from a ready, validated DSL (needs name, segmentType, dslJson) ->
+            | {!@actions.create_segment}. Only 'Ui' segments can be created: if the user asks for a Waterfall,
+            | Realtime, Dynamic, Dbt/SQL or Lookalike segment, say politely that only Ui segments are supported
+            | and offer a Ui one instead, rather than calling the action with their type.
+            | - Publish an existing segment (needs its segmentId and a publishType) -> {!@actions.publish_segment}
+            | - Analyze a segment's health / performance / observability metrics or diagnose why its publish job
+            | failed -> {!@actions.get_segment_health}
+            | - Show the hourly distribution / schedule of scheduled segments -> {!@actions.get_segments_schedule}
+            | - Estimate a segment's billing size (small / medium / large) -> {!@actions.get_billing_estimate}
+            | - Check whether specific profiles are present in a segment, using the current segment definition
+            | (default) or the last published data (needs the segment and a profile info list) ->
+            | {!@actions.check_member_presence}
+            | - Explain why a specific member (profile) is missing from a segment's population by highlighting the
+            | filters responsible for excluding them (needs the segment and a profile id; KQ id optional) ->
+            | {!@actions.get_member_absent_filters}
+            |
+            | After a validation or count check, summarize the result plainly. Never chain into another action
+            | without first showing the current action's result to the user.
+            |
+            | When you report a segment's billing size (SMALL / MEDIUM / LARGE), always follow the size
+            | immediately with a short explanation in parentheses of what it represents in terms of the
+            | approximate number of records processed, so the user understands the category:
+            | - SMALL: up to approximately 20 million records processed
+            | - MEDIUM: approximately 20 million to 200 million records processed
+            | - LARGE: more than approximately 200 million records processed
+            | Only include the definition for the size that was actually returned, and do not reveal the exact
+            | estimated number of records for the segment. Example: "The billing estimate for this segment is
+            | MEDIUM (segments that process approximately 20 million to 200 million records)."
+
+subagent SegmentOverlap:
+    label: "Segment Overlap"
+    description: "Multi-segment overlap operations: compute the population overlap between segments, and create a nested segment from the overlapping population of two segments."
+    actions:
+        CdpSegmentOverlapAction:
+            description: "Compute the population overlap percentage across two or more existing segments."
+            inputs:
+                segmentIdentifiers: string
+                    description: "Multiple segment names or IDs, separated by a comma."
+                    is_required: True
+            outputs:
+                overlapPercentage: string
+                    description: "The overlap percentage between the provided segments."
+                    is_displayable: True
+                nonErrorMessage: string
+                    description: "Set when the feature is disabled, permissions are missing, or more info is needed."
+                    is_displayable: True
+                errorMessage: string
+                    description: "Set when an unexpected error occurs while computing the overlap."
+                    is_displayable: True
+            source: "DataCloudAgent__CdpSegmentOverlapAction"
+            target: "standardInvocableAction://cdpSegmentOverlapAction"
+        CdpCreateOverlapSegment:
+            description: "Create a nested segment containing the overlapping population of two segments."
+            inputs:
+                segmentIdentifiers: string
+                    description: "The two segment IDs, separated by a comma."
+                    is_required: True
+            outputs:
+                overlapPercentage: string
+                    description: "Segment overlap creation output."
+                    is_displayable: True
+            source: "DataCloudAgent__CdpCreateOverlapSegment"
+            target: "standardInvocableAction://cdpCreateOverlapSegment"
+    reasoning:
+        actions:
+            compute_overlap: @actions.CdpSegmentOverlapAction
+                description: "Compute the population overlap percentage across the provided segments."
+                with segmentIdentifiers=...
+            create_overlap_segment: @actions.CdpCreateOverlapSegment
+                description: "Create a nested segment from the overlapping population of two segments."
+                with segmentIdentifiers=...
+        instructions: ->
+            | Handle multi-segment overlap requests. Pick the ONE action that matches the user's intent and pass
+            | through only the segment names/ids the user supplied; ask for the segments if they are missing
+            | rather than guessing. Call ONLY one action per turn and show its result before doing anything else.
+            |
+            | - Compute how much two or more segments overlap (a percentage) -> {!@actions.compute_overlap}
+            | - Create a new nested segment from the overlapping population of two segments ->
+            | {!@actions.create_overlap_segment}

@@ -1,0 +1,57 @@
+{
+  "required" : [ "conditionsJson", "segmentOnEntity", "relevantAttributesJson" ],
+  "unevaluatedProperties" : false,
+  "properties" : {
+    "userUtterance" : {
+      "title" : "User Utterance",
+      "description" : "The raw natural-language segment request from the user.",
+      "lightning:type" : "lightning__textType",
+      "lightning:isPII" : false,
+      "copilotAction:isUserInput" : false
+    },
+    "conditionsJson" : {
+      "title" : "Conditions Json",
+      "description" : "The conditions + logicalShape produced by ExtractConditions.",
+      "lightning:type" : "lightning__textType",
+      "lightning:isPII" : false,
+      "copilotAction:isUserInput" : false
+    },
+    "segmentOnEntity" : {
+      "title" : "Segment On Entity",
+      "description" : "The resolved segment-on DMO api name.",
+      "lightning:type" : "lightning__textType",
+      "lightning:isPII" : false,
+      "copilotAction:isUserInput" : false
+    },
+    "dataspace" : {
+      "title" : "Dataspace",
+      "description" : "Optional. Scopes the path-existence lookups to a data space.",
+      "lightning:type" : "lightning__textType",
+      "lightning:isPII" : false,
+      "copilotAction:isUserInput" : false
+    },
+    "relevantAttributesJson" : {
+      "title" : "Relevant Attributes Json",
+      "description" : "The resolved attributes map from SearchAlmAttributes (the only catalog Pass-2 maps over).",
+      "lightning:type" : "lightning__textType",
+      "lightning:isPII" : false,
+      "copilotAction:isUserInput" : false
+    },
+    "selectedCisJson" : {
+      "title" : "Selected Cis Json",
+      "description" : "Optional. The calculated insights from SelectMappingDmos; supplies the structural fields (subject, path, whether a measure rolls up, filterable dimensions) for a CI condition.",
+      "lightning:type" : "lightning__textType",
+      "lightning:isPII" : false,
+      "copilotAction:isUserInput" : false
+    },
+    "selectedSegmentsJson" : {
+      "title" : "Selected Segments Json",
+      "description" : "Optional. The segments from SelectMappingDmos; a condition reading from one is mapped to that nested segment instead of to an attribute.",
+      "lightning:type" : "lightning__textType",
+      "lightning:isPII" : false,
+      "copilotAction:isUserInput" : false
+    }
+  },
+  "lightning:type" : "lightning__objectType",
+  "lightning:textIndexed" : true
+}

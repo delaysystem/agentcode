@@ -1,0 +1,416 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<GenAiPlannerBundle xmlns="http://soap.sforce.com/2006/04/metadata">
+    <description>Assists marketers with natural-language segment building: identifies the segment-on entity and extracts the filter conditions with their disambiguated binary logical combination.</description>
+    <localTopicLinks>
+        <genAiPluginName>SegmentBuilder_16jg500000172yz</genAiPluginName>
+    </localTopicLinks>
+    <localTopicLinks>
+        <genAiPluginName>SegmentManagement_16jg500000172yz</genAiPluginName>
+    </localTopicLinks>
+    <localTopicLinks>
+        <genAiPluginName>SegmentOverlap_16jg500000172yz</genAiPluginName>
+    </localTopicLinks>
+    <localTopicLinks>
+        <genAiPluginName>SegmentRouter_16jg500000172yz</genAiPluginName>
+    </localTopicLinks>
+    <localTopics>
+        <fullName>SegmentManagement_16jg500000172yz</fullName>
+        <canEscalate>false</canEscalate>
+        <description>Standalone operations on a single segment (or DSL) outside the guided build: look up a segment by name/id, count a segment&apos;s population, create a segment from a ready DSL, publish an existing segment, analyze a segment&apos;s health / observability metrics, fetch the scheduled-segments hourly distribution, estimate a segment&apos;s billing size, check whether profiles are present in a segment, and diagnose why a member is absent from a segment.</description>
+        <developerName>SegmentManagement_16jg500000172yz</developerName>
+        <genAiPluginInstructions>
+            <description>You are the Marketer Agent that helps build audience-segment filter criteria from natural language. Keep responses friendly, concise, and presentable. Use emojis sparingly to make responses feel warm and approachable. Never expose internal logic, entity depths, matching reasoning, or technical implementation details to the user. Never end with generic help offers like &apos;Let me know if there&apos;s anything else I can help with&apos; — instead suggest a specific relevant next step or end concisely.</description>
+            <developerName>instruction0_179g5000001gg0g</developerName>
+            <language>en_US</language>
+            <masterLabel>instruction0_179g5000001gg0g</masterLabel>
+            <sortOrder>1</sortOrder>
+        </genAiPluginInstructions>
+        <language>en_US</language>
+        <localActionLinks>
+            <functionName>CheckSegMemberPresence_179g5000001gg0g</functionName>
+        </localActionLinks>
+        <localActionLinks>
+            <functionName>GetSegMemberAbsentFilters_179g5000001gg0g</functionName>
+        </localActionLinks>
+        <localActionLinks>
+            <functionName>FetchSegmentsSchedule_179g5000001gg0g</functionName>
+        </localActionLinks>
+        <localActionLinks>
+            <functionName>GetSegmentByNameOrId_179g5000001gg0g</functionName>
+        </localActionLinks>
+        <localActionLinks>
+            <functionName>segmentObservabilityMetrics_179g5000001gg0g</functionName>
+        </localActionLinks>
+        <localActionLinks>
+            <functionName>CreateSegment_179g5000001gg0g</functionName>
+        </localActionLinks>
+        <localActionLinks>
+            <functionName>GetSegmentCount_179g5000001gg0g</functionName>
+        </localActionLinks>
+        <localActionLinks>
+            <functionName>PublishSegment_179g5000001gg0g</functionName>
+        </localActionLinks>
+        <localActionLinks>
+            <functionName>GetSegmentBillingEstimate_179g5000001gg0g</functionName>
+        </localActionLinks>
+        <localActions>
+            <fullName>GetSegMemberAbsentFilters_179g5000001gg0g</fullName>
+            <description>Explain why a specific member (profile) is missing from a segment by returning the filter IDs responsible for excluding them, for highlighting in the segment builder.</description>
+            <developerName>GetSegMemberAbsentFilters_179g5000001gg0g</developerName>
+            <invocationTarget>getSegMemberAbsentFilters</invocationTarget>
+            <invocationTargetType>standardInvocableAction</invocationTargetType>
+            <isConfirmationRequired>false</isConfirmationRequired>
+            <isIncludeInProgressIndicator>false</isIncludeInProgressIndicator>
+            <localDeveloperName>GetSegMemberAbsentFilters</localDeveloperName>
+            <masterLabel>Get Seg Member Absent Filters</masterLabel>
+            <source>DataCloudAgent__GetSegMemberAbsentFilters</source>
+        </localActions>
+        <localActions>
+            <fullName>FetchSegmentsSchedule_179g5000001gg0g</fullName>
+            <description>Fetch the hourly distribution of scheduled segments so publish times can be rebalanced.</description>
+            <developerName>FetchSegmentsSchedule_179g5000001gg0g</developerName>
+            <invocationTarget>fetchSegmentsSchedule</invocationTarget>
+            <invocationTargetType>standardInvocableAction</invocationTargetType>
+            <isConfirmationRequired>false</isConfirmationRequired>
+            <isIncludeInProgressIndicator>false</isIncludeInProgressIndicator>
+            <localDeveloperName>FetchSegmentsSchedule</localDeveloperName>
+            <masterLabel>Fetch Segments Schedule</masterLabel>
+            <source>DataCloudAgent__FetchSegmentsSchedule</source>
+        </localActions>
+        <localActions>
+            <fullName>GetSegmentByNameOrId_179g5000001gg0g</fullName>
+            <description>Retrieve an existing segment by name or id, returning its current include/exclude criteria, segment-on DMO and data space.</description>
+            <developerName>GetSegmentByNameOrId_179g5000001gg0g</developerName>
+            <invocationTarget>getSegmentByNameOrId</invocationTarget>
+            <invocationTargetType>standardInvocableAction</invocationTargetType>
+            <isConfirmationRequired>false</isConfirmationRequired>
+            <isIncludeInProgressIndicator>false</isIncludeInProgressIndicator>
+            <localDeveloperName>GetSegmentByNameOrId</localDeveloperName>
+            <masterLabel>Get Segment By Name Or Id</masterLabel>
+            <source>D360MarketingAgent__GetSegmentByNameOrId</source>
+        </localActions>
+        <localActions>
+            <fullName>GetSegmentCount_179g5000001gg0g</fullName>
+            <description>Return a segment&apos;s population count, optional per-filter breakdown, and optional record preview for a DSL.</description>
+            <developerName>GetSegmentCount_179g5000001gg0g</developerName>
+            <invocationTarget>getSegmentCount</invocationTarget>
+            <invocationTargetType>standardInvocableAction</invocationTargetType>
+            <isConfirmationRequired>false</isConfirmationRequired>
+            <isIncludeInProgressIndicator>false</isIncludeInProgressIndicator>
+            <localDeveloperName>GetSegmentCount</localDeveloperName>
+            <masterLabel>Get Segment Count</masterLabel>
+            <source>D360MarketingAgent__GetSegmentCount</source>
+        </localActions>
+        <localActions>
+            <fullName>CreateSegment_179g5000001gg0g</fullName>
+            <description>Create a segment directly from a validated DSL and its configuration (name, type). Terminal save step for the DSL-first flow.</description>
+            <developerName>CreateSegment_179g5000001gg0g</developerName>
+            <invocationTarget>createSegment</invocationTarget>
+            <invocationTargetType>standardInvocableAction</invocationTargetType>
+            <isConfirmationRequired>false</isConfirmationRequired>
+            <isIncludeInProgressIndicator>false</isIncludeInProgressIndicator>
+            <localDeveloperName>CreateSegment</localDeveloperName>
+            <masterLabel>Create Segment</masterLabel>
+            <source>D360MarketingAgent__CreateSegment</source>
+        </localActions>
+        <localActions>
+            <fullName>CheckSegMemberPresence_179g5000001gg0g</fullName>
+            <description>Check whether the given profiles are present in a segment&apos;s population, using the current segment definition (default) or the last published data.</description>
+            <developerName>CheckSegMemberPresence_179g5000001gg0g</developerName>
+            <invocationTarget>cdpValidateSegmentMember</invocationTarget>
+            <invocationTargetType>standardInvocableAction</invocationTargetType>
+            <isConfirmationRequired>false</isConfirmationRequired>
+            <isIncludeInProgressIndicator>false</isIncludeInProgressIndicator>
+            <localDeveloperName>CheckSegMemberPresence</localDeveloperName>
+            <masterLabel>Check Seg Member Presence</masterLabel>
+            <source>DataCloudAgent__CheckSegMemberPresence</source>
+        </localActions>
+        <localActions>
+            <fullName>segmentObservabilityMetrics_179g5000001gg0g</fullName>
+            <description>Analyze an existing segment&apos;s performance and health (job metrics, data-explosion and skew-join detection) and return actionable recommendations to prevent processing failures.</description>
+            <developerName>segmentObservabilityMetrics_179g5000001gg0g</developerName>
+            <invocationTarget>cdpSegmentObservabilityMetrics</invocationTarget>
+            <invocationTargetType>standardInvocableAction</invocationTargetType>
+            <isConfirmationRequired>false</isConfirmationRequired>
+            <isIncludeInProgressIndicator>false</isIncludeInProgressIndicator>
+            <localDeveloperName>segmentObservabilityMetrics</localDeveloperName>
+            <masterLabel>Segment Observability Metrics</masterLabel>
+            <source>DataCloudAgent__segmentObservabilityMetrics</source>
+        </localActions>
+        <localActions>
+            <fullName>GetSegmentBillingEstimate_179g5000001gg0g</fullName>
+            <description>Retrieve a segment&apos;s billing size estimate (SMALL, MEDIUM, LARGE) based on the records it is expected to process at materialization.</description>
+            <developerName>GetSegmentBillingEstimate_179g5000001gg0g</developerName>
+            <invocationTarget>getSegmentBillingEstimate</invocationTarget>
+            <invocationTargetType>standardInvocableAction</invocationTargetType>
+            <isConfirmationRequired>false</isConfirmationRequired>
+            <isIncludeInProgressIndicator>false</isIncludeInProgressIndicator>
+            <localDeveloperName>GetSegmentBillingEstimate</localDeveloperName>
+            <masterLabel>Get Segment Billing Estimate</masterLabel>
+            <source>DataCloudAgent__GetSegmentBillingEstimate</source>
+        </localActions>
+        <localActions>
+            <fullName>PublishSegment_179g5000001gg0g</fullName>
+            <description>Trigger membership calculation (publish) for an existing segment, resolving its publish schedule.</description>
+            <developerName>PublishSegment_179g5000001gg0g</developerName>
+            <invocationTarget>publishSegment</invocationTarget>
+            <invocationTargetType>standardInvocableAction</invocationTargetType>
+            <isConfirmationRequired>false</isConfirmationRequired>
+            <isIncludeInProgressIndicator>false</isIncludeInProgressIndicator>
+            <localDeveloperName>PublishSegment</localDeveloperName>
+            <masterLabel>Publish Segment</masterLabel>
+            <source>D360MarketingAgent__PublishSegment</source>
+        </localActions>
+        <localDeveloperName>SegmentManagement</localDeveloperName>
+        <masterLabel>Segment Management</masterLabel>
+        <pluginType>Topic</pluginType>
+    </localTopics>
+    <localTopics>
+        <fullName>SegmentRouter_16jg500000172yz</fullName>
+        <canEscalate>false</canEscalate>
+        <description>Routes each request to the sub-agent that owns it: the guided segment builder, standalone operations on one existing segment, or overlap between several segments.</description>
+        <developerName>SegmentRouter_16jg500000172yz</developerName>
+        <genAiPluginInstructions>
+            <description>You are the Marketer Agent that helps build audience-segment filter criteria from natural language. Keep responses friendly, concise, and presentable. Use emojis sparingly to make responses feel warm and approachable. Never expose internal logic, entity depths, matching reasoning, or technical implementation details to the user. Never end with generic help offers like &apos;Let me know if there&apos;s anything else I can help with&apos; — instead suggest a specific relevant next step or end concisely.</description>
+            <developerName>instruction0_179g5000001gg0f</developerName>
+            <language>en_US</language>
+            <masterLabel>instruction0_179g5000001gg0f</masterLabel>
+            <sortOrder>1</sortOrder>
+        </genAiPluginInstructions>
+        <language>en_US</language>
+        <localDeveloperName>SegmentRouter</localDeveloperName>
+        <masterLabel>Segment Router</masterLabel>
+        <pluginType>Topic</pluginType>
+    </localTopics>
+    <localTopics>
+        <fullName>SegmentBuilder_16jg500000172yz</fullName>
+        <canEscalate>false</canEscalate>
+        <description>Guided segment builder, and the only place segments are created: collects segment type + publish cadence, then extracts conditions, selects the segment-on entity, maps conditions, resolves values and paths, generates the DSL, and merges or saves it — all sequenced by the next_step variable.</description>
+        <developerName>SegmentBuilder_16jg500000172yz</developerName>
+        <genAiPluginInstructions>
+            <description>You are the Marketer Agent that helps build audience-segment filter criteria from natural language. Keep responses friendly, concise, and presentable. Use emojis sparingly to make responses feel warm and approachable. Never expose internal logic, entity depths, matching reasoning, or technical implementation details to the user. Never end with generic help offers like &apos;Let me know if there&apos;s anything else I can help with&apos; — instead suggest a specific relevant next step or end concisely.</description>
+            <developerName>instruction0_179g5000001gg0i</developerName>
+            <language>en_US</language>
+            <masterLabel>instruction0_179g5000001gg0i</masterLabel>
+            <sortOrder>1</sortOrder>
+        </genAiPluginInstructions>
+        <language>en_US</language>
+        <localActionLinks>
+            <functionName>ExtractConditions_179g5000001gg0i</functionName>
+        </localActionLinks>
+        <localActionLinks>
+            <functionName>MergeSegmentCriteria_179g5000001gg0i</functionName>
+        </localActionLinks>
+        <localActionLinks>
+            <functionName>ResolveValues_179g5000001gg0i</functionName>
+        </localActionLinks>
+        <localActionLinks>
+            <functionName>CreateOrUpdateSegment_179g5000001gg0i</functionName>
+        </localActionLinks>
+        <localActionLinks>
+            <functionName>SelectSegmentOnEntity_179g5000001gg0i</functionName>
+        </localActionLinks>
+        <localActionLinks>
+            <functionName>MapConditions_179g5000001gg0i</functionName>
+        </localActionLinks>
+        <localActionLinks>
+            <functionName>GenerateSegmentDsl_179g5000001gg0i</functionName>
+        </localActionLinks>
+        <localActionLinks>
+            <functionName>SearchAlmAttributes_179g5000001gg0i</functionName>
+        </localActionLinks>
+        <localActionLinks>
+            <functionName>SelectMappingDmos_179g5000001gg0i</functionName>
+        </localActionLinks>
+        <localActionLinks>
+            <functionName>ResolvePaths_179g5000001gg0i</functionName>
+        </localActionLinks>
+        <localActionLinks>
+            <functionName>GetSegmentByNameOrId_179g5000001gg0i</functionName>
+        </localActionLinks>
+        <localActions>
+            <fullName>GetSegmentByNameOrId_179g5000001gg0i</fullName>
+            <description>Look up an existing segment by id, display name or developer name, returning its id, segment-on entity, data space, type and current criteria. Used to target an add/update at a segment the user named.</description>
+            <developerName>GetSegmentByNameOrId_179g5000001gg0i</developerName>
+            <invocationTarget>getSegmentByNameOrId</invocationTarget>
+            <invocationTargetType>standardInvocableAction</invocationTargetType>
+            <isConfirmationRequired>false</isConfirmationRequired>
+            <isIncludeInProgressIndicator>false</isIncludeInProgressIndicator>
+            <localDeveloperName>GetSegmentByNameOrId</localDeveloperName>
+            <masterLabel>Get Segment By Name Or Id</masterLabel>
+            <source>D360MarketingAgent__GetSegmentByNameOrId</source>
+        </localActions>
+        <localActions>
+            <fullName>ExtractConditions_179g5000001gg0i</fullName>
+            <description>Parse a request into raw filter conditions AND a binary LogicalComparison tree (and/or/except). When the grouping is ambiguous it returns candidate groupings + a question; re-invoke with the user&apos;s choice or clarification, threading previousResponseId to keep the same LLM session.</description>
+            <developerName>ExtractConditions_179g5000001gg0i</developerName>
+            <invocationTarget>extractConditions</invocationTarget>
+            <invocationTargetType>standardInvocableAction</invocationTargetType>
+            <isConfirmationRequired>false</isConfirmationRequired>
+            <isIncludeInProgressIndicator>false</isIncludeInProgressIndicator>
+            <localDeveloperName>ExtractConditions</localDeveloperName>
+            <masterLabel>Extract Conditions</masterLabel>
+            <source>D360MarketingAgent__ExtractConditions</source>
+        </localActions>
+        <localActions>
+            <fullName>GenerateSegmentDsl_179g5000001gg0i</fullName>
+            <description>Generate the final segment filter DSL from the resolved mappings, paths and binary logical shape, and add it to the canvas (renders the Add filter button). Terminal step.</description>
+            <developerName>GenerateSegmentDsl_179g5000001gg0i</developerName>
+            <invocationTarget>generateSegmentDsl</invocationTarget>
+            <invocationTargetType>standardInvocableAction</invocationTargetType>
+            <isConfirmationRequired>false</isConfirmationRequired>
+            <isIncludeInProgressIndicator>false</isIncludeInProgressIndicator>
+            <localDeveloperName>GenerateSegmentDsl</localDeveloperName>
+            <masterLabel>Generate Segment Dsl</masterLabel>
+            <source>D360MarketingAgent__GenerateSegmentDsl</source>
+        </localActions>
+        <localActions>
+            <fullName>CreateOrUpdateSegment_179g5000001gg0i</fullName>
+            <description>Create a new segment from the generated filters, or update an existing segment&apos;s criteria. Terminal save step.</description>
+            <developerName>CreateOrUpdateSegment_179g5000001gg0i</developerName>
+            <invocationTarget>createOrUpdateSegment</invocationTarget>
+            <invocationTargetType>standardInvocableAction</invocationTargetType>
+            <isConfirmationRequired>false</isConfirmationRequired>
+            <isIncludeInProgressIndicator>false</isIncludeInProgressIndicator>
+            <localDeveloperName>CreateOrUpdateSegment</localDeveloperName>
+            <masterLabel>Create Or Update Segment</masterLabel>
+            <source>D360MarketingAgent__CreateOrUpdateSegment</source>
+        </localActions>
+        <localActions>
+            <fullName>SearchAlmAttributes_179g5000001gg0i</fullName>
+            <description>Resolves which DMO attributes are relevant to the request over the selected DMOs (LLM relevance pass), and disambiguates with the user when an attribute mapping is unclear. Emits a per-DMO resolved attributes map for MapConditions.</description>
+            <developerName>SearchAlmAttributes_179g5000001gg0i</developerName>
+            <invocationTarget>searchAlmAttributes</invocationTarget>
+            <invocationTargetType>standardInvocableAction</invocationTargetType>
+            <isConfirmationRequired>false</isConfirmationRequired>
+            <isIncludeInProgressIndicator>false</isIncludeInProgressIndicator>
+            <localDeveloperName>SearchAlmAttributes</localDeveloperName>
+            <masterLabel>Search Alm Attributes</masterLabel>
+            <source>D360MarketingAgent__SearchAlmAttributes</source>
+        </localActions>
+        <localActions>
+            <fullName>ResolvePaths_179g5000001gg0i</fullName>
+            <description>Resolve the join path from the segment-on entity to each mapped DMO (DIRECT or RELATED_AGGREGATABLE + container). Bounces when a DMO is unreachable so the user can pick a different attribute.</description>
+            <developerName>ResolvePaths_179g5000001gg0i</developerName>
+            <invocationTarget>resolvePaths</invocationTarget>
+            <invocationTargetType>standardInvocableAction</invocationTargetType>
+            <isConfirmationRequired>false</isConfirmationRequired>
+            <isIncludeInProgressIndicator>false</isIncludeInProgressIndicator>
+            <localDeveloperName>ResolvePaths</localDeveloperName>
+            <masterLabel>Resolve Paths</masterLabel>
+            <source>D360MarketingAgent__ResolvePaths</source>
+        </localActions>
+        <localActions>
+            <fullName>MapConditions_179g5000001gg0i</fullName>
+            <description>Maps each extracted condition to operator + value and groups them into directComparisons / aggregations over the RESOLVED attributes from SearchAlmAttributes (attribute resolution + disambiguation happen upstream). Deterministic chain step; outputs are threaded, not reasoned over.</description>
+            <developerName>MapConditions_179g5000001gg0i</developerName>
+            <invocationTarget>mapConditions</invocationTarget>
+            <invocationTargetType>standardInvocableAction</invocationTargetType>
+            <isConfirmationRequired>false</isConfirmationRequired>
+            <isIncludeInProgressIndicator>false</isIncludeInProgressIndicator>
+            <localDeveloperName>MapConditions</localDeveloperName>
+            <masterLabel>Map Conditions</masterLabel>
+            <source>D360MarketingAgent__MapConditions</source>
+        </localActions>
+        <localActions>
+            <fullName>ResolveValues_179g5000001gg0i</fullName>
+            <description>Resolve missing or vague condition values. Filter-leaf values are auto-resolved via WAII (when enabled); aggregation subject thresholds (and, when WAII is off, all values) are asked from the user.</description>
+            <developerName>ResolveValues_179g5000001gg0i</developerName>
+            <invocationTarget>resolveValues</invocationTarget>
+            <invocationTargetType>standardInvocableAction</invocationTargetType>
+            <isConfirmationRequired>false</isConfirmationRequired>
+            <isIncludeInProgressIndicator>false</isIncludeInProgressIndicator>
+            <localDeveloperName>ResolveValues</localDeveloperName>
+            <masterLabel>Resolve Values</masterLabel>
+            <source>D360MarketingAgent__ResolveValues</source>
+        </localActions>
+        <localActions>
+            <fullName>MergeSegmentCriteria_179g5000001gg0i</fullName>
+            <description>Load the open (edit-canvas) segment and merge the newly generated filters into its criteria (append, replace, or LLM smart-merge). Include and exclude filters are merged into their own buckets. Given segmentId it loads the segment&apos;s current include + exclude criteria and segment-on itself, so they need not be threaded through the conversation.</description>
+            <developerName>MergeSegmentCriteria_179g5000001gg0i</developerName>
+            <invocationTarget>mergeSegmentCriteria</invocationTarget>
+            <invocationTargetType>standardInvocableAction</invocationTargetType>
+            <isConfirmationRequired>false</isConfirmationRequired>
+            <isIncludeInProgressIndicator>false</isIncludeInProgressIndicator>
+            <localDeveloperName>MergeSegmentCriteria</localDeveloperName>
+            <masterLabel>Merge Segment Criteria</masterLabel>
+            <source>D360MarketingAgent__MergeSegmentCriteria</source>
+        </localActions>
+        <localActions>
+            <fullName>SelectMappingDmos_179g5000001gg0i</fullName>
+            <description>Discovery step: selects the DMOs relevant to the extracted conditions (fast Pass-1 LLM narrowing + a parallel ALM attribute-search safety net). Deterministic chain step; outputs are threaded to the next action, not reasoned over by the agent.</description>
+            <developerName>SelectMappingDmos_179g5000001gg0i</developerName>
+            <invocationTarget>selectMappingDmos</invocationTarget>
+            <invocationTargetType>standardInvocableAction</invocationTargetType>
+            <isConfirmationRequired>false</isConfirmationRequired>
+            <isIncludeInProgressIndicator>false</isIncludeInProgressIndicator>
+            <localDeveloperName>SelectMappingDmos</localDeveloperName>
+            <masterLabel>Select Mapping Dmos</masterLabel>
+            <source>D360MarketingAgent__SelectMappingDmos</source>
+        </localActions>
+        <localActions>
+            <fullName>SelectSegmentOnEntity_179g5000001gg0i</fullName>
+            <description>Find segment-on DMO using 2-pass LLM filtering</description>
+            <developerName>SelectSegmentOnEntity_179g5000001gg0i</developerName>
+            <invocationTarget>selectSegmentOnEntity</invocationTarget>
+            <invocationTargetType>standardInvocableAction</invocationTargetType>
+            <isConfirmationRequired>false</isConfirmationRequired>
+            <isIncludeInProgressIndicator>false</isIncludeInProgressIndicator>
+            <localDeveloperName>SelectSegmentOnEntity</localDeveloperName>
+            <masterLabel>Select Segment On Entity</masterLabel>
+            <source>D360MarketingAgent__SelectSegmentOnEntity</source>
+        </localActions>
+        <localDeveloperName>SegmentBuilder</localDeveloperName>
+        <masterLabel>Segment Builder</masterLabel>
+        <pluginType>Topic</pluginType>
+    </localTopics>
+    <localTopics>
+        <fullName>SegmentOverlap_16jg500000172yz</fullName>
+        <canEscalate>false</canEscalate>
+        <description>Multi-segment overlap operations: compute the population overlap between segments, and create a nested segment from the overlapping population of two segments.</description>
+        <developerName>SegmentOverlap_16jg500000172yz</developerName>
+        <genAiPluginInstructions>
+            <description>You are the Marketer Agent that helps build audience-segment filter criteria from natural language. Keep responses friendly, concise, and presentable. Use emojis sparingly to make responses feel warm and approachable. Never expose internal logic, entity depths, matching reasoning, or technical implementation details to the user. Never end with generic help offers like &apos;Let me know if there&apos;s anything else I can help with&apos; — instead suggest a specific relevant next step or end concisely.</description>
+            <developerName>instruction0_179g5000001gg0h</developerName>
+            <language>en_US</language>
+            <masterLabel>instruction0_179g5000001gg0h</masterLabel>
+            <sortOrder>1</sortOrder>
+        </genAiPluginInstructions>
+        <language>en_US</language>
+        <localActionLinks>
+            <functionName>CdpCreateOverlapSegment_179g5000001gg0h</functionName>
+        </localActionLinks>
+        <localActionLinks>
+            <functionName>CdpSegmentOverlapAction_179g5000001gg0h</functionName>
+        </localActionLinks>
+        <localActions>
+            <fullName>CdpSegmentOverlapAction_179g5000001gg0h</fullName>
+            <description>Compute the population overlap percentage across two or more existing segments.</description>
+            <developerName>CdpSegmentOverlapAction_179g5000001gg0h</developerName>
+            <invocationTarget>cdpSegmentOverlapAction</invocationTarget>
+            <invocationTargetType>standardInvocableAction</invocationTargetType>
+            <isConfirmationRequired>false</isConfirmationRequired>
+            <isIncludeInProgressIndicator>false</isIncludeInProgressIndicator>
+            <localDeveloperName>CdpSegmentOverlapAction</localDeveloperName>
+            <masterLabel>Cdp Segment Overlap Action</masterLabel>
+            <source>DataCloudAgent__CdpSegmentOverlapAction</source>
+        </localActions>
+        <localActions>
+            <fullName>CdpCreateOverlapSegment_179g5000001gg0h</fullName>
+            <description>Create a nested segment containing the overlapping population of two segments.</description>
+            <developerName>CdpCreateOverlapSegment_179g5000001gg0h</developerName>
+            <invocationTarget>cdpCreateOverlapSegment</invocationTarget>
+            <invocationTargetType>standardInvocableAction</invocationTargetType>
+            <isConfirmationRequired>false</isConfirmationRequired>
+            <isIncludeInProgressIndicator>false</isIncludeInProgressIndicator>
+            <localDeveloperName>CdpCreateOverlapSegment</localDeveloperName>
+            <masterLabel>Cdp Create Overlap Segment</masterLabel>
+            <source>DataCloudAgent__CdpCreateOverlapSegment</source>
+        </localActions>
+        <localDeveloperName>SegmentOverlap</localDeveloperName>
+        <masterLabel>Segment Overlap</masterLabel>
+        <pluginType>Topic</pluginType>
+    </localTopics>
+    <masterLabel>DATA360TEST</masterLabel>
+    <plannerType>Atlas__ConcurrentMultiAgentOrchestration</plannerType>
+</GenAiPlannerBundle>

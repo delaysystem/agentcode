@@ -1,0 +1,146 @@
+{
+  "$schema": "./schema.json",
+  "id": "complex-state-management",
+  "name": "ComplexStateManagement",
+  "agentFile": "example-agents/ComplexStateManagement.agent",
+  "description": "Debugging template for complex object and list state manipulation, task statistics calculation, and storage persistence.",
+  "category": "State Management & Lists",
+  "initialState": {
+    "currentSubagent": "agent_router",
+    "variables": {
+      "tasks": [
+        {
+          "id": 1,
+          "title": "Review Q3 Budget",
+          "status": "completed",
+          "priority": "high"
+        },
+        {
+          "id": 2,
+          "title": "Prepare Board Slides",
+          "status": "pending",
+          "priority": "high"
+        },
+        {
+          "id": 3,
+          "title": "Update CRM Records",
+          "status": "pending",
+          "priority": "medium"
+        }
+      ],
+      "user_stats": {
+        "completed_tasks": 0,
+        "pending_tasks": 0,
+        "completion_rate": 0
+      },
+      "priority_filter": ["high"],
+      "current_task": {},
+      "next_task_id": 4
+    },
+    "conversation": [
+      {
+        "role": "user",
+        "content": "Hi, I'm tracking my team's quarterly deliverables."
+      },
+      {
+        "role": "assistant",
+        "content": "Hi! I'm your task manager. I can help you create, organize, and track your tasks."
+      }
+    ]
+  },
+  "testExecution": {
+    "userInput": "Please calculate the statistics for my tasks and show me the status.",
+    "actionFixtures": {
+      "calculate_stats": {
+        "stats": {
+          "completed_tasks": 1,
+          "pending_tasks": 2,
+          "completion_rate": 33.3
+        }
+      },
+      "save_tasks": {
+        "success": true,
+        "task_count": 3
+      }
+    }
+  },
+  "expectedTriggers": {
+    "targetSubagent": "task_management",
+    "subagentHistory": ["agent_router", "task_management"],
+    "actionCalls": [
+      {
+        "name": "calculate_stats",
+        "target": "flow://CalculateTaskStats",
+        "inputs": {
+          "tasks": [
+            {
+              "id": 1,
+              "title": "Review Q3 Budget",
+              "status": "completed",
+              "priority": "high"
+            },
+            {
+              "id": 2,
+              "title": "Prepare Board Slides",
+              "status": "pending",
+              "priority": "high"
+            },
+            {
+              "id": 3,
+              "title": "Update CRM Records",
+              "status": "pending",
+              "priority": "medium"
+            }
+          ]
+        },
+        "expectedOutputs": {
+          "stats": {
+            "completed_tasks": 1,
+            "pending_tasks": 2,
+            "completion_rate": 33.3
+          }
+        }
+      }
+    ],
+    "stateMutations": {
+      "user_stats": {
+        "completed_tasks": 1,
+        "pending_tasks": 2,
+        "completion_rate": 33.3
+      }
+    },
+    "llmPrompt": {
+      "expectedSnippets": [
+        "Task Manager Status:",
+        "Completed: 1",
+        "Pending: 2",
+        "Completion rate: 33.3%"
+      ]
+    },
+    "operations": [
+      "Subagent transition via @utils.transition to @subagent.task_management",
+      "List inspection of @variables.tasks",
+      "Action binding @actions.calculate_stats with tasks=@variables.tasks",
+      "Callback assignment set @variables.user_stats = @outputs.stats",
+      "Template interpolation of nested object properties {!@variables.user_stats.completion_rate}"
+    ]
+  },
+  "debugGuide": {
+    "breakpoints": [
+      {
+        "location": "ComplexStateManagement.agent:45",
+        "check": "Verify router transition action 'begin_task_management' matches user intent"
+      },
+      {
+        "location": "ComplexStateManagement.agent:83-91",
+        "check": "Verify conditional block 'if @variables.tasks:' correctly recognizes non-empty task array"
+      },
+      {
+        "location": "ComplexStateManagement.agent:134-136",
+        "check": "Verify 'calculate_stats' action passes tasks parameter and maps outputs.stats into @variables.user_stats"
+      }
+    ],
+    "troubleshooting": "If user_stats remains all zeros, ensure actionFixtures for calculate_stats provides the nested stats object and the callback evaluator correctly resolves @outputs.stats."
+  },
+  "cliCommand": "bun run cli --agent ../example-agents/ComplexStateManagement.agent"
+}

@@ -1,0 +1,12 @@
+{
+  "mode": "simulated-mock",
+  "seed": "synthetic-corpus-conditional-logic",
+  "actions": {
+    "calculate_debt_ratio": {
+      "target": "flow://CalculateDebtRatio",
+      "outputs": {
+        "ratio": 0
+      }
+    }
+  }
+}

@@ -1,0 +1,203 @@
+{
+  "mode": "simulated-mock",
+  "seed": "synthetic-corpus-data360-segments",
+  "actions": {
+    "GetSegMemberAbsentFilters": {
+      "target": "standard://getSegMemberAbsentFilters",
+      "outputs": {
+        "filterIds": "",
+        "nonErrorMessage": "",
+        "errorMessage": ""
+      }
+    },
+    "FetchSegmentsSchedule": {
+      "target": "standard://fetchSegmentsSchedule",
+      "outputs": {
+        "segmentsSchedule": "",
+        "message": "",
+        "errorMessage": ""
+      }
+    },
+    "GetSegmentByNameOrId": {
+      "target": "standard://getSegmentByNameOrId",
+      "outputs": {
+        "status": "",
+        "segmentId": "",
+        "currentIncludeCriteria": "",
+        "currentExcludeCriteria": "",
+        "segmentOnApiName": "",
+        "dataspace": "",
+        "segmentName": "",
+        "marketSegmentType": "",
+        "publishType": "",
+        "candidatesJson": "",
+        "question": ""
+      }
+    },
+    "GetSegmentCount": {
+      "target": "standard://getSegmentCount",
+      "outputs": {
+        "totalCount": "",
+        "breakdown": "",
+        "preview": "",
+        "status": ""
+      }
+    },
+    "CreateSegment": {
+      "target": "standard://createSegment",
+      "outputs": {
+        "segmentId": "",
+        "creationStatus": "",
+        "status": ""
+      }
+    },
+    "CheckSegMemberPresence": {
+      "target": "standard://cdpValidateSegmentMember",
+      "outputs": {
+        "atleastOneProfileFound": "",
+        "nonErrorMessage": "",
+        "errorMessage": ""
+      }
+    },
+    "segmentObservabilityMetrics": {
+      "target": "standard://cdpSegmentObservabilityMetrics",
+      "outputs": {
+        "failureReason": "",
+        "recommendedAction": "",
+        "nonErrorMessage": "",
+        "errorMessage": ""
+      }
+    },
+    "GetSegmentBillingEstimate": {
+      "target": "standard://getSegmentBillingEstimate",
+      "outputs": {
+        "segmentSizeClassification": "",
+        "estimatedRecordsProcessed": "",
+        "recordsPerDmo": ""
+      }
+    },
+    "PublishSegment": {
+      "target": "standard://publishSegment",
+      "outputs": {
+        "jobId": "",
+        "publishStatus": "",
+        "status": ""
+      }
+    },
+    "ExtractConditions": {
+      "target": "standard://extractConditions",
+      "outputs": {
+        "status": "",
+        "resultJson": "",
+        "question": "",
+        "candidatesJson": "",
+        "previousResponseId": "",
+        "nextStep": "",
+        "userUtterance": ""
+      }
+    },
+    "GenerateSegmentDsl": {
+      "target": "standard://generateSegmentDsl",
+      "outputs": {
+        "status": "",
+        "generatedFilters": "",
+        "generatedExcludeFilters": "",
+        "nextStep": ""
+      }
+    },
+    "CreateOrUpdateSegment": {
+      "target": "standard://createOrUpdateSegment",
+      "outputs": {
+        "segmentId": "",
+        "resultMessage": ""
+      }
+    },
+    "SearchAlmAttributes": {
+      "target": "standard://searchAlmAttributes",
+      "outputs": {
+        "status": "",
+        "resultJson": "",
+        "question": "",
+        "candidatesJson": "",
+        "nextStep": "",
+        "rewrittenUtterance": ""
+      }
+    },
+    "ResolvePaths": {
+      "target": "standard://resolvePaths",
+      "outputs": {
+        "status": "",
+        "resultJson": "",
+        "conditionMappingsJson": "",
+        "question": "",
+        "candidatesJson": "",
+        "previousResponseId": "",
+        "nextStep": ""
+      }
+    },
+    "MapConditions": {
+      "target": "standard://mapConditions",
+      "outputs": {
+        "status": "",
+        "resultJson": "",
+        "nextStep": ""
+      }
+    },
+    "ResolveValues": {
+      "target": "standard://resolveValues",
+      "outputs": {
+        "status": "",
+        "resultJson": "",
+        "question": "",
+        "candidatesJson": "",
+        "nextStep": ""
+      }
+    },
+    "MergeSegmentCriteria": {
+      "target": "standard://mergeSegmentCriteria",
+      "outputs": {
+        "status": "",
+        "generatedFilters": "",
+        "generatedExcludeFilters": ""
+      }
+    },
+    "SelectMappingDmos": {
+      "target": "standard://selectMappingDmos",
+      "outputs": {
+        "status": "",
+        "resultJson": "",
+        "selectedDmos": "",
+        "selectedCis": "",
+        "selectedSegments": "",
+        "nextStep": ""
+      }
+    },
+    "SelectSegmentOnEntity": {
+      "target": "standard://selectSegmentOnEntity",
+      "outputs": {
+        "status": "",
+        "question": "",
+        "candidatesJson": "",
+        "resultJson": "",
+        "segmentOnApiName": "",
+        "dataspace": "",
+        "previousResponseId": "",
+        "nextStep": ""
+      }
+    },
+    "CdpSegmentOverlapAction": {
+      "target": "standard://cdpSegmentOverlapAction",
+      "outputs": {
+        "overlapPercentage": "",
+        "nonErrorMessage": "",
+        "errorMessage": ""
+      }
+    },
+    "CdpCreateOverlapSegment": {
+      "target": "standard://cdpCreateOverlapSegment",
+      "outputs": {
+        "overlapPercentage": ""
+      }
+    }
+  }
+}

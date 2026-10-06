@@ -1,0 +1,14 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<GenAiPlugin xmlns="http://soap.sforce.com/2006/04/metadata">
+    <masterLabel>Email Drafting</masterLabel>
+    <description>Topic: draft or revise a customer-facing email for a Training Support Case using the DraftEmailResponse function and Acme_Draft_Email_Response prompt template. Fictional Acme Learning Services demo topic.</description>
+    <developerName>Email_Drafting</developerName>
+    <genAiPluginInstructions>
+        <description>Use this topic when the support user asks to draft, revise, or improve an email reply to a customer about their case.</description>
+    </genAiPluginInstructions>
+    <genAiFunctions>
+        <functionName>Draft_Email_Response</functionName>
+    </genAiFunctions>
+    <pluginType>Topic</pluginType>
+    <scope>Handles requests to draft or revise a customer email response.</scope>
+</GenAiPlugin>

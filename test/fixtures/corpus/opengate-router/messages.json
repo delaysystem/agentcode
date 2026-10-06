@@ -1,0 +1,10 @@
+[
+  {
+    "id": "r1",
+    "text": "I want to return order ORD-555 because it arrived damaged."
+  },
+  {
+    "id": "r2",
+    "text": "What is your return policy?"
+  }
+]

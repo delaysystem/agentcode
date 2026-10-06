@@ -1,0 +1,9 @@
+# Generate once with: bun -e 'console.log(require("node:crypto").randomBytes(32).toString("hex"))'
+# Keep the same key to resume existing encrypted sessions.
+AGENTCODE_STATE_KEY=""
+
+# Hosted policies use the pinned @cf/nvidia/nemotron-3-120b-a12b model.
+# Authentication comes from Wrangler login; no separate AI API token is needed.
+
+# Optional account selection for Wrangler logins with multiple accounts.
+# CLOUDFLARE_ACCOUNT_ID=""

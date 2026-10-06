@@ -1,0 +1,116 @@
+{
+  "mode": "simulated-mock",
+  "seed": "synthetic-corpus-coolagent",
+  "actions": {
+    "SendEmailVerificationCode": {
+      "target": "flow://SvcCopilotTmpl__SendVerificationCode",
+      "outputs": {
+        "verificationMessage": "",
+        "verificationCode": "",
+        "authenticationKey": "",
+        "customerId": "",
+        "customerType": ""
+      }
+    },
+    "VerifyCustomer": {
+      "target": "flow://SvcCopilotTmpl__VerifyCode",
+      "outputs": {
+        "isVerified": "",
+        "customerId": "",
+        "customerType": "",
+        "messageAfterVerification": ""
+      }
+    },
+    "AnswerQuestionsWithKnowledge": {
+      "target": "standard://streamKnowledgeSearch",
+      "outputs": {
+        "knowledgeSummary": "",
+        "citationSources": ""
+      }
+    },
+    "IdentifyCustomerByEmail": {
+      "target": "flow://SvcCopilotTmpl__IdentifyCustomer",
+      "outputs": {
+        "contactRecord": ""
+      }
+    },
+    "FinalizeReservation": {
+      "target": "flow://SvcCopilotTmpl__FinalizeReservation",
+      "outputs": {
+        "outcomeMessage": ""
+      }
+    },
+    "GetReservationTimeSlots": {
+      "target": "flow://SvcCopilotTmpl__GetAvailableTimeSlots",
+      "outputs": {
+        "AvailableTimeSlots": ""
+      }
+    },
+    "CancelOrder": {
+      "target": "flow://SvcCopilotTmpl__CancelOrder",
+      "outputs": {
+        "outcomeMessage": ""
+      }
+    },
+    "GetOrderByOrderNumber": {
+      "target": "flow://SvcCopilotTmpl__GetOrderByOrderNumber",
+      "outputs": {
+        "orderDetails": ""
+      }
+    },
+    "GetOrdersByContact": {
+      "target": "flow://SvcCopilotTmpl__GetOrdersByContact",
+      "outputs": {
+        "ContactOrders": ""
+      }
+    },
+    "GetDeliveryTimeSlots": {
+      "target": "flow://SvcCopilotTmpl__GetDeliveryTimeSlots",
+      "outputs": {
+        "AvailableTimeSlots": ""
+      }
+    },
+    "FinalizeNewDeliveryTime": {
+      "target": "flow://SvcCopilotTmpl__FinalizeDeliveryTime",
+      "outputs": {
+        "outcomeMessage": ""
+      }
+    },
+    "UpdateVerifiedContact": {
+      "target": "flow://SvcCopilotTmpl__UpdateVrfyCtct",
+      "outputs": {
+        "contactRecord": ""
+      }
+    },
+    "ResetSecurePassword": {
+      "target": "flow://SvcCopilotTmpl__ResetScrPassword",
+      "outputs": {
+        "outcomeMessage": ""
+      }
+    },
+    "GetCasesForVerifiedContact": {
+      "target": "flow://SvcCopilotTmpl__GetCasesVrfyCtct",
+      "outputs": {
+        "caseList": ""
+      }
+    },
+    "GetCaseByVerifiedCaseNumber": {
+      "target": "flow://SvcCopilotTmpl__GetCaseByVrfyCaseNbr",
+      "outputs": {
+        "caseRecord": ""
+      }
+    },
+    "AddCaseComment": {
+      "target": "flow://SvcCopilotTmpl__AddCaseComment",
+      "outputs": {
+        "outcomeMessage": ""
+      }
+    },
+    "CreateCaseEnhancedData": {
+      "target": "flow://SvcCopilotTmpl__CreateCaseEnhancedData",
+      "outputs": {
+        "caseRecord": ""
+      }
+    }
+  }
+}

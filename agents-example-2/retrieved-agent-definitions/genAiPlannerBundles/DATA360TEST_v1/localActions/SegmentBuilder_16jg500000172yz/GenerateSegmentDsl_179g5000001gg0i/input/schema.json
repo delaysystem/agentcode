@@ -1,0 +1,71 @@
+{
+  "required" : [ "conditionMappingsJson", "pathMappingsJson", "segmentOnEntity" ],
+  "unevaluatedProperties" : false,
+  "properties" : {
+    "userUtterance" : {
+      "title" : "User Utterance",
+      "description" : "The raw natural-language segment request from the user.",
+      "lightning:type" : "lightning__textType",
+      "lightning:isPII" : false,
+      "copilotAction:isUserInput" : false
+    },
+    "conditionMappingsJson" : {
+      "title" : "Condition Mappings Json",
+      "description" : "The conditionMappings produced by MapConditions.",
+      "lightning:type" : "lightning__textType",
+      "lightning:isPII" : false,
+      "copilotAction:isUserInput" : false
+    },
+    "pathMappingsJson" : {
+      "title" : "Path Mappings Json",
+      "description" : "The pathMappings produced by ResolvePaths.",
+      "lightning:type" : "lightning__textType",
+      "lightning:isPII" : false,
+      "copilotAction:isUserInput" : false
+    },
+    "logicalShapeJson" : {
+      "title" : "Logical Shape Json",
+      "description" : "Optional. The binary and/or/except tree from ExtractConditions.",
+      "lightning:type" : "lightning__textType",
+      "lightning:isPII" : false,
+      "copilotAction:isUserInput" : false
+    },
+    "segmentOnEntity" : {
+      "title" : "Segment On Entity",
+      "description" : "The resolved segment-on DMO api name.",
+      "lightning:type" : "lightning__textType",
+      "lightning:isPII" : false,
+      "copilotAction:isUserInput" : false
+    },
+    "dataspace" : {
+      "title" : "Dataspace",
+      "description" : "Optional. Scopes metadata lookups to a data space.",
+      "lightning:type" : "lightning__textType",
+      "lightning:isPII" : false,
+      "copilotAction:isUserInput" : false
+    },
+    "previousResponseId" : {
+      "title" : "Previous Response Id",
+      "description" : "Optional. Shared LLM session id, threaded across the segment-builder actions.",
+      "lightning:type" : "lightning__textType",
+      "lightning:isPII" : false,
+      "copilotAction:isUserInput" : false
+    },
+    "selectedCisJson" : {
+      "title" : "Selected Cis Json",
+      "description" : "Optional. The calculated insights from SelectMappingDmos; their subject and join path are used verbatim for CalculatedInsight nodes.",
+      "lightning:type" : "lightning__textType",
+      "lightning:isPII" : false,
+      "copilotAction:isUserInput" : false
+    },
+    "nestedSegmentsJson" : {
+      "title" : "Nested Segments Json",
+      "description" : "Optional. The confirmed set of segments that may be referenced as a NestedSegment filter; each carries the nesting mode its publish state allows.",
+      "lightning:type" : "lightning__textType",
+      "lightning:isPII" : false,
+      "copilotAction:isUserInput" : false
+    }
+  },
+  "lightning:type" : "lightning__objectType",
+  "lightning:textIndexed" : true
+}

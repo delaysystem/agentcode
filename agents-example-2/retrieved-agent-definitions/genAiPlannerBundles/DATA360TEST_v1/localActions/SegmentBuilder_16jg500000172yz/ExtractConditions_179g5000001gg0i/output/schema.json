@@ -1,0 +1,63 @@
+{
+  "unevaluatedProperties" : false,
+  "properties" : {
+    "status" : {
+      "title" : "Status",
+      "description" : "RESOLVED, NEEDS_USER_INPUT, or ERROR.",
+      "lightning:type" : "lightning__textType",
+      "lightning:isPII" : false,
+      "copilotAction:isDisplayable" : false,
+      "copilotAction:isUsedByPlanner" : true
+    },
+    "resultJson" : {
+      "title" : "Result Json",
+      "description" : "JSON string with 'conditions' plus 'logicalShape' (rootId + binary LogicalComparison nodes) when RESOLVED.",
+      "lightning:type" : "lightning__textType",
+      "lightning:isPII" : false,
+      "copilotAction:isDisplayable" : false,
+      "copilotAction:isUsedByPlanner" : true
+    },
+    "question" : {
+      "title" : "Question",
+      "description" : "Question to present to the user (when NEEDS_USER_INPUT).",
+      "lightning:type" : "lightning__textType",
+      "lightning:isPII" : false,
+      "copilotAction:isDisplayable" : false,
+      "copilotAction:isUsedByPlanner" : true
+    },
+    "candidatesJson" : {
+      "title" : "Candidates Json",
+      "description" : "JSON array of candidate binary groupings to choose from (when NEEDS_USER_INPUT).",
+      "lightning:type" : "lightning__textType",
+      "lightning:isPII" : false,
+      "copilotAction:isDisplayable" : false,
+      "copilotAction:isUsedByPlanner" : true
+    },
+    "previousResponseId" : {
+      "title" : "Previous Response Id",
+      "description" : "LLM session id; thread back as previousResponseId on the next turn to keep the same conversation.",
+      "lightning:type" : "lightning__textType",
+      "lightning:isPII" : false,
+      "copilotAction:isDisplayable" : false,
+      "copilotAction:isUsedByPlanner" : true
+    },
+    "nextStep" : {
+      "title" : "Next Step",
+      "description" : "The next state-machine step: 'select_entity' when RESOLVED with conditions, 'add_to_canvas' when RESOLVED with none (there is nothing to discover, so the filter is generated directly), else 'extract_conditions'.",
+      "lightning:type" : "lightning__textType",
+      "lightning:isPII" : false,
+      "copilotAction:isDisplayable" : false,
+      "copilotAction:isUsedByPlanner" : true
+    },
+    "userUtterance" : {
+      "title" : "User Utterance",
+      "description" : "Echoes back the raw user request so it can be persisted and reused verbatim on later steps.",
+      "lightning:type" : "lightning__textType",
+      "lightning:isPII" : false,
+      "copilotAction:isDisplayable" : false,
+      "copilotAction:isUsedByPlanner" : true
+    }
+  },
+  "lightning:type" : "lightning__objectType",
+  "lightning:textIndexed" : true
+}

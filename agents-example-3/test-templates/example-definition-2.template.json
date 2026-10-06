@@ -1,0 +1,98 @@
+{
+  "$schema": "./schema.json",
+  "id": "example-definition-2-coolagent",
+  "name": "CoolAgent (Agentforce Service Agent)",
+  "agentFile": "example-agents/example-definition-2.agent",
+  "description": "Debugging template for Agentforce Service Agent customer verification security gateway: router gating on @variables.isVerified, SendEmailVerificationCode execution, and state key assignment.",
+  "category": "Customer Service & Identity Security",
+  "initialState": {
+    "currentSubagent": "agent_router",
+    "variables": {
+      "authenticationKey": "",
+      "customerId": "",
+      "customerType": "",
+      "isVerified": false,
+      "EndUserId": "MEU_9948102",
+      "RoutableId": "0Mwxx0000000001CAA",
+      "ContactId": "003xx0000012345AAA",
+      "EndUserLanguage": "en_US"
+    },
+    "conversation": [
+      {
+        "role": "user",
+        "content": "Hi, I need to check the delivery status of my recent purchase."
+      },
+      {
+        "role": "assistant",
+        "content": "Hi, I'm an AI service assistant. How can I help you?"
+      }
+    ]
+  },
+  "testExecution": {
+    "userInput": "Where is my package? Here is my email alex.customer@example.com to verify my account.",
+    "actionFixtures": {
+      "SendEmailVerificationCode": {
+        "verificationMessage": "If you have provided a valid email or username, you should receive a verification code to verify your identity. Please enter the code.",
+        "verificationCode": "849201",
+        "authenticationKey": "auth_key_sec_9941",
+        "customerId": "003xx0000012345AAA",
+        "customerType": "Contact"
+      }
+    }
+  },
+  "expectedTriggers": {
+    "targetSubagent": "ServiceCustomerVerification",
+    "subagentHistory": ["agent_router", "ServiceCustomerVerification"],
+    "actionCalls": [
+      {
+        "name": "SendEmailVerificationCode",
+        "target": "@actions.SendEmailVerificationCode",
+        "inputs": {
+          "customerToVerify": "alex.customer@example.com"
+        },
+        "expectedOutputs": {
+          "verificationMessage": "If you have provided a valid email or username, you should receive a verification code to verify your identity. Please enter the code.",
+          "authenticationKey": "auth_key_sec_9941",
+          "customerId": "003xx0000012345AAA",
+          "customerType": "Contact"
+        }
+      }
+    ],
+    "stateMutations": {
+      "authenticationKey": "auth_key_sec_9941",
+      "customerId": "003xx0000012345AAA",
+      "customerType": "Contact"
+    },
+    "llmPrompt": {
+      "expectedSnippets": [
+        "Your job is to authenticate the customer who has not yet been authenticated before granting access to any sensitive data.",
+        "If you have provided a valid email or username, you should receive a verification code to verify your identity. Please enter the code."
+      ]
+    },
+    "operations": [
+      "Router evaluates security gate: go_to_ServiceCustomerVerification available when @variables.isVerified == False",
+      "Blocks sensitive domain subagents (CaseManagement, OrderInquiries, DeliveryIssues) until isVerified == True",
+      "Action SendEmailVerificationCode is invoked with customerToVerify='alex.customer@example.com'",
+      "Callbacks populate @variables.authenticationKey, @variables.customerId, and @variables.customerType",
+      "Reasoning strictly enforces that verification code is not revealed to user in the response"
+    ]
+  },
+  "debugGuide": {
+    "breakpoints": [
+      {
+        "location": "example-definition-2.agent:78-79",
+        "check": "Verify router transition 'go_to_ServiceCustomerVerification' is selected because isVerified is False"
+      },
+      {
+        "location": "example-definition-2.agent:110-114",
+        "check": "Verify SendEmailVerificationCode action outputs authenticationKey and customerId into variables"
+      },
+      {
+        "location": "example-definition-2.agent:120-123",
+        "check": "Verify VerifyCustomer action transitions back to agent_router only after isVerified becomes True"
+      }
+    ],
+    "troubleshooting": "If the agent attempts to route directly to OrderInquiries or DeliveryIssues, check that isVerified is properly initialized to False in variables."
+  },
+  "cliCommand": "bun run cli --agent ../example-agents/example-definition-2.agent"
+}

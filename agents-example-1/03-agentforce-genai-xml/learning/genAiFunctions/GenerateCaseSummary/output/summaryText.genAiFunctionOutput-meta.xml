@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<GenAiFunctionOutput xmlns="http://soap.sforce.com/2006/04/metadata">
+    <developerName>summaryText</developerName>
+    <masterLabel>Summary Text</masterLabel>
+    <description>Generated plain-text summary of the Case.</description>
+    <dataType>string</dataType>
+</GenAiFunctionOutput>

@@ -1,0 +1,15 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!--
+  Local Action reference stub (learning-project convention).
+
+  In a deployed org, Flow-based Agentforce actions are attached to a
+  GenAiPlugin (topic) directly by Flow API name inside Setup > Agent Builder,
+  or via genAiPlugin.genAiFunctions entries that point at an
+  invocationTargetType of "flow". This file documents the mapping for the
+  "General_Case_Support" topic's Create/Update Case local action so the
+  bundle folder mirrors the real bots/genAiPlannerBundles layout convention
+  described in the project architecture docs (see docs/architecture).
+
+  Flow API Name: Acme_Create_Update_Case
+  Topic: General_Case_Support
+-->

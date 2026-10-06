@@ -1,0 +1,43 @@
+{
+  "mode": "simulated-mock",
+  "seed": "synthetic-corpus-customer-service",
+  "actions": {
+    "fetch_customer": {
+      "target": "flow://FetchCustomer",
+      "outputs": {
+        "name": "Dana",
+        "email": "dana@example.com",
+        "tier": "standard"
+      }
+    },
+    "classify_issue": {
+      "target": "apex://IssueClassifier",
+      "outputs": {
+        "issueType": "billing",
+        "priority": "high"
+      }
+    },
+    "search_knowledge_base": {
+      "target": "flow://SearchKnowledgeBase",
+      "outputs": {
+        "articles": [
+          "KB-114"
+        ],
+        "top_article": "To dispute a charge, open the billing portal."
+      }
+    },
+    "create_case": {
+      "target": "flow://CreateCase",
+      "outputs": {
+        "case_number": ""
+      }
+    },
+    "escalate_case": {
+      "target": "flow://EscalateCase",
+      "outputs": {
+        "escalated": false,
+        "specialist_assigned": ""
+      }
+    }
+  }
+}

@@ -1,0 +1,98 @@
+{
+  "$schema": "./schema.json",
+  "id": "example2-legacyagent",
+  "name": "Customer_Service_Assistant (example2.legacyagent)",
+  "agentFile": "example-agents/example2.legacyagent",
+  "description": "Debugging template for GenAiPlannerBundle legacy agent: topic classification, knowledge retrieval (AnswerQuestionsWithKnowledge), customer lookup by membership number, and policy constraints (bulk credit vs single credit).",
+  "category": "Legacy Agentforce Planner Bundle",
+  "initialState": {
+    "currentSubagent": "Customer_Service_Assistant",
+    "variables": {
+      "membership_number": "MEM-77192",
+      "customer_email": "guest.alex@example.com",
+      "customer_name": "Alex Taylor",
+      "customer_verified": false
+    },
+    "conversation": [
+      {
+        "role": "user",
+        "content": "Hello, I am a Coral Cloud resort member inquiring about credits."
+      },
+      {
+        "role": "assistant",
+        "content": "Hello! I assist Coral Cloud employees and guests with inquiries, bookings, and credits."
+      }
+    ]
+  },
+  "testExecution": {
+    "userInput": "Can you check my membership number MEM-77192 and look up how resort credits work?",
+    "actionFixtures": {
+      "GetCustomerFromEmailOrMembershipNumber": {
+        "customerId": "003xx0000088192AAA",
+        "name": "Alex Taylor",
+        "membershipTier": "Diamond"
+      },
+      "AnswerQuestionsWithKnowledge": {
+        "answer": "Resort credits can be redeemed at all Coral Cloud restaurants, spas, and water sports rentals. Diamond members receive $150 in annual resort credit.",
+        "articleNumber": "KB-00291"
+      }
+    }
+  },
+  "expectedTriggers": {
+    "targetSubagent": "Customer_Service_Assistant",
+    "subagentHistory": ["Customer_Service_Assistant"],
+    "actionCalls": [
+      {
+        "name": "GetCustomerFromEmailOrMembershipNumber",
+        "target": "flow://GetCustomerFromEmailOrMembershipNumber",
+        "inputs": {
+          "membershipNumber": "MEM-77192"
+        },
+        "expectedOutputs": {
+          "customerId": "003xx0000088192AAA",
+          "name": "Alex Taylor",
+          "membershipTier": "Diamond"
+        }
+      },
+      {
+        "name": "AnswerQuestionsWithKnowledge",
+        "target": "flow://AnswerQuestionsWithKnowledge_16jg500000150Ob",
+        "inputs": {
+          "query": "resort credits policy"
+        },
+        "expectedOutputs": {
+          "answer": "Resort credits can be redeemed at all Coral Cloud restaurants, spas, and water sports rentals. Diamond members receive $150 in annual resort credit."
+        }
+      }
+    ],
+    "stateMutations": {
+      "customer_verified": true
+    },
+    "llmPrompt": {
+      "expectedSnippets": [
+        "Use the 'Get Customer from Email or Membership Number' action to identify the customer",
+        "Resort credits can be redeemed at all Coral Cloud restaurants, spas, and water sports rentals.",
+        "Diamond members receive $150 in annual resort credit."
+      ]
+    },
+    "operations": [
+      "Topic instruction enforcement: use Get Customer from Email or Membership Number to identify customer",
+      "Knowledge search dispatch to AnswerQuestionsWithKnowledge",
+      "Constraint check: never display internal record IDs (003xx...) apart from membership numbers"
+    ]
+  },
+  "debugGuide": {
+    "breakpoints": [
+      {
+        "location": "example2.legacyagent:instruction_checkweather",
+        "check": "Verify prompt instructions enforce membership lookup before issuing or quoting credits"
+      },
+      {
+        "location": "example2.legacyagent:AnswerQuestionsWithKnowledge_16jg500000150Ob",
+        "check": "Verify knowledge tool invocation occurs when general policy questions are asked"
+      }
+    ],
+    "troubleshooting": "If raw record IDs appear in the output, ensure the response post-processing filters out Salesforce 15/18-character IDs."
+  },
+  "cliCommand": "bun run cli --agent ../example-agents/example2.legacyagent"
+}

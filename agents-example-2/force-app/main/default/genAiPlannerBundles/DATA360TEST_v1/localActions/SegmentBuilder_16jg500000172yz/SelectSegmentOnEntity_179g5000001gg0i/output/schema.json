@@ -1,0 +1,71 @@
+{
+  "unevaluatedProperties" : false,
+  "properties" : {
+    "status" : {
+      "title" : "Status",
+      "description" : "RESOLVED, NEEDS_USER_INPUT, or ERROR.",
+      "lightning:type" : "lightning__textType",
+      "lightning:isPII" : false,
+      "copilotAction:isDisplayable" : false,
+      "copilotAction:isUsedByPlanner" : true
+    },
+    "question" : {
+      "title" : "Question",
+      "description" : "Human-readable prompt (present when NEEDS_USER_INPUT).",
+      "lightning:type" : "lightning__textType",
+      "lightning:isPII" : false,
+      "copilotAction:isDisplayable" : false,
+      "copilotAction:isUsedByPlanner" : true
+    },
+    "candidatesJson" : {
+      "title" : "Candidates Json",
+      "description" : "JSON array of choices, each with the data space it lives in so two same-named DMOs from different data spaces can be told apart (present when NEEDS_USER_INPUT).",
+      "lightning:type" : "lightning__textType",
+      "lightning:isPII" : false,
+      "copilotAction:isDisplayable" : false,
+      "copilotAction:isUsedByPlanner" : true
+    },
+    "resultJson" : {
+      "title" : "Result Json",
+      "description" : "Resolved segment-on entity - its apiName, label, category and data space - as a JSON string (present when RESOLVED).",
+      "lightning:type" : "lightning__textType",
+      "lightning:isPII" : false,
+      "copilotAction:isDisplayable" : false,
+      "copilotAction:isUsedByPlanner" : true
+    },
+    "segmentOnApiName" : {
+      "title" : "Segment On Api Name",
+      "description" : "The resolved segment-on DMO api name only (present when RESOLVED).",
+      "lightning:type" : "lightning__textType",
+      "lightning:isPII" : false,
+      "copilotAction:isDisplayable" : false,
+      "copilotAction:isUsedByPlanner" : true
+    },
+    "dataspace" : {
+      "title" : "Dataspace",
+      "description" : "The data space developer name the resolved DMO lives in ('default' when it is in the default data space); every later step must run in that data space (present when RESOLVED).",
+      "lightning:type" : "lightning__textType",
+      "lightning:isPII" : false,
+      "copilotAction:isDisplayable" : false,
+      "copilotAction:isUsedByPlanner" : true
+    },
+    "previousResponseId" : {
+      "title" : "Previous Response Id",
+      "description" : "Shared LLM session id; thread back on the next turn (empty when the session was renewed near the context limit).",
+      "lightning:type" : "lightning__textType",
+      "lightning:isPII" : false,
+      "copilotAction:isDisplayable" : false,
+      "copilotAction:isUsedByPlanner" : true
+    },
+    "nextStep" : {
+      "title" : "Next Step",
+      "description" : "The next state-machine step: 'select_mapping_dmos' when RESOLVED, else 'select_entity'.",
+      "lightning:type" : "lightning__textType",
+      "lightning:isPII" : false,
+      "copilotAction:isDisplayable" : false,
+      "copilotAction:isUsedByPlanner" : true
+    }
+  },
+  "lightning:type" : "lightning__objectType",
+  "lightning:textIndexed" : true
+}

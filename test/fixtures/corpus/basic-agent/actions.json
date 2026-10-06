@@ -1,0 +1,49 @@
+{
+  "mode": "simulated-mock",
+  "seed": "synthetic-corpus-basic-agent",
+  "actions": {
+    "Get_Loyalty_Tier": {
+      "target": "flow://get_loyalty_tier",
+      "outputs": {
+        "loyalty_tier": ""
+      }
+    },
+    "lookup_order": {
+      "target": "flow://lookup_order",
+      "outputs": {
+        "order_id": "ORD-777",
+        "order_is_current": true,
+        "order_return_eligible": true,
+        "order_summary": "2 items arriving Friday"
+      }
+    },
+    "lookup_current_order": {
+      "target": "flow://lookup_current_order",
+      "outputs": {
+        "order_id": "",
+        "order_is_current": false,
+        "order_return_eligible": false,
+        "order_summary": ""
+      }
+    },
+    "create_return": {
+      "target": "flow://create_return",
+      "outputs": {
+        "rma_instructions": "",
+        "rma_number": ""
+      }
+    },
+    "Inform_Merchant": {
+      "target": "flow://inform_merchant",
+      "outputs": {
+        "merchant_informed": ""
+      }
+    },
+    "Create_Case": {
+      "target": "flow://create_case",
+      "outputs": {
+        "case_number": ""
+      }
+    }
+  }
+}

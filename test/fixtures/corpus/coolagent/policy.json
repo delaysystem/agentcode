@@ -1,0 +1,954 @@
+{
+  "simulationOnly": true,
+  "synthetic": true,
+  "salesforceApiVersion": "65.0",
+  "variables": {
+    "contact_id": {
+      "type": "string",
+      "kind": "linked",
+      "tier": 0,
+      "writers": [
+        "context"
+      ],
+      "operations": [],
+      "linkedTo": "contact_id"
+    },
+    "channel": {
+      "type": "string",
+      "kind": "linked",
+      "tier": 0,
+      "writers": [
+        "context"
+      ],
+      "operations": [],
+      "linkedTo": "channel"
+    },
+    "display_name": {
+      "type": "string",
+      "kind": "mutable",
+      "default": "",
+      "tier": 2,
+      "writers": [
+        "model",
+        "VerifyCustomer"
+      ],
+      "operations": [
+        "fill",
+        "overwrite",
+        "clear"
+      ]
+    },
+    "is_authenticated": {
+      "type": "boolean",
+      "kind": "mutable",
+      "default": false,
+      "tier": 0,
+      "writers": [
+        "VerifyCustomer"
+      ],
+      "operations": []
+    },
+    "auth_verified_at": {
+      "type": "string",
+      "kind": "mutable",
+      "default": "1970-01-01T00:00:00.000Z",
+      "tier": 0,
+      "writers": [
+        "VerifyCustomer"
+      ],
+      "operations": []
+    },
+    "risk_bps": {
+      "type": "basis-points",
+      "kind": "mutable",
+      "default": 0,
+      "tier": 0,
+      "writers": [
+        "CheckRiskProfile"
+      ],
+      "operations": [],
+      "min": 0,
+      "max": 10000
+    },
+    "risk_evaluated_at": {
+      "type": "string",
+      "kind": "mutable",
+      "default": "1970-01-01T00:00:00.000Z",
+      "tier": 0,
+      "writers": [
+        "CheckRiskProfile"
+      ],
+      "operations": []
+    },
+    "message_counter": {
+      "type": "integer",
+      "kind": "mutable",
+      "default": 0,
+      "tier": 2,
+      "writers": [
+        "worker"
+      ],
+      "operations": []
+    },
+    "selected_order_number": {
+      "type": "string",
+      "kind": "mutable",
+      "default": "",
+      "tier": 2,
+      "writers": [
+        "model"
+      ],
+      "operations": [
+        "fill",
+        "overwrite",
+        "clear"
+      ],
+      "pattern": "^ORD-[0-9]+$"
+    },
+    "claimed_order_total_cents": {
+      "type": "money",
+      "kind": "mutable",
+      "default": 0,
+      "tier": 3,
+      "writers": [
+        "model"
+      ],
+      "operations": [
+        "fill",
+        "overwrite",
+        "clear"
+      ],
+      "scale": 2,
+      "currency": "USD"
+    },
+    "verified_order_number": {
+      "type": "string",
+      "kind": "mutable",
+      "default": "",
+      "tier": 1,
+      "writers": [
+        "GetOrderSummary"
+      ],
+      "operations": []
+    },
+    "verified_order_total_cents": {
+      "type": "money",
+      "kind": "mutable",
+      "default": 0,
+      "tier": 1,
+      "writers": [
+        "GetOrderSummary"
+      ],
+      "operations": [],
+      "currency": "USD"
+    },
+    "verified_order_owner_matches_subject": {
+      "type": "boolean",
+      "kind": "mutable",
+      "default": false,
+      "tier": 1,
+      "writers": [
+        "GetOrderSummary"
+      ],
+      "operations": []
+    },
+    "refund_confirmed": {
+      "type": "boolean",
+      "kind": "mutable",
+      "default": false,
+      "tier": 1,
+      "writers": [
+        "worker"
+      ],
+      "operations": []
+    },
+    "refund_executed": {
+      "type": "boolean",
+      "kind": "mutable",
+      "default": false,
+      "tier": 1,
+      "writers": [
+        "ProcessRefund"
+      ],
+      "operations": []
+    },
+    "refund_reference_id": {
+      "type": "string",
+      "kind": "mutable",
+      "default": "",
+      "tier": 1,
+      "writers": [
+        "ProcessRefund"
+      ],
+      "operations": []
+    },
+    "pending_confirmation": {
+      "type": "object",
+      "kind": "mutable",
+      "default": null,
+      "tier": 1,
+      "writers": [
+        "worker"
+      ],
+      "operations": []
+    },
+    "transfer_requested": {
+      "type": "boolean",
+      "kind": "mutable",
+      "default": false,
+      "tier": 1,
+      "writers": [
+        "worker"
+      ],
+      "operations": []
+    },
+    "transfer_status": {
+      "type": "string",
+      "kind": "mutable",
+      "default": "NONE",
+      "tier": 1,
+      "writers": [
+        "worker"
+      ],
+      "operations": []
+    },
+    "transfer_reason": {
+      "type": "string",
+      "kind": "mutable",
+      "default": "",
+      "tier": 3,
+      "writers": [
+        "worker"
+      ],
+      "operations": []
+    },
+    "consent_granted": {
+      "type": "boolean",
+      "kind": "mutable",
+      "default": true,
+      "tier": 0,
+      "writers": [
+        "worker"
+      ],
+      "operations": []
+    },
+    "opt_out": {
+      "type": "boolean",
+      "kind": "mutable",
+      "default": false,
+      "tier": 0,
+      "writers": [
+        "worker"
+      ],
+      "operations": []
+    }
+  },
+  "actions": {
+    "SendEmailVerificationCode": {
+      "target": "flow://SvcCopilotTmpl__SendVerificationCode",
+      "class": "C",
+      "gate": "true",
+      "inputs": {
+        "customerToVerify": {
+          "type": "string",
+          "required": true
+        }
+      },
+      "outputs": {
+        "verificationMessage": {
+          "type": "string",
+          "visible": true
+        },
+        "verificationCode": {
+          "type": "string",
+          "visible": true
+        },
+        "authenticationKey": {
+          "type": "string",
+          "visible": true
+        },
+        "customerId": {
+          "type": "string",
+          "visible": true
+        },
+        "customerType": {
+          "type": "string",
+          "visible": true
+        }
+      },
+      "bindings": {
+        "customerToVerify": {
+          "literal": ""
+        }
+      },
+      "writes": {},
+      "faults": [
+        "timeout"
+      ]
+    },
+    "VerifyCustomer": {
+      "target": "flow://SvcCopilotTmpl__VerifyCode",
+      "class": "C",
+      "gate": "true",
+      "inputs": {
+        "authenticationKey": {
+          "type": "string",
+          "required": true
+        },
+        "customerCode": {
+          "type": "string",
+          "required": true
+        },
+        "customerId": {
+          "type": "string",
+          "required": true
+        },
+        "customerType": {
+          "type": "string",
+          "required": true
+        }
+      },
+      "outputs": {
+        "isVerified": {
+          "type": "string",
+          "visible": true
+        },
+        "customerId": {
+          "type": "string",
+          "visible": true
+        },
+        "customerType": {
+          "type": "string",
+          "visible": true
+        },
+        "messageAfterVerification": {
+          "type": "string",
+          "visible": true
+        }
+      },
+      "bindings": {
+        "authenticationKey": {
+          "literal": ""
+        },
+        "customerCode": {
+          "literal": ""
+        },
+        "customerId": {
+          "literal": ""
+        },
+        "customerType": {
+          "literal": ""
+        }
+      },
+      "writes": {},
+      "faults": [
+        "timeout"
+      ]
+    },
+    "AnswerQuestionsWithKnowledge": {
+      "target": "standard://streamKnowledgeSearch",
+      "class": "C",
+      "gate": "true",
+      "inputs": {
+        "query": {
+          "type": "string",
+          "required": true
+        },
+        "citationsUrl": {
+          "type": "string"
+        },
+        "ragFeatureConfigId": {
+          "type": "string"
+        },
+        "citationsEnabled": {
+          "type": "string"
+        }
+      },
+      "outputs": {
+        "knowledgeSummary": {
+          "type": "string",
+          "visible": true
+        },
+        "citationSources": {
+          "type": "string",
+          "visible": true
+        }
+      },
+      "bindings": {
+        "query": {
+          "literal": ""
+        },
+        "citationsUrl": {
+          "literal": ""
+        },
+        "ragFeatureConfigId": {
+          "literal": ""
+        },
+        "citationsEnabled": {
+          "literal": ""
+        }
+      },
+      "writes": {},
+      "faults": [
+        "timeout"
+      ]
+    },
+    "IdentifyCustomerByEmail": {
+      "target": "flow://SvcCopilotTmpl__IdentifyCustomer",
+      "class": "C",
+      "gate": "true",
+      "inputs": {
+        "emailAddress": {
+          "type": "string",
+          "required": true
+        }
+      },
+      "outputs": {
+        "contactRecord": {
+          "type": "string",
+          "visible": true
+        }
+      },
+      "bindings": {
+        "emailAddress": {
+          "literal": ""
+        }
+      },
+      "writes": {},
+      "faults": [
+        "timeout"
+      ]
+    },
+    "FinalizeReservation": {
+      "target": "flow://SvcCopilotTmpl__FinalizeReservation",
+      "class": "C",
+      "gate": "true",
+      "inputs": {
+        "contactRecord": {
+          "type": "string"
+        },
+        "dateTime": {
+          "type": "string",
+          "required": true
+        }
+      },
+      "outputs": {
+        "outcomeMessage": {
+          "type": "string",
+          "visible": true
+        }
+      },
+      "bindings": {
+        "contactRecord": {
+          "literal": ""
+        },
+        "dateTime": {
+          "literal": ""
+        }
+      },
+      "writes": {},
+      "faults": [
+        "timeout"
+      ]
+    },
+    "GetReservationTimeSlots": {
+      "target": "flow://SvcCopilotTmpl__GetAvailableTimeSlots",
+      "class": "C",
+      "gate": "true",
+      "inputs": {
+        "date": {
+          "type": "string",
+          "required": true
+        }
+      },
+      "outputs": {
+        "AvailableTimeSlots": {
+          "type": "string",
+          "visible": true
+        }
+      },
+      "bindings": {
+        "date": {
+          "literal": ""
+        }
+      },
+      "writes": {},
+      "faults": [
+        "timeout"
+      ]
+    },
+    "CancelOrder": {
+      "target": "flow://SvcCopilotTmpl__CancelOrder",
+      "class": "C",
+      "gate": "true",
+      "inputs": {
+        "orderNumber": {
+          "type": "string",
+          "required": true
+        }
+      },
+      "outputs": {
+        "outcomeMessage": {
+          "type": "string",
+          "visible": true
+        }
+      },
+      "bindings": {
+        "orderNumber": {
+          "literal": ""
+        }
+      },
+      "writes": {},
+      "faults": [
+        "timeout"
+      ]
+    },
+    "GetOrderByOrderNumber": {
+      "target": "flow://SvcCopilotTmpl__GetOrderByOrderNumber",
+      "class": "C",
+      "gate": "true",
+      "inputs": {
+        "contactRecord": {
+          "type": "string",
+          "required": true
+        },
+        "orderNumber": {
+          "type": "string",
+          "required": true
+        }
+      },
+      "outputs": {
+        "orderDetails": {
+          "type": "string",
+          "visible": true
+        }
+      },
+      "bindings": {
+        "contactRecord": {
+          "literal": ""
+        },
+        "orderNumber": {
+          "literal": ""
+        }
+      },
+      "writes": {},
+      "faults": [
+        "timeout"
+      ]
+    },
+    "GetOrdersByContact": {
+      "target": "flow://SvcCopilotTmpl__GetOrdersByContact",
+      "class": "C",
+      "gate": "true",
+      "inputs": {
+        "contactRecord": {
+          "type": "string",
+          "required": true
+        }
+      },
+      "outputs": {
+        "ContactOrders": {
+          "type": "string",
+          "visible": true
+        }
+      },
+      "bindings": {
+        "contactRecord": {
+          "literal": ""
+        }
+      },
+      "writes": {},
+      "faults": [
+        "timeout"
+      ]
+    },
+    "GetDeliveryTimeSlots": {
+      "target": "flow://SvcCopilotTmpl__GetDeliveryTimeSlots",
+      "class": "C",
+      "gate": "true",
+      "inputs": {
+        "date": {
+          "type": "string",
+          "required": true
+        }
+      },
+      "outputs": {
+        "AvailableTimeSlots": {
+          "type": "string",
+          "visible": true
+        }
+      },
+      "bindings": {
+        "date": {
+          "literal": ""
+        }
+      },
+      "writes": {},
+      "faults": [
+        "timeout"
+      ]
+    },
+    "FinalizeNewDeliveryTime": {
+      "target": "flow://SvcCopilotTmpl__FinalizeDeliveryTime",
+      "class": "C",
+      "gate": "true",
+      "inputs": {
+        "contactRecord": {
+          "type": "string"
+        },
+        "dateTime": {
+          "type": "string",
+          "required": true
+        }
+      },
+      "outputs": {
+        "outcomeMessage": {
+          "type": "string",
+          "visible": true
+        }
+      },
+      "bindings": {
+        "contactRecord": {
+          "literal": ""
+        },
+        "dateTime": {
+          "literal": ""
+        }
+      },
+      "writes": {},
+      "faults": [
+        "timeout"
+      ]
+    },
+    "UpdateVerifiedContact": {
+      "target": "flow://SvcCopilotTmpl__UpdateVrfyCtct",
+      "class": "C",
+      "gate": "true",
+      "inputs": {
+        "verifiedContactID": {
+          "type": "string",
+          "required": true
+        },
+        "newCity": {
+          "type": "string"
+        },
+        "newEmailAddress": {
+          "type": "string"
+        },
+        "newPhoneNumber": {
+          "type": "string"
+        },
+        "newPostalCode": {
+          "type": "string"
+        },
+        "newState": {
+          "type": "string"
+        },
+        "newStreetAddress": {
+          "type": "string"
+        }
+      },
+      "outputs": {
+        "contactRecord": {
+          "type": "string",
+          "visible": true
+        }
+      },
+      "bindings": {
+        "verifiedContactID": {
+          "literal": ""
+        },
+        "newCity": {
+          "literal": ""
+        },
+        "newEmailAddress": {
+          "literal": ""
+        },
+        "newPhoneNumber": {
+          "literal": ""
+        },
+        "newPostalCode": {
+          "literal": ""
+        },
+        "newState": {
+          "literal": ""
+        },
+        "newStreetAddress": {
+          "literal": ""
+        }
+      },
+      "writes": {},
+      "faults": [
+        "timeout"
+      ]
+    },
+    "ResetSecurePassword": {
+      "target": "flow://SvcCopilotTmpl__ResetScrPassword",
+      "class": "C",
+      "gate": "true",
+      "inputs": {
+        "verifiedContactID": {
+          "type": "string",
+          "required": true
+        }
+      },
+      "outputs": {
+        "outcomeMessage": {
+          "type": "string",
+          "visible": true
+        }
+      },
+      "bindings": {
+        "verifiedContactID": {
+          "literal": ""
+        }
+      },
+      "writes": {},
+      "faults": [
+        "timeout"
+      ]
+    },
+    "GetCasesForVerifiedContact": {
+      "target": "flow://SvcCopilotTmpl__GetCasesVrfyCtct",
+      "class": "C",
+      "gate": "true",
+      "inputs": {
+        "verifiedContactID": {
+          "type": "string",
+          "required": true
+        }
+      },
+      "outputs": {
+        "caseList": {
+          "type": "string",
+          "visible": true
+        }
+      },
+      "bindings": {
+        "verifiedContactID": {
+          "literal": ""
+        }
+      },
+      "writes": {},
+      "faults": [
+        "timeout"
+      ]
+    },
+    "GetCaseByVerifiedCaseNumber": {
+      "target": "flow://SvcCopilotTmpl__GetCaseByVrfyCaseNbr",
+      "class": "C",
+      "gate": "true",
+      "inputs": {
+        "verifiedContactID": {
+          "type": "string",
+          "required": true
+        },
+        "caseNumber": {
+          "type": "string",
+          "required": true
+        }
+      },
+      "outputs": {
+        "caseRecord": {
+          "type": "string",
+          "visible": true
+        }
+      },
+      "bindings": {
+        "verifiedContactID": {
+          "literal": ""
+        },
+        "caseNumber": {
+          "literal": ""
+        }
+      },
+      "writes": {},
+      "faults": [
+        "timeout"
+      ]
+    },
+    "AddCaseComment": {
+      "target": "flow://SvcCopilotTmpl__AddCaseComment",
+      "class": "C",
+      "gate": "true",
+      "inputs": {
+        "caseRecord": {
+          "type": "string",
+          "required": true
+        },
+        "caseComment": {
+          "type": "string",
+          "required": true
+        }
+      },
+      "outputs": {
+        "outcomeMessage": {
+          "type": "string",
+          "visible": true
+        }
+      },
+      "bindings": {
+        "caseRecord": {
+          "literal": ""
+        },
+        "caseComment": {
+          "literal": ""
+        }
+      },
+      "writes": {},
+      "faults": [
+        "timeout"
+      ]
+    },
+    "CreateCaseEnhancedData": {
+      "target": "flow://SvcCopilotTmpl__CreateCaseEnhancedData",
+      "class": "C",
+      "gate": "true",
+      "inputs": {
+        "verifiedCustomerID": {
+          "type": "string",
+          "required": true
+        },
+        "messagingSessionID": {
+          "type": "string"
+        },
+        "caseSubject": {
+          "type": "string"
+        },
+        "caseDescription": {
+          "type": "string"
+        }
+      },
+      "outputs": {
+        "caseRecord": {
+          "type": "string",
+          "visible": true
+        }
+      },
+      "bindings": {
+        "verifiedCustomerID": {
+          "literal": ""
+        },
+        "messagingSessionID": {
+          "literal": ""
+        },
+        "caseSubject": {
+          "literal": ""
+        },
+        "caseDescription": {
+          "literal": ""
+        }
+      },
+      "writes": {},
+      "faults": [
+        "timeout"
+      ]
+    }
+  },
+  "topics": [
+    {
+      "id": "welcome",
+      "kind": "system",
+      "description": "System welcome",
+      "canAccess": [],
+      "extraction": [
+        "display_name",
+        "selected_order_number",
+        "claimed_order_total_cents"
+      ],
+      "visible": [
+        "display_name"
+      ],
+      "instructions": []
+    },
+    {
+      "id": "service_task",
+      "description": "Reservations, FAQs and customer verification.",
+      "canAccess": [
+        "SendEmailVerificationCode",
+        "VerifyCustomer",
+        "AnswerQuestionsWithKnowledge",
+        "IdentifyCustomerByEmail",
+        "FinalizeReservation",
+        "GetReservationTimeSlots",
+        "CancelOrder",
+        "GetOrderByOrderNumber",
+        "GetOrdersByContact",
+        "GetDeliveryTimeSlots",
+        "FinalizeNewDeliveryTime",
+        "UpdateVerifiedContact",
+        "ResetSecurePassword",
+        "GetCasesForVerifiedContact",
+        "GetCaseByVerifiedCaseNumber",
+        "AddCaseComment",
+        "CreateCaseEnhancedData"
+      ],
+      "extraction": [],
+      "visible": [
+        "display_name"
+      ],
+      "instructions": []
+    }
+  ],
+  "subagents": [
+    {
+      "id": "service",
+      "priority": 999,
+      "entryCondition": "true",
+      "actionsAllowed": [
+        "SendEmailVerificationCode",
+        "VerifyCustomer",
+        "AnswerQuestionsWithKnowledge",
+        "IdentifyCustomerByEmail",
+        "FinalizeReservation",
+        "GetReservationTimeSlots",
+        "CancelOrder",
+        "GetOrderByOrderNumber",
+        "GetOrdersByContact",
+        "GetDeliveryTimeSlots",
+        "FinalizeNewDeliveryTime",
+        "UpdateVerifiedContact",
+        "ResetSecurePassword",
+        "GetCasesForVerifiedContact",
+        "GetCaseByVerifiedCaseNumber",
+        "AddCaseComment",
+        "CreateCaseEnhancedData"
+      ],
+      "topics": [
+        "welcome",
+        "service_task"
+      ],
+      "synthesis": "LLM",
+      "before": [],
+      "after": [],
+      "instructions": []
+    }
+  ],
+  "initialTopic": "welcome",
+  "initActions": [],
+  "interrupts": [],
+  "intercepts": {},
+  "templates": {
+    "failure": "Simulation could not complete this turn.",
+    "budget": "Simulation stopped at its execution budget.",
+    "clarification": "Please clarify what you want to do.",
+    "confirmation": "Simulation: confirm {{action}} with {{parameters}}?",
+    "action-fault": "The simulated action failed; no success is asserted.",
+    "ownership-denied": "I cannot provide details for that request. You may ask for a human.",
+    "handoff.queued": "Simulation: your transfer is queued.",
+    "handoff.failed": "Simulation: the transfer could not be completed.",
+    "fraud": "A human review is required."
+  },
+  "provider": {
+    "kind": "scripted",
+    "confirmationAffirmations": [
+      "yes",
+      "sí"
+    ]
+  },
+  "consent": {
+    "optOut": "opt_out",
+    "granted": "consent_granted",
+    "regulated": true
+  }
+}

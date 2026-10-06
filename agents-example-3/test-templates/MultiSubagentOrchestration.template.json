@@ -1,0 +1,112 @@
+{
+  "$schema": "./schema.json",
+  "id": "multi-subagent-orchestration",
+  "name": "MultiSubagentOrchestration",
+  "agentFile": "example-agents/MultiSubagentOrchestration.agent",
+  "description": "Debugging template for multi-subagent coordination (orchestrator -> flight_booking -> return to orchestrator), slot accumulation, specialized flow execution, and itinerary finalization.",
+  "category": "Orchestration & Workflow",
+  "initialState": {
+    "currentSubagent": "orchestrator",
+    "variables": {
+      "traveler_name": "Samantha Vance",
+      "traveler_email": "samantha.vance@example.com",
+      "departure_city": "San Francisco",
+      "destination_city": "New York",
+      "travel_date": "2026-10-15",
+      "flight_booked": false,
+      "flight_confirmation": "",
+      "hotel_city": "New York",
+      "checkin_date": "2026-10-15",
+      "checkout_date": "2026-10-20",
+      "hotel_booked": true,
+      "hotel_confirmation": "HTL-NYC-8821",
+      "rental_city": "New York",
+      "rental_start": "2026-10-15",
+      "rental_end": "2026-10-20",
+      "car_booked": true,
+      "car_confirmation": "CAR-NYC-3091",
+      "booking_complete": false
+    },
+    "conversation": [
+      {
+        "role": "user",
+        "content": "I already have my hotel and rental car booked for New York."
+      },
+      {
+        "role": "assistant",
+        "content": "Welcome to Travel Booking! Current Status:\n- Flight: false\n- Hotel: true\n- Car: true"
+      }
+    ]
+  },
+  "testExecution": {
+    "userInput": "Now let's book my flight from San Francisco to New York on 2026-10-15 for Samantha Vance.",
+    "actionFixtures": {
+      "book_flight": {
+        "confirmation_number": "FLT-UA-9042",
+        "success": true
+      },
+      "send_itinerary": {
+        "sent": true
+      }
+    }
+  },
+  "expectedTriggers": {
+    "targetSubagent": "orchestrator",
+    "subagentHistory": ["orchestrator", "flight_booking", "orchestrator"],
+    "actionCalls": [
+      {
+        "name": "book_flight",
+        "target": "flow://BookFlight",
+        "inputs": {
+          "departure": "San Francisco",
+          "destination": "New York",
+          "travel_date": "2026-10-15",
+          "traveler": "Samantha Vance"
+        },
+        "expectedOutputs": {
+          "confirmation_number": "FLT-UA-9042",
+          "success": true
+        }
+      }
+    ],
+    "stateMutations": {
+      "flight_confirmation": "FLT-UA-9042",
+      "flight_booked": true
+    },
+    "llmPrompt": {
+      "expectedSnippets": [
+        "Let's book your flight! ✈️",
+        "Current Status:",
+        "Flight: true",
+        "Hotel: true",
+        "Car: true"
+      ]
+    },
+    "operations": [
+      "Orchestrator transition to specialized subagent: start_flight_booking -> flight_booking",
+      "Subagent checks variable slots: traveler_name, departure_city, destination_city, travel_date",
+      "Invocable action execution: book_flight_action bound to flow://BookFlight",
+      "State updates: @variables.flight_confirmation = @outputs.confirmation_number and flight_booked = true",
+      "Return transition: transition to @subagent.orchestrator",
+      "Orchestrator displays updated multi-service completion status"
+    ]
+  },
+  "debugGuide": {
+    "breakpoints": [
+      {
+        "location": "MultiSubagentOrchestration.agent:183-185",
+        "check": "Verify orchestrator transitions to flight_booking subagent when user requests flight booking"
+      },
+      {
+        "location": "MultiSubagentOrchestration.agent:243-251",
+        "check": "Verify book_flight_action sets flight_confirmation and flight_booked before transitioning to @subagent.orchestrator"
+      },
+      {
+        "location": "MultiSubagentOrchestration.agent:193-199",
+        "check": "Verify complete_booking (send_itinerary) becomes ready when flight_booked, hotel_booked, and car_booked are all true"
+      }
+    ],
+    "troubleshooting": "If control does not return to orchestrator, check line 251 transition in flight_booking to ensure 'transition to @subagent.orchestrator' is evaluated after the action callback."
+  },
+  "cliCommand": "bun run cli --agent ../example-agents/MultiSubagentOrchestration.agent"
+}

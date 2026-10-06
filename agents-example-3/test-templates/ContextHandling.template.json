@@ -1,0 +1,123 @@
+{
+  "$schema": "./schema.json",
+  "id": "context-handling",
+  "name": "ContextHandling",
+  "agentFile": "example-agents/ContextHandling.agent",
+  "description": "Debugging template for messaging session linked variables (@messagingSession), on-demand profile loading, channel-specific adaptive formatting (web/sms/mobile), and interaction counter mutation.",
+  "category": "Session & Context",
+  "initialState": {
+    "currentSubagent": "agent_router",
+    "variables": {
+      "session_id": "sess_98234a_live",
+      "user_id": "005xx000001SvZ2AAK",
+      "channel_type": "web",
+      "user_name": "",
+      "user_preferences": {},
+      "session_start_time": "2026-09-28T21:00:00Z",
+      "interaction_count": 0
+    },
+    "conversation": [
+      {
+        "role": "user",
+        "content": "Hi there"
+      },
+      {
+        "role": "assistant",
+        "content": "Welcome! I'm your personalized assistant."
+      }
+    ]
+  },
+  "testExecution": {
+    "userInput": "Can you check my preferences and give me an update on my account?",
+    "actionFixtures": {
+      "load_user_profile": {
+        "name": "Taylor Reed",
+        "preferences": {
+          "language": "en_US",
+          "timezone": "America/Los_Angeles"
+        }
+      },
+      "log_interaction": {
+        "success": true
+      }
+    }
+  },
+  "expectedTriggers": {
+    "targetSubagent": "personalized_service",
+    "subagentHistory": ["agent_router", "personalized_service"],
+    "actionCalls": [
+      {
+        "name": "load_user_profile",
+        "target": "flow://LoadUserProfile",
+        "inputs": {
+          "user_id": "005xx000001SvZ2AAK"
+        },
+        "expectedOutputs": {
+          "name": "Taylor Reed",
+          "preferences": {
+            "language": "en_US",
+            "timezone": "America/Los_Angeles"
+          }
+        }
+      },
+      {
+        "name": "log_interaction",
+        "target": "flow://LogInteraction",
+        "inputs": {
+          "session_id": "sess_98234a_live",
+          "user_id": "005xx000001SvZ2AAK",
+          "channel": "web"
+        },
+        "expectedOutputs": {
+          "success": true
+        }
+      }
+    ],
+    "stateMutations": {
+      "user_name": "Taylor Reed",
+      "user_preferences": {
+        "language": "en_US",
+        "timezone": "America/Los_Angeles"
+      },
+      "interaction_count": 1
+    },
+    "llmPrompt": {
+      "expectedSnippets": [
+        "Personalized Service",
+        "Session ID: sess_98234a_live",
+        "User: Taylor Reed",
+        "Channel: web",
+        "Interactions: 0",
+        "User is on web - can provide detailed responses.",
+        "Language: en_US",
+        "Timezone: America/Los_Angeles"
+      ]
+    },
+    "operations": [
+      "Router transition to @subagent.personalized_service",
+      "Condition check @variables.user_id and not @variables.user_name triggering profile retrieval",
+      "Callback sets: @variables.user_name = @outputs.name and @variables.user_preferences = @outputs.preferences",
+      "Channel branch: if @variables.channel_type == 'web'",
+      "Counter increment: set @variables.interaction_count = @variables.interaction_count + 1",
+      "Action binding @actions.log_interaction with session, user, and channel context"
+    ]
+  },
+  "debugGuide": {
+    "breakpoints": [
+      {
+        "location": "ContextHandling.agent:91-95",
+        "check": "Verify 'run @actions.load_user_profile' executes when user_id is non-empty and user_name is unset"
+      },
+      {
+        "location": "ContextHandling.agent:114-116",
+        "check": "Verify channel_type == 'web' branch is selected instead of 'sms' or 'mobile'"
+      },
+      {
+        "location": "ContextHandling.agent:131",
+        "check": "Verify numeric expression @variables.interaction_count + 1 increments from 0 to 1"
+      }
+    ],
+    "troubleshooting": "If user_name is not populated, verify that initial variables passed 'user_id' and left 'user_name' as empty string so the profile fetch condition evaluates to true."
+  },
+  "cliCommand": "bun run cli --agent ../example-agents/ContextHandling.agent"
+}

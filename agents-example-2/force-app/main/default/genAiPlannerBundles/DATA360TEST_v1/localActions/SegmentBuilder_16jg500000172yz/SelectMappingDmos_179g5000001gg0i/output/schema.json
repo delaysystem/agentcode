@@ -1,0 +1,55 @@
+{
+  "unevaluatedProperties" : false,
+  "properties" : {
+    "status" : {
+      "title" : "Status",
+      "description" : "RESOLVED or ERROR.",
+      "lightning:type" : "lightning__textType",
+      "lightning:isPII" : false,
+      "copilotAction:isDisplayable" : false,
+      "copilotAction:isUsedByPlanner" : false
+    },
+    "resultJson" : {
+      "title" : "Result Json",
+      "description" : "JSON with 'selectedDmos' (array of DMO api names) when RESOLVED.",
+      "lightning:type" : "lightning__textType",
+      "lightning:isPII" : false,
+      "copilotAction:isDisplayable" : false,
+      "copilotAction:isUsedByPlanner" : false
+    },
+    "selectedDmos" : {
+      "title" : "Selected Dmos",
+      "description" : "JSON array of the DMO api names relevant to the conditions, threaded to SearchAlmAttributes.",
+      "lightning:type" : "lightning__textType",
+      "lightning:isPII" : false,
+      "copilotAction:isDisplayable" : false,
+      "copilotAction:isUsedByPlanner" : false
+    },
+    "selectedCis" : {
+      "title" : "Selected Cis",
+      "description" : "JSON array of the calculated insights relevant to the conditions (subject, path, measures, filterable dimensions). The only source of CI metadata for the later steps.",
+      "lightning:type" : "lightning__textType",
+      "lightning:isPII" : false,
+      "copilotAction:isDisplayable" : false,
+      "copilotAction:isUsedByPlanner" : false
+    },
+    "selectedSegments" : {
+      "title" : "Selected Segments",
+      "description" : "JSON array of the existing segments the conditions read from (id, name, type, publish state and the nesting mode that follows from it). The only source of segment metadata for the later steps. Empty when no condition reads from a segment.",
+      "lightning:type" : "lightning__textType",
+      "lightning:isPII" : false,
+      "copilotAction:isDisplayable" : false,
+      "copilotAction:isUsedByPlanner" : false
+    },
+    "nextStep" : {
+      "title" : "Next Step",
+      "description" : "The next state-machine step: 'search_attributes' when RESOLVED, else 'select_mapping_dmos'.",
+      "lightning:type" : "lightning__textType",
+      "lightning:isPII" : false,
+      "copilotAction:isDisplayable" : false,
+      "copilotAction:isUsedByPlanner" : false
+    }
+  },
+  "lightning:type" : "lightning__objectType",
+  "lightning:textIndexed" : true
+}

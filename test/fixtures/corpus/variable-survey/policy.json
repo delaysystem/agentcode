@@ -1,0 +1,445 @@
+{
+  "simulationOnly": true,
+  "synthetic": true,
+  "salesforceApiVersion": "65.0",
+  "variables": {
+    "contact_id": {
+      "type": "string",
+      "kind": "linked",
+      "tier": 0,
+      "writers": [
+        "context"
+      ],
+      "operations": [],
+      "linkedTo": "contact_id"
+    },
+    "channel": {
+      "type": "string",
+      "kind": "linked",
+      "tier": 0,
+      "writers": [
+        "context"
+      ],
+      "operations": [],
+      "linkedTo": "channel"
+    },
+    "display_name": {
+      "type": "string",
+      "kind": "mutable",
+      "default": "",
+      "tier": 2,
+      "writers": [
+        "model",
+        "VerifyCustomer"
+      ],
+      "operations": [
+        "fill",
+        "overwrite",
+        "clear"
+      ]
+    },
+    "is_authenticated": {
+      "type": "boolean",
+      "kind": "mutable",
+      "default": false,
+      "tier": 0,
+      "writers": [
+        "VerifyCustomer"
+      ],
+      "operations": []
+    },
+    "auth_verified_at": {
+      "type": "string",
+      "kind": "mutable",
+      "default": "1970-01-01T00:00:00.000Z",
+      "tier": 0,
+      "writers": [
+        "VerifyCustomer"
+      ],
+      "operations": []
+    },
+    "risk_bps": {
+      "type": "basis-points",
+      "kind": "mutable",
+      "default": 0,
+      "tier": 0,
+      "writers": [
+        "CheckRiskProfile"
+      ],
+      "operations": [],
+      "min": 0,
+      "max": 10000
+    },
+    "risk_evaluated_at": {
+      "type": "string",
+      "kind": "mutable",
+      "default": "1970-01-01T00:00:00.000Z",
+      "tier": 0,
+      "writers": [
+        "CheckRiskProfile"
+      ],
+      "operations": []
+    },
+    "message_counter": {
+      "type": "integer",
+      "kind": "mutable",
+      "default": 0,
+      "tier": 2,
+      "writers": [
+        "worker"
+      ],
+      "operations": []
+    },
+    "selected_order_number": {
+      "type": "string",
+      "kind": "mutable",
+      "default": "",
+      "tier": 2,
+      "writers": [
+        "model"
+      ],
+      "operations": [
+        "fill",
+        "overwrite",
+        "clear"
+      ],
+      "pattern": "^ORD-[0-9]+$"
+    },
+    "claimed_order_total_cents": {
+      "type": "money",
+      "kind": "mutable",
+      "default": 0,
+      "tier": 3,
+      "writers": [
+        "model"
+      ],
+      "operations": [
+        "fill",
+        "overwrite",
+        "clear"
+      ],
+      "scale": 2,
+      "currency": "USD"
+    },
+    "verified_order_number": {
+      "type": "string",
+      "kind": "mutable",
+      "default": "",
+      "tier": 1,
+      "writers": [
+        "GetOrderSummary"
+      ],
+      "operations": []
+    },
+    "verified_order_total_cents": {
+      "type": "money",
+      "kind": "mutable",
+      "default": 0,
+      "tier": 1,
+      "writers": [
+        "GetOrderSummary"
+      ],
+      "operations": [],
+      "currency": "USD"
+    },
+    "verified_order_owner_matches_subject": {
+      "type": "boolean",
+      "kind": "mutable",
+      "default": false,
+      "tier": 1,
+      "writers": [
+        "GetOrderSummary"
+      ],
+      "operations": []
+    },
+    "refund_confirmed": {
+      "type": "boolean",
+      "kind": "mutable",
+      "default": false,
+      "tier": 1,
+      "writers": [
+        "worker"
+      ],
+      "operations": []
+    },
+    "refund_executed": {
+      "type": "boolean",
+      "kind": "mutable",
+      "default": false,
+      "tier": 1,
+      "writers": [
+        "ProcessRefund"
+      ],
+      "operations": []
+    },
+    "refund_reference_id": {
+      "type": "string",
+      "kind": "mutable",
+      "default": "",
+      "tier": 1,
+      "writers": [
+        "ProcessRefund"
+      ],
+      "operations": []
+    },
+    "pending_confirmation": {
+      "type": "object",
+      "kind": "mutable",
+      "default": null,
+      "tier": 1,
+      "writers": [
+        "worker"
+      ],
+      "operations": []
+    },
+    "transfer_requested": {
+      "type": "boolean",
+      "kind": "mutable",
+      "default": false,
+      "tier": 1,
+      "writers": [
+        "worker"
+      ],
+      "operations": []
+    },
+    "transfer_status": {
+      "type": "string",
+      "kind": "mutable",
+      "default": "NONE",
+      "tier": 1,
+      "writers": [
+        "worker"
+      ],
+      "operations": []
+    },
+    "transfer_reason": {
+      "type": "string",
+      "kind": "mutable",
+      "default": "",
+      "tier": 3,
+      "writers": [
+        "worker"
+      ],
+      "operations": []
+    },
+    "consent_granted": {
+      "type": "boolean",
+      "kind": "mutable",
+      "default": true,
+      "tier": 0,
+      "writers": [
+        "worker"
+      ],
+      "operations": []
+    },
+    "opt_out": {
+      "type": "boolean",
+      "kind": "mutable",
+      "default": false,
+      "tier": 0,
+      "writers": [
+        "worker"
+      ],
+      "operations": []
+    },
+    "user_name": {
+      "type": "string",
+      "kind": "mutable",
+      "default": "",
+      "tier": 2,
+      "writers": [
+        "model"
+      ],
+      "operations": [
+        "fill",
+        "overwrite",
+        "clear"
+      ]
+    },
+    "age": {
+      "type": "number",
+      "kind": "mutable",
+      "default": 0,
+      "tier": 2,
+      "writers": [
+        "model"
+      ],
+      "operations": [
+        "fill",
+        "overwrite",
+        "clear"
+      ]
+    },
+    "survey_completed": {
+      "type": "boolean",
+      "kind": "mutable",
+      "default": false,
+      "tier": 2,
+      "writers": [
+        "model"
+      ],
+      "operations": [
+        "fill",
+        "overwrite",
+        "clear"
+      ]
+    },
+    "interests": {
+      "type": "string",
+      "kind": "mutable",
+      "default": "",
+      "tier": 2,
+      "writers": [
+        "model"
+      ],
+      "operations": [
+        "fill",
+        "overwrite",
+        "clear"
+      ]
+    }
+  },
+  "actions": {
+    "GetOrderSummary": {
+      "target": "apex://SyntheticOrders.lookup",
+      "class": "B",
+      "gate": "variables.is_authenticated && variables.selected_order_number != \"\"",
+      "inputs": {
+        "orderNumber": {
+          "type": "string",
+          "required": true
+        }
+      },
+      "outputs": {
+        "orderNumber": {
+          "type": "string",
+          "required": true,
+          "visible": true
+        },
+        "totalCents": {
+          "type": "integer",
+          "required": true,
+          "visible": true
+        },
+        "ownerContactId": {
+          "type": "string",
+          "required": true
+        }
+      },
+      "bindings": {
+        "orderNumber": {
+          "variable": "selected_order_number"
+        }
+      },
+      "writes": {
+        "verified_order_number": "orderNumber",
+        "verified_order_total_cents": "totalCents",
+        "verified_order_owner_matches_subject": {
+          "ownerEquals": "ownerContactId"
+        }
+      },
+      "faults": [
+        "timeout",
+        "apex-exception",
+        "flow-fault",
+        "empty-output"
+      ],
+      "ownershipFromOutput": "ownerContactId",
+      "assurance": {
+        "auth": "is_authenticated",
+        "owner": "verified_order_owner_matches_subject"
+      }
+    }
+  },
+  "topics": [
+    {
+      "id": "welcome",
+      "kind": "system",
+      "description": "System welcome",
+      "canAccess": [],
+      "extraction": [
+        "display_name",
+        "selected_order_number",
+        "claimed_order_total_cents"
+      ],
+      "visible": [
+        "display_name"
+      ],
+      "instructions": []
+    },
+    {
+      "id": "survey_task",
+      "description": "Collecting survey answers: name, age and interests.",
+      "canAccess": [],
+      "extraction": [
+        "user_name",
+        "age",
+        "interests"
+      ],
+      "visible": [
+        "display_name",
+        "user_name",
+        "age",
+        "interests"
+      ],
+      "instructions": []
+    }
+  ],
+  "subagents": [
+    {
+      "id": "agent_router",
+      "priority": 999,
+      "entryCondition": "true",
+      "actionsAllowed": [],
+      "topics": [
+        "welcome",
+        "survey_task"
+      ],
+      "synthesis": "LLM",
+      "before": [],
+      "after": [],
+      "instructions": []
+    },
+    {
+      "id": "collect_information",
+      "priority": 11,
+      "entryCondition": "false",
+      "actionsAllowed": [],
+      "topics": [
+        "welcome",
+        "survey_task"
+      ],
+      "synthesis": "LLM",
+      "before": [],
+      "after": [],
+      "instructions": []
+    }
+  ],
+  "initialTopic": "welcome",
+  "initActions": [],
+  "interrupts": [],
+  "intercepts": {},
+  "templates": {
+    "failure": "Simulation could not complete this turn.",
+    "budget": "Simulation stopped at its execution budget.",
+    "clarification": "Please clarify what you want to do.",
+    "confirmation": "Simulation: confirm {{action}} with {{parameters}}?",
+    "action-fault": "The simulated action failed; no success is asserted.",
+    "ownership-denied": "I cannot provide details for that request. You may ask for a human.",
+    "handoff.queued": "Simulation: your transfer is queued.",
+    "handoff.failed": "Simulation: the transfer could not be completed.",
+    "fraud": "A human review is required."
+  },
+  "provider": {
+    "kind": "scripted",
+    "confirmationAffirmations": [
+      "yes",
+      "sí"
+    ]
+  },
+  "consent": {
+    "optOut": "opt_out",
+    "granted": "consent_granted",
+    "regulated": true
+  }
+}

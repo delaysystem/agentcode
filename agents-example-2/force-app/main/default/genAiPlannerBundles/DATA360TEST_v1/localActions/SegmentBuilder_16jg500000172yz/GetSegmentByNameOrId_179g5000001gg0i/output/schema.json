@@ -1,0 +1,95 @@
+{
+  "unevaluatedProperties" : false,
+  "properties" : {
+    "status" : {
+      "title" : "Status",
+      "description" : "RESOLVED, NEEDS_USER_INPUT (the name matches several segments), NOT_FOUND or ERROR.",
+      "lightning:type" : "lightning__textType",
+      "lightning:isPII" : false,
+      "copilotAction:isDisplayable" : false,
+      "copilotAction:isUsedByPlanner" : true
+    },
+    "segmentId" : {
+      "title" : "Segment Id",
+      "description" : "The resolved segment's id (present when RESOLVED).",
+      "lightning:type" : "lightning__textType",
+      "lightning:isPII" : false,
+      "copilotAction:isDisplayable" : false,
+      "copilotAction:isUsedByPlanner" : true
+    },
+    "currentIncludeCriteria" : {
+      "title" : "Current Include Criteria",
+      "description" : "The segment's existing include-criteria filter DSL JSON (empty if none).",
+      "lightning:type" : "lightning__textType",
+      "lightning:isPII" : false,
+      "copilotAction:isDisplayable" : false,
+      "copilotAction:isUsedByPlanner" : true
+    },
+    "currentExcludeCriteria" : {
+      "title" : "Current Exclude Criteria",
+      "description" : "The segment's existing exclude-criteria filter DSL JSON (empty if none).",
+      "lightning:type" : "lightning__textType",
+      "lightning:isPII" : false,
+      "copilotAction:isDisplayable" : false,
+      "copilotAction:isUsedByPlanner" : true
+    },
+    "segmentOnApiName" : {
+      "title" : "Segment On Api Name",
+      "description" : "The segment's segment-on DMO api name: the audience any new filter for it must be expressed against.",
+      "lightning:type" : "lightning__textType",
+      "lightning:isPII" : false,
+      "copilotAction:isDisplayable" : false,
+      "copilotAction:isUsedByPlanner" : true
+    },
+    "dataspace" : {
+      "title" : "Dataspace",
+      "description" : "The segment's data space developer name.",
+      "lightning:type" : "lightning__textType",
+      "lightning:isPII" : false,
+      "copilotAction:isDisplayable" : false,
+      "copilotAction:isUsedByPlanner" : true
+    },
+    "segmentName" : {
+      "title" : "Segment Name",
+      "description" : "The segment's display name.",
+      "lightning:type" : "lightning__textType",
+      "lightning:isPII" : false,
+      "copilotAction:isDisplayable" : false,
+      "copilotAction:isUsedByPlanner" : true
+    },
+    "marketSegmentType" : {
+      "title" : "Market Segment Type",
+      "description" : "The segment's type in this flow's vocabulary: Ui, or the raw type of a kind this flow does not build (Waterfall, Realtime, Dynamic, Dbt, Lookalike).",
+      "lightning:type" : "lightning__textType",
+      "lightning:isPII" : false,
+      "copilotAction:isDisplayable" : false,
+      "copilotAction:isUsedByPlanner" : true
+    },
+    "publishType" : {
+      "title" : "Publish Type",
+      "description" : "The segment's publish cadence: standard or rapid.",
+      "lightning:type" : "lightning__textType",
+      "lightning:isPII" : false,
+      "copilotAction:isDisplayable" : false,
+      "copilotAction:isUsedByPlanner" : true
+    },
+    "candidatesJson" : {
+      "title" : "Candidates Json",
+      "description" : "JSON array of the segments answering to the name (present when NEEDS_USER_INPUT).",
+      "lightning:type" : "lightning__textType",
+      "lightning:isPII" : false,
+      "copilotAction:isDisplayable" : false,
+      "copilotAction:isUsedByPlanner" : true
+    },
+    "question" : {
+      "title" : "Question",
+      "description" : "What to ask the user: which same-named segment they meant, or that nothing matched.",
+      "lightning:type" : "lightning__textType",
+      "lightning:isPII" : false,
+      "copilotAction:isDisplayable" : true,
+      "copilotAction:isUsedByPlanner" : true
+    }
+  },
+  "lightning:type" : "lightning__objectType",
+  "lightning:textIndexed" : true
+}

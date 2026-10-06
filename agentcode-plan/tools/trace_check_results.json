@@ -1,0 +1,148 @@
+{
+  "results": [
+    {
+      "rule": "R14 bundleHash",
+      "verdict": "PASS",
+      "evidence": "sha256 hex part is exactly 64 lowercase hex chars"
+    },
+    {
+      "rule": "R13 registry closure",
+      "verdict": "PASS",
+      "evidence": "every allowed/accessible/gated action resolves to the registry"
+    },
+    {
+      "rule": "R18 CEL namespace",
+      "verdict": "WARN",
+      "evidence": "all rule variables are declared, but action VerifyCustomer.gatingCondition references variables.contact_id, which is declared only under genesisState.linkedVariables - the fixture never states that linked variables are merged into the single variables environment, so this rule is unprovable from the document alone"
+    },
+    {
+      "rule": "R06 timestamps",
+      "verdict": "PASS",
+      "evidence": "strictly increasing 2026-10-03T17:44:00Z .. 2026-10-03T17:48:01Z; Turn 0 equals sessionStartedAt"
+    },
+    {
+      "rule": "R07 idempotency keys",
+      "verdict": "PASS",
+      "evidence": "5 keys, all unique, all of the form sess-4C9A:<init|tN>:<action...>, prefix consistent with messaging_session_id tail '4C9A'"
+    },
+    {
+      "rule": "R01 terminal closure",
+      "verdict": "PASS",
+      "evidence": "composed state equals terminalState field by field"
+    },
+    {
+      "rule": "R16 pending_confirmation lifecycle",
+      "verdict": "PASS",
+      "evidence": "declared, snapshotted, and expiry-based"
+    },
+    {
+      "rule": "R19 conversationalText grounding",
+      "verdict": "PASS",
+      "evidence": "every assertion in reply text is supported by the turn's records"
+    },
+    {
+      "rule": "R02 message_counter",
+      "verdict": "PASS",
+      "evidence": "terminal counter 4 == 4 user turns; exactly one Phase 1 increment per user turn"
+    },
+    {
+      "rule": "R03 invocations preceded by EXPOSED + recheck",
+      "verdict": "PASS",
+      "evidence": "every in-turn tool dispatch is preceded by an EXPOSED evaluation and a passing recheck"
+    },
+    {
+      "rule": "R04 routing completeness + re-evaluation",
+      "verdict": "PASS",
+      "evidence": "all routing runs log all rules and every recorded outcome matches re-evaluation on the state in force; winners are the lowest-priority TRUE"
+    },
+    {
+      "rule": "R05 gating re-evaluation",
+      "verdict": "PASS",
+      "evidence": "every Phase 4 and post-action gating outcome, status, availableActions set, intersection, and failingConjuncts list matches re-evaluation, including mid-turn state after tool results"
+    },
+    {
+      "rule": "R08 llmCallsThisTurn recount",
+      "verdict": "PASS",
+      "evidence": "claimed counts match the recount in every turn | Turn 1: claimed 2 == recount 2 (by the convention Phase 5 = 1 synthesis call + 1 per tool round; no per-call records exist to count directly); Turn 2: claimed 3 == recount 3 (by the convention Phase 5 = 1 synthesis call + 1 per tool round; no per-call records exist to count directly); Turn 3: claimed 3 == recount 3 (by the convention Phase 5 = 1 synthesis call + 1 per tool round; no per-call records exist to count directly); Turn 4: claimed 0 == recount 0 (by the convention Phase 5 = 1 synthesis call + 1 per tool round; no per-call records exist to count directly)"
+    },
+    {
+      "rule": "R09 intercept matchedWords",
+      "verdict": "PASS",
+      "evidence": "matched flags and matchedWords in all user turns match recomputation under word-boundary matching on normalised text, in input order"
+    },
+    {
+      "rule": "R10 stateAfter consistency",
+      "verdict": "PASS",
+      "evidence": "every stateAfter agrees with composed state and reports every variable its turn changed"
+    },
+    {
+      "rule": "R11 genesis -> Turn 0 deltas",
+      "verdict": "PASS",
+      "evidence": "all deltas explained | all Turn 0 deltas (is_authenticated, display_name, customer_tier, risk_bps, routing) trace to recorded setBindings or the routing winner"
+    },
+    {
+      "rule": "R12 slotOp evidence",
+      "verdict": "PASS",
+      "evidence": "every slotOp evidence string is a verbatim substring of its turn's clientInput"
+    },
+    {
+      "rule": "R15 selfScore / candidate hygiene",
+      "verdict": "PASS",
+      "evidence": "candidates descending, top candidate lands, escape hatches present"
+    },
+    {
+      "rule": "R17 record-shape uniformity",
+      "verdict": "PASS",
+      "evidence": "routing evaluations, re-gating records, and invocation records share one shape throughout"
+    },
+    {
+      "rule": "R20 confirmation consumption",
+      "verdict": "PASS",
+      "evidence": "exactly one ProcessRefund execution, performed while refund_confirmed composed true, and the flag is consumed back to false in the same turn"
+    }
+  ],
+  "invocation_shapes": {
+    "turn0 init step": [
+      "action",
+      "celOutcome",
+      "celRule",
+      "dispatched",
+      "idempotencyKey",
+      "preDispatchGateRecheck",
+      "result",
+      "setBindingsApplied",
+      "status"
+    ],
+    "turn2 toolRound": [
+      "arguments",
+      "argumentsBuiltBy",
+      "idempotencyKey",
+      "invocation",
+      "postActionRegating",
+      "preDispatchGateRecheck",
+      "round",
+      "selectedAction",
+      "setBindingsApplied"
+    ],
+    "turn2 toolRound.invocation": [
+      "function",
+      "invocationType",
+      "result"
+    ],
+    "turn4 intercept dispatch": [
+      "action",
+      "arguments",
+      "function",
+      "gating",
+      "idempotencyKey",
+      "invocationType",
+      "result",
+      "setBindingsApplied"
+    ]
+  },
+  "summary": {
+    "fail": 0,
+    "warn": 1,
+    "pass": 19
+  }
+}

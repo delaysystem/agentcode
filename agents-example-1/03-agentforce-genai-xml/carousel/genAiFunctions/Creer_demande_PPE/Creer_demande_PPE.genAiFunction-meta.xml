@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<GenAiFunction xmlns="http://soap.sforce.com/2006/04/metadata">
+    <description>Créer une demande d&apos;équipements de protection individuelle (Equipment) pour l&apos;agent. Crée un Case et les articles demandés, retourne les images en format carrousel.</description>
+    <developerName>Creer_demande_Product</developerName>
+    <invocationTarget>CreateProductArticlesFromJSON</invocationTarget>
+    <invocationTargetType>apex</invocationTargetType>
+    <isConfirmationRequired>false</isConfirmationRequired>
+    <isIncludeInProgressIndicator>true</isIncludeInProgressIndicator>
+    <localDeveloperName>Creer_demande_Product</localDeveloperName>
+    <masterLabel>Créer demande Product</masterLabel>
+</GenAiFunction>

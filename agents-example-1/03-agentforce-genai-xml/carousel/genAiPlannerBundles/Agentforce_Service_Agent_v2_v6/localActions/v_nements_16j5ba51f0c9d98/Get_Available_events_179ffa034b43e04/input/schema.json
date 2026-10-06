@@ -1,0 +1,15 @@
+{
+  "required" : [ "date" ],
+  "unevaluatedProperties" : false,
+  "properties" : {
+    "date" : {
+      "title" : "date",
+      "description" : "Desired period for upcoming events",
+      "lightning:type" : "lightning__dateType",
+      "lightning:isPII" : false,
+      "copilotAction:isUserInput" : false
+    }
+  },
+  "lightning:type" : "lightning__objectType",
+  "lightning:textIndexed" : true
+}

@@ -1,0 +1,3807 @@
+[
+  {
+    "agent": "Coral Cloud Employee Agent",
+    "planner": "Coral_Cloud_Employee_Agent",
+    "definitionId": "def_f8e691b2f6e49d1d",
+    "orgId": "00Dg500000FO8OnEAL",
+    "channelId": "Coral_Cloud_Employee_Agent",
+    "createdAt": "2026-09-28T00:17:59.171Z",
+    "tools": [
+      {
+        "name": "QueryRecords",
+        "source": "EmployeeCopilot__QueryRecords",
+        "target": {
+          "type": "standardInvocableAction",
+          "name": "queryRecords",
+          "uri": "standardInvocableAction://queryRecords"
+        },
+        "endpoint": "https://retrieve64.emalteaproductions.workers.dev/definitions/def_f8e691b2f6e49d1d/tools/tool_f889c4a31e669ef4",
+        "description": "Finds and retrieves Salesforce CRM records based on user input and specific conditions, such as field values. This action automatically identifies the correct records and object type. e.g. 'Find all open opportunities created in the last 5 days sorted by created date.'",
+        "requireConfirmation": false,
+        "inputSchema": {
+          "required": [
+            "query"
+          ],
+          "unevaluatedProperties": false,
+          "properties": {
+            "query": {
+              "title": "query",
+              "description": "The question or request from the user's input. The input must mention the Salesforce object type, such as Account, Lead, or Contact. Input should not contain any SOQL or SQL, but plain natural language in English. Do not generate SQL or SOQL.",
+              "lightning:type": "lightning__textType",
+              "lightning:isPII": false,
+              "copilotAction:isUserInput": true
+            },
+            "customizationInstructions": {
+              "title": "customizationInstructions",
+              "description": "Custom instructions for the action from the user's input to optimize the query.",
+              "lightning:type": "lightning__textType",
+              "lightning:isPII": false,
+              "copilotAction:isUserInput": false
+            }
+          },
+          "lightning:type": "lightning__objectType",
+          "lightning:textIndexed": true
+        },
+        "outputSchema": {
+          "unevaluatedProperties": false,
+          "properties": {
+            "result": {
+              "title": "result",
+              "description": "A list of matching Salesforce CRM records with details about each record.",
+              "maxItems": 50,
+              "items": {
+                "lightning:type": "lightning__recordInfoType"
+              },
+              "lightning:type": "lightning__listType",
+              "lightning:isPII": false,
+              "copilotAction:isDisplayable": true,
+              "copilotAction:isUsedByPlanner": true
+            }
+          },
+          "lightning:type": "lightning__objectType",
+          "lightning:textIndexed": true
+        },
+        "availability": {
+          "available": false,
+          "status": 404,
+          "diagnostics": [
+            "Salesforce describe returned status 404: [{\"errorCode\":\"NOT_FOUND\",\"message\":\"Invalid Action Type: queryRecords\"}]"
+          ]
+        }
+      },
+      {
+        "name": "Issue_Resort_Credit",
+        "source": "tubot__Issue_Resort_Credit",
+        "target": {
+          "type": "flow",
+          "name": "tubot__Issue_Resort_Credit",
+          "uri": "flow://tubot__Issue_Resort_Credit"
+        },
+        "endpoint": "https://retrieve64.emalteaproductions.workers.dev/definitions/def_f8e691b2f6e49d1d/tools/tool_09732195b95a632c",
+        "description": "Issue a resort credit for a Contact",
+        "requireConfirmation": false,
+        "inputSchema": {
+          "required": [
+            "amount",
+            "contactid"
+          ],
+          "unevaluatedProperties": false,
+          "properties": {
+            "amount": {
+              "title": "amount",
+              "description": "The amount of the resort credit.",
+              "multipleOf": 1e-34,
+              "lightning:type": "lightning__numberType",
+              "lightning:isPII": false,
+              "copilotAction:isUserInput": false
+            },
+            "contactid": {
+              "title": "contactid",
+              "description": "The Id of the Contact the credit will be issued to.",
+              "lightning:type": "lightning__textType",
+              "lightning:isPII": false,
+              "copilotAction:isUserInput": false
+            }
+          },
+          "lightning:type": "lightning__objectType",
+          "lightning:textIndexed": true
+        },
+        "outputSchema": {
+          "unevaluatedProperties": false,
+          "properties": {
+            "creditId": {
+              "title": "creditId",
+              "description": "The id of the Credit record that was created.",
+              "lightning:type": "lightning__textType",
+              "lightning:isPII": false,
+              "copilotAction:isDisplayable": true,
+              "copilotAction:isUsedByPlanner": true,
+              "copilotAction:useHydratedPrompt": false
+            }
+          },
+          "lightning:type": "lightning__objectType",
+          "lightning:textIndexed": true
+        },
+        "availability": {
+          "available": true,
+          "status": 200,
+          "diagnostics": []
+        }
+      },
+      {
+        "name": "Get_Customer_From_Email_or_Membership_Number",
+        "source": "tubot__Get_Customer_From_Email_or_Membership_Number",
+        "target": {
+          "type": "flow",
+          "name": "tubot__Get_Customer_From_Email_or_Membership_Number",
+          "uri": "flow://tubot__Get_Customer_From_Email_or_Membership_Number"
+        },
+        "endpoint": "https://retrieve64.emalteaproductions.workers.dev/definitions/def_f8e691b2f6e49d1d/tools/tool_20b2bb2d181c8cca",
+        "description": "Get the contact record associated to a customer from their email or membership number",
+        "requireConfirmation": false,
+        "inputSchema": {
+          "unevaluatedProperties": false,
+          "properties": {
+            "customerEmail": {
+              "title": "customerEmail",
+              "description": "The email of the customer",
+              "lightning:type": "lightning__textType",
+              "lightning:isPII": false,
+              "copilotAction:isUserInput": false
+            },
+            "customerMembershipNumber": {
+              "title": "customerMembershipNumber",
+              "description": "The membership number of the customer",
+              "lightning:type": "lightning__textType",
+              "lightning:isPII": false,
+              "copilotAction:isUserInput": false
+            }
+          },
+          "lightning:type": "lightning__objectType",
+          "lightning:textIndexed": true
+        },
+        "outputSchema": {
+          "unevaluatedProperties": false,
+          "properties": {
+            "contactId": {
+              "title": "contactId",
+              "description": "The Contact ID associated with the customer",
+              "lightning:type": "lightning__textType",
+              "lightning:isPII": false,
+              "copilotAction:isDisplayable": false,
+              "copilotAction:isUsedByPlanner": true,
+              "copilotAction:useHydratedPrompt": false
+            },
+            "contactRecord": {
+              "title": "contactRecord",
+              "description": "Contact record associated to the customer",
+              "lightning:type": "lightning__recordInfoType",
+              "lightning:sObjectInfo": {
+                "apiName": "Contact"
+              },
+              "lightning:isPII": false,
+              "copilotAction:isDisplayable": true,
+              "copilotAction:isUsedByPlanner": true,
+              "copilotAction:useHydratedPrompt": false
+            }
+          },
+          "lightning:type": "lightning__objectType",
+          "lightning:textIndexed": true
+        },
+        "availability": {
+          "available": true,
+          "status": 200,
+          "diagnostics": []
+        }
+      },
+      {
+        "name": "SummarizeRecord",
+        "source": "EmployeeCopilot__SummarizeRecord",
+        "target": {
+          "type": "standardInvocableAction",
+          "name": "getRecordSummarizationPrompt",
+          "uri": "standardInvocableAction://getRecordSummarizationPrompt"
+        },
+        "endpoint": "https://retrieve64.emalteaproductions.workers.dev/definitions/def_f8e691b2f6e49d1d/tools/tool_34a6a69813ed391c",
+        "description": "Summarizes a single Salesforce CRM record. You must call summarizeRecord only if the user explicitly asks for a summary (e.g: 'Summary', 'Recap', 'Highlights'). This action should be called only when there isn't a more specific summarization action.",
+        "requireConfirmation": false,
+        "inputSchema": {
+          "required": [
+            "recordId"
+          ],
+          "unevaluatedProperties": false,
+          "properties": {
+            "recordId": {
+              "title": "Record ID",
+              "description": "The ID of a Salesforce record used to generate the summary.",
+              "lightning:type": "lightning__recordIdType",
+              "einstein:description": "The single ID of a Salesforce CRM record to create the summary for. For example recordId, record_id, recordIds[0], accountId.",
+              "lightning:isPII": false,
+              "copilotAction:isUserInput": false
+            }
+          },
+          "lightning:type": "lightning__objectType",
+          "lightning:textIndexed": true
+        },
+        "outputSchema": {
+          "unevaluatedProperties": false,
+          "properties": {
+            "recordSummary": {
+              "title": "Record Summary",
+              "description": "The rich text summary generated for the specified record.",
+              "maxLength": 100000,
+              "lightning:type": "lightning__richTextType",
+              "einstein:description": "The rich text summary that was created for the specified record.",
+              "lightning:isPII": false,
+              "copilotAction:useHydratedPrompt": true
+            }
+          },
+          "lightning:type": "lightning__objectType",
+          "lightning:textIndexed": true
+        },
+        "availability": {
+          "available": false,
+          "status": 404,
+          "diagnostics": [
+            "Salesforce describe returned status 404: [{\"errorCode\":\"NOT_FOUND\",\"message\":\"Invalid Action Type: getRecordSummarizationPrompt\"}]"
+          ]
+        }
+      },
+      {
+        "name": "Check_Weather",
+        "source": "tubot__Check_Weather",
+        "target": {
+          "type": "apex",
+          "name": "tubot__CheckWeather",
+          "uri": "apex://tubot__CheckWeather"
+        },
+        "endpoint": "https://retrieve64.emalteaproductions.workers.dev/definitions/def_f8e691b2f6e49d1d/tools/tool_f4c114b950e0c951",
+        "description": "Check weather at Coral Cloud Resorts at a specific date. The date must be in the future, not today or earlier.",
+        "requireConfirmation": false,
+        "inputSchema": {
+          "required": [
+            "dateToCheck"
+          ],
+          "unevaluatedProperties": false,
+          "properties": {
+            "dateToCheck": {
+              "title": "dateToCheck",
+              "description": "Date for which we want to check the weather. The variable needs to be an Apex Date type with format yyyy-MM-dd.",
+              "lightning:type": "lightning__dateType",
+              "lightning:isPII": false,
+              "copilotAction:isUserInput": true
+            }
+          },
+          "lightning:type": "lightning__objectType",
+          "lightning:textIndexed": true
+        },
+        "outputSchema": {
+          "unevaluatedProperties": false,
+          "properties": {
+            "weather": {
+              "title": "weather",
+              "description": "Weather details for the provided date",
+              "lightning:type": "c__weatherResponse",
+              "lightning:isPII": false,
+              "copilotAction:isDisplayable": true,
+              "copilotAction:isUsedByPlanner": true,
+              "copilotAction:useHydratedPrompt": false
+            }
+          },
+          "lightning:type": "lightning__objectType",
+          "lightning:textIndexed": true
+        },
+        "availability": {
+          "available": true,
+          "status": 200,
+          "diagnostics": []
+        }
+      },
+      {
+        "name": "Issue_Bulk_Resort_Credits",
+        "source": "tubot__Issue_Bulk_Resort_Credits",
+        "target": {
+          "type": "flow",
+          "name": "tubot__Issue_Bulk_Resort_Credits",
+          "uri": "flow://tubot__Issue_Bulk_Resort_Credits"
+        },
+        "endpoint": "https://retrieve64.emalteaproductions.workers.dev/definitions/def_f8e691b2f6e49d1d/tools/tool_b3a675bb404add42",
+        "description": "Issue resort credits for one of multiple contacts identified by an array of Contact Ids.",
+        "requireConfirmation": false,
+        "inputSchema": {
+          "required": [
+            "amount",
+            "contactRecords"
+          ],
+          "unevaluatedProperties": false,
+          "properties": {
+            "amount": {
+              "title": "amount",
+              "description": "The resort credit amount",
+              "multipleOf": 1e-34,
+              "lightning:type": "lightning__numberType",
+              "lightning:isPII": false,
+              "copilotAction:isUserInput": false
+            },
+            "contactRecords": {
+              "title": "contactRecords",
+              "description": "The list of contacts",
+              "maxItems": 2000,
+              "items": {
+                "lightning:type": "lightning__recordInfoType",
+                "lightning:sObjectInfo": {
+                  "apiName": "Contact"
+                }
+              },
+              "lightning:type": "lightning__listType",
+              "lightning:isPII": false,
+              "copilotAction:isUserInput": false
+            }
+          },
+          "lightning:type": "lightning__objectType",
+          "lightning:textIndexed": true
+        },
+        "outputSchema": {
+          "unevaluatedProperties": false,
+          "properties": {
+            "message": {
+              "title": "message",
+              "description": "The outcome of the operation",
+              "lightning:type": "lightning__textType",
+              "lightning:isPII": false,
+              "copilotAction:isDisplayable": true,
+              "copilotAction:isUsedByPlanner": true,
+              "copilotAction:useHydratedPrompt": false
+            }
+          },
+          "lightning:type": "lightning__objectType",
+          "lightning:textIndexed": true
+        },
+        "availability": {
+          "available": true,
+          "status": 200,
+          "diagnostics": []
+        }
+      },
+      {
+        "name": "GetRecordDetails",
+        "source": "EmployeeCopilot__GetRecordDetails",
+        "target": {
+          "type": "standardInvocableAction",
+          "name": "getDataForGrounding",
+          "uri": "standardInvocableAction://getDataForGrounding"
+        },
+        "endpoint": "https://retrieve64.emalteaproductions.workers.dev/definitions/def_f8e691b2f6e49d1d/tools/tool_b51e3c9a7b0a8d1f",
+        "description": "Generates a text blob containing record details, including object fields and values and records from related lists.",
+        "requireConfirmation": false,
+        "inputSchema": {
+          "required": [
+            "recordId"
+          ],
+          "unevaluatedProperties": false,
+          "properties": {
+            "recordId": {
+              "title": "Record ID",
+              "description": "The ID of a Salesforce record to get the record details for.",
+              "lightning:type": "lightning__recordIdType",
+              "einstein:description": "The single ID of a CRM record to get the record details for.",
+              "lightning:isPII": false,
+              "copilotAction:isUserInput": false
+            }
+          },
+          "lightning:type": "lightning__objectType",
+          "lightning:textIndexed": true
+        },
+        "outputSchema": {
+          "unevaluatedProperties": false,
+          "properties": {
+            "snapshot": {
+              "title": "Record Details",
+              "description": "Record details, including object fields and values, records from related lists, and more.",
+              "lightning:type": "lightning__textType",
+              "einstein:description": "A text blob containing record details, including object fields and values, records from related lists, and more.",
+              "lightning:isPII": false,
+              "copilotAction:isDisplayable": false,
+              "copilotAction:isUsedByPlanner": true
+            }
+          },
+          "lightning:type": "lightning__objectType",
+          "lightning:textIndexed": true
+        },
+        "availability": {
+          "available": false,
+          "status": 404,
+          "diagnostics": [
+            "Salesforce describe returned status 404: [{\"errorCode\":\"NOT_FOUND\",\"message\":\"Invalid Action Type: getDataForGrounding\"}]"
+          ]
+        }
+      },
+      {
+        "name": "Generate_Personalized_Schedule_EA",
+        "source": "tubot__Generate_Personalized_Schedule_EA",
+        "target": {
+          "type": "generatePromptResponse",
+          "name": "tubot__Generate_Personalized_Schedule",
+          "uri": "generatePromptResponse://tubot__Generate_Personalized_Schedule"
+        },
+        "endpoint": "https://retrieve64.emalteaproductions.workers.dev/definitions/def_f8e691b2f6e49d1d/tools/tool_5e35bd4beb8a609f",
+        "description": "Generate a personalized schedule that includes the time and location of resort experiences that are available today, and that match the guest's interests.",
+        "requireConfirmation": false,
+        "inputSchema": {
+          "required": [
+            "Input:contactId"
+          ],
+          "unevaluatedProperties": false,
+          "properties": {
+            "Input:contactId": {
+              "title": "contactId",
+              "description": "The Contact record ID associated with the guest",
+              "lightning:type": "lightning__textType",
+              "lightning:isPII": false,
+              "copilotAction:isUserInput": false
+            },
+            "outputLanguage": {
+              "title": "Prompt Operation output language",
+              "description": "Select Prompt Operation output language",
+              "lightning:type": "lightning__textType",
+              "lightning:isPII": false,
+              "copilotAction:isUserInput": false
+            }
+          },
+          "lightning:type": "lightning__objectType",
+          "lightning:textIndexed": true
+        },
+        "outputSchema": {
+          "unevaluatedProperties": false,
+          "properties": {
+            "promptResponse": {
+              "title": "Prompt Response",
+              "description": "The prompt response generated by the action based on the specified prompt and input.",
+              "lightning:type": "lightning__textType",
+              "lightning:isPII": false,
+              "copilotAction:isDisplayable": true,
+              "copilotAction:isUsedByPlanner": true,
+              "copilotAction:useHydratedPrompt": false
+            }
+          },
+          "lightning:type": "lightning__objectType",
+          "lightning:textIndexed": true
+        },
+        "availability": {
+          "available": true,
+          "status": 200,
+          "diagnostics": []
+        }
+      },
+      {
+        "name": "AnswerQuestionsWithKnowledge",
+        "source": "EmployeeCopilot__AnswerQuestionsWithKnowledge",
+        "target": {
+          "type": "standardInvocableAction",
+          "name": "streamKnowledgeSearch",
+          "uri": "standardInvocableAction://streamKnowledgeSearch"
+        },
+        "endpoint": "https://retrieve64.emalteaproductions.workers.dev/definitions/def_f8e691b2f6e49d1d/tools/tool_02a679564a8e4bdd",
+        "description": "Answers questions about company policies and procedures, troubleshooting steps, or product information. For example: “What is your return policy?” “How do I fix an issue?” or “What features does a product have?”",
+        "requireConfirmation": false,
+        "availability": {
+          "available": false,
+          "status": 404,
+          "diagnostics": [
+            "Salesforce describe returned status 404: [{\"errorCode\":\"NOT_FOUND\",\"message\":\"Invalid Action Type: streamKnowledgeSearch\"}]"
+          ]
+        }
+      }
+    ]
+  },
+  {
+    "agent": "DATA360TEST",
+    "planner": "DATA360TEST_v1",
+    "definitionId": "def_8768e45187c89965",
+    "orgId": "00Dg500000FO8OnEAL",
+    "channelId": "DATA360TEST_v1",
+    "createdAt": "2026-09-28T00:09:24.353Z",
+    "tools": [
+      {
+        "name": "GetSegMemberAbsentFilters",
+        "source": "DataCloudAgent__GetSegMemberAbsentFilters",
+        "target": {
+          "type": "standardInvocableAction",
+          "name": "getSegMemberAbsentFilters",
+          "uri": "standardInvocableAction://getSegMemberAbsentFilters"
+        },
+        "endpoint": "https://retrieve64.emalteaproductions.workers.dev/definitions/def_8768e45187c89965/tools/tool_eca9289c2124cc79",
+        "description": "Explain why a specific member (profile) is missing from a segment by returning the filter IDs responsible for excluding them, for highlighting in the segment builder.",
+        "requireConfirmation": false,
+        "inputSchema": {
+          "required": [
+            "segmentIdentifier",
+            "profileIdentifier"
+          ],
+          "unevaluatedProperties": false,
+          "properties": {
+            "profileIdentifier": {
+              "title": "Profile Identifier",
+              "description": "The member's profile ID being checked for absence in the segment population.",
+              "lightning:type": "lightning__textType",
+              "lightning:isPII": false,
+              "copilotAction:isUserInput": false
+            },
+            "profileKqId": {
+              "title": "Profile Kq Id",
+              "description": "The member's profile KQ ID being checked for absence in the segment population.",
+              "lightning:type": "lightning__textType",
+              "lightning:isPII": false,
+              "copilotAction:isUserInput": false
+            },
+            "segmentIdentifier": {
+              "title": "Segment Identifier",
+              "description": "The segment name or ID to check. Segment IDs start with '1sg'.",
+              "lightning:type": "lightning__textType",
+              "lightning:isPII": false,
+              "copilotAction:isUserInput": false
+            }
+          },
+          "lightning:type": "lightning__objectType",
+          "lightning:textIndexed": true
+        },
+        "outputSchema": {
+          "unevaluatedProperties": false,
+          "properties": {
+            "filterIds": {
+              "title": "Filter Ids",
+              "description": "Filter IDs to highlight in the segment builder. Passed to the UI automatically; never shown directly to the user.",
+              "lightning:type": "lightning__textType",
+              "lightning:isPII": false,
+              "copilotAction:isDisplayable": true,
+              "copilotAction:isUsedByPlanner": true
+            },
+            "nonErrorMessage": {
+              "title": "Non Error Message",
+              "description": "Set when the feature is disabled, permissions are missing, or more info is needed.",
+              "lightning:type": "lightning__textType",
+              "lightning:isPII": false,
+              "copilotAction:isDisplayable": true,
+              "copilotAction:isUsedByPlanner": true
+            },
+            "errorMessage": {
+              "title": "Error Message",
+              "description": "Set when an unexpected error occurs while analyzing segment filters.",
+              "lightning:type": "lightning__textType",
+              "lightning:isPII": false,
+              "copilotAction:isDisplayable": true,
+              "copilotAction:isUsedByPlanner": true
+            }
+          },
+          "lightning:type": "lightning__objectType",
+          "lightning:textIndexed": true
+        },
+        "availability": {
+          "available": false,
+          "status": 400,
+          "diagnostics": [
+            "A valid JSON request with team, org, and channel IDs is required."
+          ]
+        }
+      },
+      {
+        "name": "FetchSegmentsSchedule",
+        "source": "DataCloudAgent__FetchSegmentsSchedule",
+        "target": {
+          "type": "standardInvocableAction",
+          "name": "fetchSegmentsSchedule",
+          "uri": "standardInvocableAction://fetchSegmentsSchedule"
+        },
+        "endpoint": "https://retrieve64.emalteaproductions.workers.dev/definitions/def_8768e45187c89965/tools/tool_68d915f1bf6cd797",
+        "description": "Fetch the hourly distribution of scheduled segments so publish times can be rebalanced.",
+        "requireConfirmation": false,
+        "inputSchema": {
+          "required": [],
+          "unevaluatedProperties": false,
+          "properties": {
+            "segmentIdentifier": {
+              "title": "Segment Identifier",
+              "description": "Optional segment name or ID to scope the schedule to. Segment IDs start with '1sg'.",
+              "lightning:type": "lightning__textType",
+              "lightning:isPII": false,
+              "copilotAction:isUserInput": false
+            }
+          },
+          "lightning:type": "lightning__objectType",
+          "lightning:textIndexed": true
+        },
+        "outputSchema": {
+          "unevaluatedProperties": false,
+          "properties": {
+            "segmentsSchedule": {
+              "title": "Segments Schedule",
+              "description": "Hourly distribution of the scheduled segments.",
+              "maxLength": 100000,
+              "lightning:type": "lightning__richTextType",
+              "lightning:isPII": false,
+              "copilotAction:isDisplayable": false,
+              "copilotAction:isUsedByPlanner": true
+            },
+            "message": {
+              "title": "Message",
+              "description": "Set when the feature is disabled, permissions are missing, or more info is needed.",
+              "maxLength": 100000,
+              "lightning:type": "lightning__richTextType",
+              "lightning:isPII": false,
+              "copilotAction:isDisplayable": true,
+              "copilotAction:isUsedByPlanner": true
+            },
+            "errorMessage": {
+              "title": "Error Message",
+              "description": "Set when an unexpected error occurs while fetching the schedule.",
+              "maxLength": 100000,
+              "lightning:type": "lightning__richTextType",
+              "lightning:isPII": false,
+              "copilotAction:isDisplayable": true,
+              "copilotAction:isUsedByPlanner": true
+            }
+          },
+          "lightning:type": "lightning__objectType",
+          "lightning:textIndexed": true
+        },
+        "availability": {
+          "available": false,
+          "status": 400,
+          "diagnostics": [
+            "A valid JSON request with team, org, and channel IDs is required."
+          ]
+        }
+      },
+      {
+        "name": "GetSegmentByNameOrId",
+        "source": "D360MarketingAgent__GetSegmentByNameOrId",
+        "target": {
+          "type": "standardInvocableAction",
+          "name": "getSegmentByNameOrId",
+          "uri": "standardInvocableAction://getSegmentByNameOrId"
+        },
+        "endpoint": "https://retrieve64.emalteaproductions.workers.dev/definitions/def_8768e45187c89965/tools/tool_24a3ca9c38263b9e",
+        "description": "Retrieve an existing segment by name or id, returning its current include/exclude criteria, segment-on DMO and data space.",
+        "requireConfirmation": false,
+        "inputSchema": {
+          "required": [
+            "segmentNameOrId"
+          ],
+          "unevaluatedProperties": false,
+          "properties": {
+            "segmentNameOrId": {
+              "title": "Segment Name Or Id",
+              "description": "Segment name or ID to retrieve.",
+              "lightning:type": "lightning__textType",
+              "lightning:isPII": false,
+              "copilotAction:isUserInput": false
+            }
+          },
+          "lightning:type": "lightning__objectType",
+          "lightning:textIndexed": true
+        },
+        "outputSchema": {
+          "unevaluatedProperties": false,
+          "properties": {
+            "status": {
+              "title": "Status",
+              "description": "RESOLVED, NEEDS_USER_INPUT (the name matches several segments), NOT_FOUND or ERROR.",
+              "lightning:type": "lightning__textType",
+              "lightning:isPII": false,
+              "copilotAction:isDisplayable": false,
+              "copilotAction:isUsedByPlanner": true
+            },
+            "segmentId": {
+              "title": "Segment Id",
+              "description": "The resolved segment's id (present when RESOLVED).",
+              "lightning:type": "lightning__textType",
+              "lightning:isPII": false,
+              "copilotAction:isDisplayable": false,
+              "copilotAction:isUsedByPlanner": true
+            },
+            "currentIncludeCriteria": {
+              "title": "Current Include Criteria",
+              "description": "The segment's existing include-criteria filter DSL JSON (empty if none).",
+              "lightning:type": "lightning__textType",
+              "lightning:isPII": false,
+              "copilotAction:isDisplayable": false,
+              "copilotAction:isUsedByPlanner": true
+            },
+            "currentExcludeCriteria": {
+              "title": "Current Exclude Criteria",
+              "description": "The segment's existing exclude-criteria filter DSL JSON (empty if none).",
+              "lightning:type": "lightning__textType",
+              "lightning:isPII": false,
+              "copilotAction:isDisplayable": false,
+              "copilotAction:isUsedByPlanner": true
+            },
+            "segmentOnApiName": {
+              "title": "Segment On Api Name",
+              "description": "The segment's segment-on DMO api name.",
+              "lightning:type": "lightning__textType",
+              "lightning:isPII": false,
+              "copilotAction:isDisplayable": false,
+              "copilotAction:isUsedByPlanner": true
+            },
+            "dataspace": {
+              "title": "Dataspace",
+              "description": "The segment's data space developer name.",
+              "lightning:type": "lightning__textType",
+              "lightning:isPII": false,
+              "copilotAction:isDisplayable": false,
+              "copilotAction:isUsedByPlanner": true
+            },
+            "segmentName": {
+              "title": "Segment Name",
+              "description": "The segment's display name.",
+              "lightning:type": "lightning__textType",
+              "lightning:isPII": false,
+              "copilotAction:isDisplayable": true,
+              "copilotAction:isUsedByPlanner": true
+            },
+            "marketSegmentType": {
+              "title": "Market Segment Type",
+              "description": "The segment's type (Ui, Waterfall, Realtime, Dynamic, Dbt, Lookalike).",
+              "lightning:type": "lightning__textType",
+              "lightning:isPII": false,
+              "copilotAction:isDisplayable": false,
+              "copilotAction:isUsedByPlanner": true
+            },
+            "publishType": {
+              "title": "Publish Type",
+              "description": "The segment's publish cadence: standard or rapid.",
+              "lightning:type": "lightning__textType",
+              "lightning:isPII": false,
+              "copilotAction:isDisplayable": false,
+              "copilotAction:isUsedByPlanner": true
+            },
+            "candidatesJson": {
+              "title": "Candidates Json",
+              "description": "JSON array of the segments answering to the name (present when NEEDS_USER_INPUT).",
+              "lightning:type": "lightning__textType",
+              "lightning:isPII": false,
+              "copilotAction:isDisplayable": false,
+              "copilotAction:isUsedByPlanner": true
+            },
+            "question": {
+              "title": "Question",
+              "description": "What to ask the user: which same-named segment they meant, or that nothing matched.",
+              "lightning:type": "lightning__textType",
+              "lightning:isPII": false,
+              "copilotAction:isDisplayable": true,
+              "copilotAction:isUsedByPlanner": true
+            }
+          },
+          "lightning:type": "lightning__objectType",
+          "lightning:textIndexed": true
+        },
+        "availability": {
+          "available": false,
+          "status": 400,
+          "diagnostics": [
+            "A valid JSON request with team, org, and channel IDs is required."
+          ]
+        }
+      },
+      {
+        "name": "GetSegmentCount",
+        "source": "D360MarketingAgent__GetSegmentCount",
+        "target": {
+          "type": "standardInvocableAction",
+          "name": "getSegmentCount",
+          "uri": "standardInvocableAction://getSegmentCount"
+        },
+        "endpoint": "https://retrieve64.emalteaproductions.workers.dev/definitions/def_8768e45187c89965/tools/tool_5dd2055b89b428dc",
+        "description": "Return a segment's population count, optional per-filter breakdown, and optional record preview for a DSL.",
+        "requireConfirmation": false,
+        "inputSchema": {
+          "required": [
+            "dslJson"
+          ],
+          "unevaluatedProperties": false,
+          "properties": {
+            "dslJson": {
+              "title": "Dsl Json",
+              "description": "Validated Segment Filter DSL JSON.",
+              "lightning:type": "lightning__textType",
+              "lightning:isPII": false,
+              "copilotAction:isUserInput": false
+            },
+            "includeBreakdown": {
+              "title": "Include Breakdown",
+              "description": "Whether to include a per-filter breakdown.",
+              "lightning:type": "lightning__booleanType",
+              "lightning:isPII": false,
+              "copilotAction:isUserInput": false
+            },
+            "includePreview": {
+              "title": "Include Preview",
+              "description": "Whether to include a preview of the first records.",
+              "lightning:type": "lightning__booleanType",
+              "lightning:isPII": false,
+              "copilotAction:isUserInput": false
+            }
+          },
+          "lightning:type": "lightning__objectType",
+          "lightning:textIndexed": true
+        },
+        "outputSchema": {
+          "unevaluatedProperties": false,
+          "properties": {
+            "totalCount": {
+              "title": "Total Count",
+              "description": "Total population count.",
+              "multipleOf": 1e-34,
+              "lightning:type": "lightning__numberType",
+              "lightning:isPII": false,
+              "copilotAction:isDisplayable": true,
+              "copilotAction:isUsedByPlanner": true
+            },
+            "breakdown": {
+              "title": "Breakdown",
+              "description": "JSON array of per-filter counts.",
+              "lightning:type": "lightning__textType",
+              "lightning:isPII": false,
+              "copilotAction:isDisplayable": false,
+              "copilotAction:isUsedByPlanner": true
+            },
+            "preview": {
+              "title": "Preview",
+              "description": "JSON array of preview records.",
+              "lightning:type": "lightning__textType",
+              "lightning:isPII": false,
+              "copilotAction:isDisplayable": false,
+              "copilotAction:isUsedByPlanner": true
+            },
+            "status": {
+              "title": "Status",
+              "description": "RESOLVED or ERROR.",
+              "lightning:type": "lightning__textType",
+              "lightning:isPII": false,
+              "copilotAction:isDisplayable": false,
+              "copilotAction:isUsedByPlanner": true
+            }
+          },
+          "lightning:type": "lightning__objectType",
+          "lightning:textIndexed": true
+        },
+        "availability": {
+          "available": false,
+          "status": 400,
+          "diagnostics": [
+            "A valid JSON request with team, org, and channel IDs is required."
+          ]
+        }
+      },
+      {
+        "name": "CreateSegment",
+        "source": "D360MarketingAgent__CreateSegment",
+        "target": {
+          "type": "standardInvocableAction",
+          "name": "createSegment",
+          "uri": "standardInvocableAction://createSegment"
+        },
+        "endpoint": "https://retrieve64.emalteaproductions.workers.dev/definitions/def_8768e45187c89965/tools/tool_de1c252f087b1da5",
+        "description": "Create a segment directly from a validated DSL and its configuration (name, type). Terminal save step for the DSL-first flow.",
+        "requireConfirmation": false,
+        "inputSchema": {
+          "required": [
+            "name",
+            "segmentType",
+            "dslJson"
+          ],
+          "unevaluatedProperties": false,
+          "properties": {
+            "name": {
+              "title": "Name",
+              "description": "Segment name.",
+              "lightning:type": "lightning__textType",
+              "lightning:isPII": false,
+              "copilotAction:isUserInput": false
+            },
+            "description": {
+              "title": "Description",
+              "description": "Segment description.",
+              "lightning:type": "lightning__textType",
+              "lightning:isPII": false,
+              "copilotAction:isUserInput": false
+            },
+            "segmentType": {
+              "title": "Segment Type",
+              "description": "Segment type. Only 'Ui' is supported; a request for any other kind (Waterfall, Realtime, Dynamic, Dbt, Lookalike) is declined.",
+              "lightning:type": "lightning__textType",
+              "lightning:isPII": false,
+              "copilotAction:isUserInput": false
+            },
+            "dslJson": {
+              "title": "Dsl Json",
+              "description": "Validated Segment Filter DSL JSON.",
+              "lightning:type": "lightning__textType",
+              "lightning:isPII": false,
+              "copilotAction:isUserInput": false
+            }
+          },
+          "lightning:type": "lightning__objectType",
+          "lightning:textIndexed": true
+        },
+        "outputSchema": {
+          "unevaluatedProperties": false,
+          "properties": {
+            "segmentId": {
+              "title": "Segment Id",
+              "description": "ID of the created segment.",
+              "lightning:type": "lightning__textType",
+              "lightning:isPII": false,
+              "copilotAction:isDisplayable": true,
+              "copilotAction:isUsedByPlanner": true
+            },
+            "creationStatus": {
+              "title": "Creation Status",
+              "description": "CREATED or PENDING.",
+              "lightning:type": "lightning__textType",
+              "lightning:isPII": false,
+              "copilotAction:isDisplayable": false,
+              "copilotAction:isUsedByPlanner": true
+            },
+            "status": {
+              "title": "Status",
+              "description": "RESOLVED or ERROR.",
+              "lightning:type": "lightning__textType",
+              "lightning:isPII": false,
+              "copilotAction:isDisplayable": false,
+              "copilotAction:isUsedByPlanner": true
+            }
+          },
+          "lightning:type": "lightning__objectType",
+          "lightning:textIndexed": true
+        },
+        "availability": {
+          "available": false,
+          "status": 400,
+          "diagnostics": [
+            "A valid JSON request with team, org, and channel IDs is required."
+          ]
+        }
+      },
+      {
+        "name": "CheckSegMemberPresence",
+        "source": "DataCloudAgent__CheckSegMemberPresence",
+        "target": {
+          "type": "standardInvocableAction",
+          "name": "cdpValidateSegmentMember",
+          "uri": "standardInvocableAction://cdpValidateSegmentMember"
+        },
+        "endpoint": "https://retrieve64.emalteaproductions.workers.dev/definitions/def_8768e45187c89965/tools/tool_daecd128425c2a21",
+        "description": "Check whether the given profiles are present in a segment's population, using the current segment definition (default) or the last published data.",
+        "requireConfirmation": false,
+        "inputSchema": {
+          "required": [
+            "segmentIdentifier",
+            "profileInfoJsonList"
+          ],
+          "unevaluatedProperties": false,
+          "properties": {
+            "profileInfoJsonList": {
+              "title": "Profile Info Json List",
+              "description": "JSON list of profiles to check, e.g. [{\"idValue\": \"738941943\", \"kQIdValue\": \"123\"}].",
+              "lightning:type": "lightning__textType",
+              "lightning:isPII": false,
+              "copilotAction:isUserInput": false
+            },
+            "segmentIdentifier": {
+              "title": "Segment Identifier",
+              "description": "The segment name or ID to check. Segment IDs start with '1sg'.",
+              "lightning:type": "lightning__textType",
+              "lightning:isPII": false,
+              "copilotAction:isUserInput": false
+            },
+            "useCurrentDefinition": {
+              "title": "Use Current Definition",
+              "description": "When true (default), checks the current segment definition; set false to check the last published population.",
+              "lightning:type": "lightning__booleanType",
+              "lightning:isPII": false,
+              "copilotAction:isUserInput": false
+            }
+          },
+          "lightning:type": "lightning__objectType",
+          "lightning:textIndexed": true
+        },
+        "outputSchema": {
+          "unevaluatedProperties": false,
+          "properties": {
+            "atleastOneProfileFound": {
+              "title": "Atleast One Profile Found",
+              "description": "'True', 'False', or empty — whether at least one profile is present in the segment.",
+              "lightning:type": "lightning__textType",
+              "lightning:isPII": false,
+              "copilotAction:isDisplayable": true,
+              "copilotAction:isUsedByPlanner": true
+            },
+            "nonErrorMessage": {
+              "title": "Non Error Message",
+              "description": "Set when the feature is disabled, permissions are missing, or more info is needed.",
+              "lightning:type": "lightning__textType",
+              "lightning:isPII": false,
+              "copilotAction:isDisplayable": true,
+              "copilotAction:isUsedByPlanner": true
+            },
+            "errorMessage": {
+              "title": "Error Message",
+              "description": "Set when an unexpected error occurs while checking member presence.",
+              "lightning:type": "lightning__textType",
+              "lightning:isPII": false,
+              "copilotAction:isDisplayable": true,
+              "copilotAction:isUsedByPlanner": true
+            }
+          },
+          "lightning:type": "lightning__objectType",
+          "lightning:textIndexed": true
+        },
+        "availability": {
+          "available": false,
+          "status": 400,
+          "diagnostics": [
+            "A valid JSON request with team, org, and channel IDs is required."
+          ]
+        }
+      },
+      {
+        "name": "segmentObservabilityMetrics",
+        "source": "DataCloudAgent__segmentObservabilityMetrics",
+        "target": {
+          "type": "standardInvocableAction",
+          "name": "cdpSegmentObservabilityMetrics",
+          "uri": "standardInvocableAction://cdpSegmentObservabilityMetrics"
+        },
+        "endpoint": "https://retrieve64.emalteaproductions.workers.dev/definitions/def_8768e45187c89965/tools/tool_a70964793cad85f8",
+        "description": "Analyze an existing segment's performance and health (job metrics, data-explosion and skew-join detection) and return actionable recommendations to prevent processing failures.",
+        "requireConfirmation": false,
+        "inputSchema": {
+          "required": [
+            "segmentIdentifier"
+          ],
+          "unevaluatedProperties": false,
+          "properties": {
+            "segmentIdentifier": {
+              "title": "Segment Identifier",
+              "description": "Segment name or ID to analyze. Segment IDs start with '1sg'.",
+              "lightning:type": "lightning__textType",
+              "lightning:isPII": false,
+              "copilotAction:isUserInput": false
+            }
+          },
+          "lightning:type": "lightning__objectType",
+          "lightning:textIndexed": true
+        },
+        "outputSchema": {
+          "unevaluatedProperties": false,
+          "properties": {
+            "failureReason": {
+              "title": "Failure Reason",
+              "description": "Reason the segment's publish job failed, if any.",
+              "lightning:type": "lightning__textType",
+              "lightning:isPII": false,
+              "copilotAction:isDisplayable": true,
+              "copilotAction:isUsedByPlanner": true
+            },
+            "recommendedAction": {
+              "title": "Recommended Action",
+              "description": "Suggested action the user can take so the publish job succeeds.",
+              "lightning:type": "lightning__textType",
+              "lightning:isPII": false,
+              "copilotAction:isDisplayable": true,
+              "copilotAction:isUsedByPlanner": true
+            },
+            "nonErrorMessage": {
+              "title": "Non Error Message",
+              "description": "Set when the feature is disabled, permissions are missing, or more info is needed.",
+              "lightning:type": "lightning__textType",
+              "lightning:isPII": false,
+              "copilotAction:isDisplayable": true,
+              "copilotAction:isUsedByPlanner": true
+            },
+            "errorMessage": {
+              "title": "Error Message",
+              "description": "Set when an unexpected error occurs while analyzing the segment.",
+              "lightning:type": "lightning__textType",
+              "lightning:isPII": false,
+              "copilotAction:isDisplayable": true,
+              "copilotAction:isUsedByPlanner": true
+            }
+          },
+          "lightning:type": "lightning__objectType",
+          "lightning:textIndexed": true
+        },
+        "availability": {
+          "available": false,
+          "status": 400,
+          "diagnostics": [
+            "A valid JSON request with team, org, and channel IDs is required."
+          ]
+        }
+      },
+      {
+        "name": "GetSegmentBillingEstimate",
+        "source": "DataCloudAgent__GetSegmentBillingEstimate",
+        "target": {
+          "type": "standardInvocableAction",
+          "name": "getSegmentBillingEstimate",
+          "uri": "standardInvocableAction://getSegmentBillingEstimate"
+        },
+        "endpoint": "https://retrieve64.emalteaproductions.workers.dev/definitions/def_8768e45187c89965/tools/tool_146b8c78d7299532",
+        "description": "Retrieve a segment's billing size estimate (SMALL, MEDIUM, LARGE) based on the records it is expected to process at materialization.",
+        "requireConfirmation": false,
+        "inputSchema": {
+          "required": [
+            "segmentIdentifier"
+          ],
+          "unevaluatedProperties": false,
+          "properties": {
+            "segmentIdentifier": {
+              "title": "Segment Identifier",
+              "description": "The segment name or ID to estimate. Segment IDs start with '1sg'.",
+              "lightning:type": "lightning__textType",
+              "lightning:isPII": false,
+              "copilotAction:isUserInput": false
+            }
+          },
+          "lightning:type": "lightning__objectType",
+          "lightning:textIndexed": true
+        },
+        "outputSchema": {
+          "unevaluatedProperties": false,
+          "properties": {
+            "segmentSizeClassification": {
+              "title": "Segment Size Classification",
+              "description": "Segment size classification: SMALL, MEDIUM, or LARGE.",
+              "lightning:type": "lightning__textType",
+              "lightning:isPII": false,
+              "copilotAction:isDisplayable": true,
+              "copilotAction:isUsedByPlanner": true
+            },
+            "estimatedRecordsProcessed": {
+              "title": "Estimated Records Processed",
+              "description": "Estimated number of records processed during materialization.",
+              "lightning:type": "lightning__textType",
+              "lightning:isPII": false,
+              "copilotAction:isDisplayable": false,
+              "copilotAction:isUsedByPlanner": true
+            },
+            "recordsPerDmo": {
+              "title": "Records Per Dmo",
+              "description": "JSON breakdown of estimated records processed per DMO.",
+              "maxLength": 100000,
+              "lightning:type": "lightning__richTextType",
+              "lightning:isPII": false,
+              "copilotAction:isDisplayable": false,
+              "copilotAction:isUsedByPlanner": true
+            }
+          },
+          "lightning:type": "lightning__objectType",
+          "lightning:textIndexed": true
+        },
+        "availability": {
+          "available": false,
+          "status": 400,
+          "diagnostics": [
+            "A valid JSON request with team, org, and channel IDs is required."
+          ]
+        }
+      },
+      {
+        "name": "PublishSegment",
+        "source": "D360MarketingAgent__PublishSegment",
+        "target": {
+          "type": "standardInvocableAction",
+          "name": "publishSegment",
+          "uri": "standardInvocableAction://publishSegment"
+        },
+        "endpoint": "https://retrieve64.emalteaproductions.workers.dev/definitions/def_8768e45187c89965/tools/tool_9191ff899653664a",
+        "description": "Trigger membership calculation (publish) for an existing segment, resolving its publish schedule.",
+        "requireConfirmation": false,
+        "inputSchema": {
+          "required": [
+            "segmentId",
+            "publishType"
+          ],
+          "unevaluatedProperties": false,
+          "properties": {
+            "segmentId": {
+              "title": "Segment Id",
+              "description": "ID of the segment to publish.",
+              "lightning:type": "lightning__textType",
+              "lightning:isPII": false,
+              "copilotAction:isUserInput": false
+            },
+            "publishType": {
+              "title": "Publish Type",
+              "description": "Publish type: immediate, scheduled, or manual.",
+              "lightning:type": "lightning__textType",
+              "lightning:isPII": false,
+              "copilotAction:isUserInput": false
+            }
+          },
+          "lightning:type": "lightning__objectType",
+          "lightning:textIndexed": true
+        },
+        "outputSchema": {
+          "unevaluatedProperties": false,
+          "properties": {
+            "jobId": {
+              "title": "Job Id",
+              "description": "ID of the publish job.",
+              "lightning:type": "lightning__textType",
+              "lightning:isPII": false,
+              "copilotAction:isDisplayable": false,
+              "copilotAction:isUsedByPlanner": true
+            },
+            "publishStatus": {
+              "title": "Publish Status",
+              "description": "RUNNING, COMPLETED, or FAILED.",
+              "lightning:type": "lightning__textType",
+              "lightning:isPII": false,
+              "copilotAction:isDisplayable": true,
+              "copilotAction:isUsedByPlanner": true
+            },
+            "status": {
+              "title": "Status",
+              "description": "RESOLVED or ERROR.",
+              "lightning:type": "lightning__textType",
+              "lightning:isPII": false,
+              "copilotAction:isDisplayable": false,
+              "copilotAction:isUsedByPlanner": true
+            }
+          },
+          "lightning:type": "lightning__objectType",
+          "lightning:textIndexed": true
+        },
+        "availability": {
+          "available": false,
+          "status": 400,
+          "diagnostics": [
+            "A valid JSON request with team, org, and channel IDs is required."
+          ]
+        }
+      },
+      {
+        "name": "ExtractConditions",
+        "source": "D360MarketingAgent__ExtractConditions",
+        "target": {
+          "type": "standardInvocableAction",
+          "name": "extractConditions",
+          "uri": "standardInvocableAction://extractConditions"
+        },
+        "endpoint": "https://retrieve64.emalteaproductions.workers.dev/definitions/def_8768e45187c89965/tools/tool_cbd857b2f2173271",
+        "description": "Parse a request into raw filter conditions AND a binary LogicalComparison tree (and/or/except). When the grouping is ambiguous it returns candidate groupings + a question; re-invoke with the user's choice or clarification, threading previousResponseId to keep the same LLM session.",
+        "requireConfirmation": false,
+        "inputSchema": {
+          "required": [
+            "userUtterance"
+          ],
+          "unevaluatedProperties": false,
+          "properties": {
+            "userUtterance": {
+              "title": "User Utterance",
+              "description": "The raw natural-language segment request from the user.",
+              "lightning:type": "lightning__textType",
+              "lightning:isPII": false,
+              "copilotAction:isUserInput": false
+            },
+            "userSelection": {
+              "title": "User Selection",
+              "description": "Optional. On a disambiguation turn, the candidate grouping id the user picked from candidatesJson.",
+              "lightning:type": "lightning__textType",
+              "lightning:isPII": false,
+              "copilotAction:isUserInput": false
+            },
+            "previousResponseId": {
+              "title": "Previous Response Id",
+              "description": "Optional. Shared LLM session id from the prior turn; pass it back to continue the same conversation across actions.",
+              "lightning:type": "lightning__textType",
+              "lightning:isPII": false,
+              "copilotAction:isUserInput": false
+            },
+            "priorConditionsJson": {
+              "title": "Prior Conditions Json",
+              "description": "Optional. Conditions extracted on a previous turn, to be refined and merged.",
+              "lightning:type": "lightning__textType",
+              "lightning:isPII": false,
+              "copilotAction:isUserInput": false
+            },
+            "priorCandidatesJson": {
+              "title": "Prior Candidates Json",
+              "description": "Optional. The candidate groupings returned on the prior turn; used to resolve the user's selection deterministically without an LLM session.",
+              "lightning:type": "lightning__textType",
+              "lightning:isPII": false,
+              "copilotAction:isUserInput": false
+            },
+            "rewrittenUtterance": {
+              "title": "Rewritten Utterance",
+              "description": "Optional. A request rewritten by SearchAlmAttributes after an attribute override; when present it REPLACES userUtterance and forces a fresh extraction.",
+              "lightning:type": "lightning__textType",
+              "lightning:isPII": false,
+              "copilotAction:isUserInput": false
+            }
+          },
+          "lightning:type": "lightning__objectType",
+          "lightning:textIndexed": true
+        },
+        "outputSchema": {
+          "unevaluatedProperties": false,
+          "properties": {
+            "status": {
+              "title": "Status",
+              "description": "RESOLVED, NEEDS_USER_INPUT, or ERROR.",
+              "lightning:type": "lightning__textType",
+              "lightning:isPII": false,
+              "copilotAction:isDisplayable": false,
+              "copilotAction:isUsedByPlanner": true
+            },
+            "resultJson": {
+              "title": "Result Json",
+              "description": "JSON string with 'conditions' plus 'logicalShape' (rootId + binary LogicalComparison nodes) when RESOLVED.",
+              "lightning:type": "lightning__textType",
+              "lightning:isPII": false,
+              "copilotAction:isDisplayable": false,
+              "copilotAction:isUsedByPlanner": true
+            },
+            "question": {
+              "title": "Question",
+              "description": "Question to present to the user (when NEEDS_USER_INPUT).",
+              "lightning:type": "lightning__textType",
+              "lightning:isPII": false,
+              "copilotAction:isDisplayable": false,
+              "copilotAction:isUsedByPlanner": true
+            },
+            "candidatesJson": {
+              "title": "Candidates Json",
+              "description": "JSON array of candidate binary groupings to choose from (when NEEDS_USER_INPUT).",
+              "lightning:type": "lightning__textType",
+              "lightning:isPII": false,
+              "copilotAction:isDisplayable": false,
+              "copilotAction:isUsedByPlanner": true
+            },
+            "previousResponseId": {
+              "title": "Previous Response Id",
+              "description": "LLM session id; thread back as previousResponseId on the next turn to keep the same conversation.",
+              "lightning:type": "lightning__textType",
+              "lightning:isPII": false,
+              "copilotAction:isDisplayable": false,
+              "copilotAction:isUsedByPlanner": true
+            },
+            "nextStep": {
+              "title": "Next Step",
+              "description": "The next state-machine step: 'select_entity' when RESOLVED with conditions, 'add_to_canvas' when RESOLVED with none (there is nothing to discover, so the filter is generated directly), else 'extract_conditions'.",
+              "lightning:type": "lightning__textType",
+              "lightning:isPII": false,
+              "copilotAction:isDisplayable": false,
+              "copilotAction:isUsedByPlanner": true
+            },
+            "userUtterance": {
+              "title": "User Utterance",
+              "description": "Echoes back the raw user request so it can be persisted and reused verbatim on later steps.",
+              "lightning:type": "lightning__textType",
+              "lightning:isPII": false,
+              "copilotAction:isDisplayable": false,
+              "copilotAction:isUsedByPlanner": true
+            }
+          },
+          "lightning:type": "lightning__objectType",
+          "lightning:textIndexed": true
+        },
+        "availability": {
+          "available": false,
+          "status": 400,
+          "diagnostics": [
+            "A valid JSON request with team, org, and channel IDs is required."
+          ]
+        }
+      },
+      {
+        "name": "GenerateSegmentDsl",
+        "source": "D360MarketingAgent__GenerateSegmentDsl",
+        "target": {
+          "type": "standardInvocableAction",
+          "name": "generateSegmentDsl",
+          "uri": "standardInvocableAction://generateSegmentDsl"
+        },
+        "endpoint": "https://retrieve64.emalteaproductions.workers.dev/definitions/def_8768e45187c89965/tools/tool_cafac395f7929e20",
+        "description": "Generate the final segment filter DSL from the resolved mappings, paths and binary logical shape, and add it to the canvas (renders the Add filter button). Terminal step.",
+        "requireConfirmation": false,
+        "inputSchema": {
+          "required": [
+            "conditionMappingsJson",
+            "pathMappingsJson",
+            "segmentOnEntity"
+          ],
+          "unevaluatedProperties": false,
+          "properties": {
+            "userUtterance": {
+              "title": "User Utterance",
+              "description": "The raw natural-language segment request from the user.",
+              "lightning:type": "lightning__textType",
+              "lightning:isPII": false,
+              "copilotAction:isUserInput": false
+            },
+            "conditionMappingsJson": {
+              "title": "Condition Mappings Json",
+              "description": "The conditionMappings produced by MapConditions.",
+              "lightning:type": "lightning__textType",
+              "lightning:isPII": false,
+              "copilotAction:isUserInput": false
+            },
+            "pathMappingsJson": {
+              "title": "Path Mappings Json",
+              "description": "The pathMappings produced by ResolvePaths.",
+              "lightning:type": "lightning__textType",
+              "lightning:isPII": false,
+              "copilotAction:isUserInput": false
+            },
+            "logicalShapeJson": {
+              "title": "Logical Shape Json",
+              "description": "Optional. The binary and/or/except tree from ExtractConditions.",
+              "lightning:type": "lightning__textType",
+              "lightning:isPII": false,
+              "copilotAction:isUserInput": false
+            },
+            "segmentOnEntity": {
+              "title": "Segment On Entity",
+              "description": "The resolved segment-on DMO api name.",
+              "lightning:type": "lightning__textType",
+              "lightning:isPII": false,
+              "copilotAction:isUserInput": false
+            },
+            "dataspace": {
+              "title": "Dataspace",
+              "description": "Optional. Scopes metadata lookups to a data space.",
+              "lightning:type": "lightning__textType",
+              "lightning:isPII": false,
+              "copilotAction:isUserInput": false
+            },
+            "previousResponseId": {
+              "title": "Previous Response Id",
+              "description": "Optional. Shared LLM session id, threaded across the segment-builder actions.",
+              "lightning:type": "lightning__textType",
+              "lightning:isPII": false,
+              "copilotAction:isUserInput": false
+            },
+            "selectedCisJson": {
+              "title": "Selected Cis Json",
+              "description": "Optional. The calculated insights from SelectMappingDmos; their subject and join path are used verbatim for CalculatedInsight nodes.",
+              "lightning:type": "lightning__textType",
+              "lightning:isPII": false,
+              "copilotAction:isUserInput": false
+            },
+            "nestedSegmentsJson": {
+              "title": "Nested Segments Json",
+              "description": "Optional. The confirmed set of segments that may be referenced as a NestedSegment filter; each carries the nesting mode its publish state allows.",
+              "lightning:type": "lightning__textType",
+              "lightning:isPII": false,
+              "copilotAction:isUserInput": false
+            }
+          },
+          "lightning:type": "lightning__objectType",
+          "lightning:textIndexed": true
+        },
+        "outputSchema": {
+          "unevaluatedProperties": false,
+          "properties": {
+            "status": {
+              "title": "Status",
+              "description": "RESOLVED or ERROR.",
+              "lightning:type": "lightning__textType",
+              "lightning:isPII": false,
+              "copilotAction:isDisplayable": false,
+              "copilotAction:isUsedByPlanner": true
+            },
+            "generatedFilters": {
+              "title": "Generated Filters",
+              "description": "The finalized segment filter DSL JSON to add to the canvas; empty when the request only removes members, so the segment's existing include criteria is left untouched.",
+              "lightning:type": "lightning__textType",
+              "lightning:isPII": false,
+              "copilotAction:isDisplayable": false,
+              "copilotAction:isUsedByPlanner": true
+            },
+            "generatedExcludeFilters": {
+              "title": "Generated Exclude Filters",
+              "description": "The finalized negated (exclude) filter DSL JSON; empty when there are no exclusions.",
+              "lightning:type": "lightning__textType",
+              "lightning:isPII": false,
+              "copilotAction:isDisplayable": false,
+              "copilotAction:isUsedByPlanner": true
+            },
+            "nextStep": {
+              "title": "Next Step",
+              "description": "'done' when the DSL is generated.",
+              "lightning:type": "lightning__textType",
+              "lightning:isPII": false,
+              "copilotAction:isDisplayable": false,
+              "copilotAction:isUsedByPlanner": true
+            }
+          },
+          "lightning:type": "lightning__objectType",
+          "lightning:textIndexed": true
+        },
+        "availability": {
+          "available": false,
+          "status": 400,
+          "diagnostics": [
+            "A valid JSON request with team, org, and channel IDs is required."
+          ]
+        }
+      },
+      {
+        "name": "CreateOrUpdateSegment",
+        "source": "D360MarketingAgent__CreateOrUpdateSegment",
+        "target": {
+          "type": "standardInvocableAction",
+          "name": "createOrUpdateSegment",
+          "uri": "standardInvocableAction://createOrUpdateSegment"
+        },
+        "endpoint": "https://retrieve64.emalteaproductions.workers.dev/definitions/def_8768e45187c89965/tools/tool_9eca18480a0da45d",
+        "description": "Create a new segment from the generated filters, or update an existing segment's criteria. Terminal save step.",
+        "requireConfirmation": false,
+        "inputSchema": {
+          "required": [
+            "segmentOnEntity"
+          ],
+          "unevaluatedProperties": false,
+          "properties": {
+            "includeFilters": {
+              "title": "Include Filters",
+              "description": "The finalized include-criteria filter DSL JSON to save. Blank when the request only removes members; either this or excludeFilters must be provided.",
+              "lightning:type": "lightning__textType",
+              "lightning:isPII": false,
+              "copilotAction:isUserInput": false
+            },
+            "excludeFilters": {
+              "title": "Exclude Filters",
+              "description": "The finalized exclude-criteria filter DSL JSON. Blank when the request has no exclusions; either this or includeFilters must be provided.",
+              "lightning:type": "lightning__textType",
+              "lightning:isPII": false,
+              "copilotAction:isUserInput": false
+            },
+            "segmentOnEntity": {
+              "title": "Segment On Entity",
+              "description": "The segment-on DMO api name.",
+              "lightning:type": "lightning__textType",
+              "lightning:isPII": false,
+              "copilotAction:isUserInput": false
+            },
+            "dataspace": {
+              "title": "Dataspace",
+              "description": "Optional. The data space (default 'default').",
+              "lightning:type": "lightning__textType",
+              "lightning:isPII": false,
+              "copilotAction:isUserInput": false
+            },
+            "segmentId": {
+              "title": "Segment Id",
+              "description": "Optional. When present the existing segment is updated; otherwise a new segment is created.",
+              "lightning:type": "lightning__textType",
+              "lightning:isPII": false,
+              "copilotAction:isUserInput": false
+            },
+            "displayName": {
+              "title": "Display Name",
+              "description": "A concise, human-friendly segment name. MUST be 60 characters or fewer.",
+              "lightning:type": "lightning__textType",
+              "lightning:isPII": false,
+              "copilotAction:isUserInput": false
+            },
+            "description": {
+              "title": "Description",
+              "description": "A one-sentence description of what the segment targets.",
+              "lightning:type": "lightning__textType",
+              "lightning:isPII": false,
+              "copilotAction:isUserInput": false
+            },
+            "criteriaMode": {
+              "title": "Criteria Mode",
+              "description": "Optional, for an update only: 'merge' (default) combines the filters with the segment's existing criteria, 'replace' saves them as they are - only for filters that already hold that existing criteria, as MergeSegmentCriteria's output does.",
+              "lightning:type": "lightning__textType",
+              "lightning:isPII": false,
+              "copilotAction:isUserInput": false
+            },
+            "publishSchedule": {
+              "title": "Publish Schedule",
+              "description": "Optional, for a create only: the refresh interval - NO_REFRESH (default, publish manually), 1h, 4h, 12h or 24h. This is what sets the segment's publish cadence: the hourly intervals make it a rapid-publish segment, the rest standard. Ignored on an update, which leaves the segment's own cadence alone.",
+              "lightning:type": "lightning__textType",
+              "lightning:isPII": false,
+              "copilotAction:isUserInput": false
+            }
+          },
+          "lightning:type": "lightning__objectType",
+          "lightning:textIndexed": true
+        },
+        "outputSchema": {
+          "unevaluatedProperties": false,
+          "properties": {
+            "segmentId": {
+              "title": "Segment Id",
+              "description": "The id of the created or updated segment.",
+              "lightning:type": "lightning__textType",
+              "lightning:isPII": false,
+              "copilotAction:isDisplayable": true,
+              "copilotAction:isUsedByPlanner": true
+            },
+            "resultMessage": {
+              "title": "Result Message",
+              "description": "Success/Failure message for the create or update.",
+              "lightning:type": "lightning__textType",
+              "lightning:isPII": false,
+              "copilotAction:isDisplayable": true,
+              "copilotAction:isUsedByPlanner": true
+            }
+          },
+          "lightning:type": "lightning__objectType",
+          "lightning:textIndexed": true
+        },
+        "availability": {
+          "available": false,
+          "status": 400,
+          "diagnostics": [
+            "A valid JSON request with team, org, and channel IDs is required."
+          ]
+        }
+      },
+      {
+        "name": "SearchAlmAttributes",
+        "source": "D360MarketingAgent__SearchAlmAttributes",
+        "target": {
+          "type": "standardInvocableAction",
+          "name": "searchAlmAttributes",
+          "uri": "standardInvocableAction://searchAlmAttributes"
+        },
+        "endpoint": "https://retrieve64.emalteaproductions.workers.dev/definitions/def_8768e45187c89965/tools/tool_3556a59c3210fcd1",
+        "description": "Resolves which DMO attributes are relevant to the request over the selected DMOs (LLM relevance pass), and disambiguates with the user when an attribute mapping is unclear. Emits a per-DMO resolved attributes map for MapConditions.",
+        "requireConfirmation": false,
+        "inputSchema": {
+          "required": [
+            "utterance",
+            "startEntity"
+          ],
+          "unevaluatedProperties": false,
+          "properties": {
+            "utterance": {
+              "title": "Utterance",
+              "description": "The raw natural-language segment request from the user.",
+              "lightning:type": "lightning__textType",
+              "lightning:isPII": false,
+              "copilotAction:isUserInput": false
+            },
+            "startEntity": {
+              "title": "Start Entity",
+              "description": "The ALM traversal start / segment-on DMO api name.",
+              "lightning:type": "lightning__textType",
+              "lightning:isPII": false,
+              "copilotAction:isUserInput": false
+            },
+            "dataspace": {
+              "title": "Dataspace",
+              "description": "Optional. Scopes the ALM traversal to a data space.",
+              "lightning:type": "lightning__textType",
+              "lightning:isPII": false,
+              "copilotAction:isUserInput": false
+            },
+            "maxDepth": {
+              "title": "Max Depth",
+              "description": "Optional. Max ALM traversal depth passed to the ALM API (blank = 7).",
+              "multipleOf": 1e-34,
+              "lightning:type": "lightning__numberType",
+              "lightning:isPII": false,
+              "copilotAction:isUserInput": false
+            },
+            "isMixedCardinality": {
+              "title": "Is Mixed Cardinality",
+              "description": "When true, mixed-cardinality paths are allowed (restrict=false). Default true.",
+              "lightning:type": "lightning__booleanType",
+              "lightning:isPII": false,
+              "copilotAction:isUserInput": false
+            },
+            "selectedDmosJson": {
+              "title": "Selected Dmos Json",
+              "description": "JSON array of DMO api names from SelectMappingDmos to search.",
+              "lightning:type": "lightning__textType",
+              "lightning:isPII": false,
+              "copilotAction:isUserInput": false
+            },
+            "selectedCisJson": {
+              "title": "Selected Cis Json",
+              "description": "Optional. The calculated insights from SelectMappingDmos; their measures and filterable dimensions are searched alongside the DMO attributes.",
+              "lightning:type": "lightning__textType",
+              "lightning:isPII": false,
+              "copilotAction:isUserInput": false
+            },
+            "userSelection": {
+              "title": "User Selection",
+              "description": "Optional. On a disambiguation turn, semicolon-separated 'ref=dmoApiName.attributeApiName' pairs the user picked.",
+              "lightning:type": "lightning__textType",
+              "lightning:isPII": false,
+              "copilotAction:isUserInput": false
+            },
+            "priorResultJson": {
+              "title": "Prior Result Json",
+              "description": "Optional. The concepts (with alternatives + refs) from the prior turn; used to apply the user's selection deterministically.",
+              "lightning:type": "lightning__textType",
+              "lightning:isPII": false,
+              "copilotAction:isUserInput": false
+            }
+          },
+          "lightning:type": "lightning__objectType",
+          "lightning:textIndexed": true
+        },
+        "outputSchema": {
+          "unevaluatedProperties": false,
+          "properties": {
+            "status": {
+              "title": "Status",
+              "description": "RESOLVED, NEEDS_USER_INPUT, or ERROR.",
+              "lightning:type": "lightning__textType",
+              "lightning:isPII": false,
+              "copilotAction:isDisplayable": false,
+              "copilotAction:isUsedByPlanner": false
+            },
+            "resultJson": {
+              "title": "Result Json",
+              "description": "JSON 'attributes' map (dmoApiName -> {category, relevantAttributes[]}) when RESOLVED; working concepts + refs on a NEEDS_USER_INPUT turn.",
+              "lightning:type": "lightning__textType",
+              "lightning:isPII": false,
+              "copilotAction:isDisplayable": false,
+              "copilotAction:isUsedByPlanner": false
+            },
+            "question": {
+              "title": "Question",
+              "description": "Question to present to the user (when NEEDS_USER_INPUT); planner-visible so it is phrased per the agent's tone.",
+              "lightning:type": "lightning__textType",
+              "lightning:isPII": false,
+              "copilotAction:isDisplayable": false,
+              "copilotAction:isUsedByPlanner": true
+            },
+            "candidatesJson": {
+              "title": "Candidates Json",
+              "description": "JSON array of candidate DMO+attribute options (when NEEDS_USER_INPUT); planner-visible so the user's pick maps to 'ref=dmoApiName.attributeApiName'.",
+              "lightning:type": "lightning__textType",
+              "lightning:isPII": false,
+              "copilotAction:isDisplayable": false,
+              "copilotAction:isUsedByPlanner": true
+            },
+            "nextStep": {
+              "title": "Next Step",
+              "description": "The next state-machine step: 'map_conditions' when RESOLVED, 'extract_conditions' on an attribute override, else 'search_attributes'.",
+              "lightning:type": "lightning__textType",
+              "lightning:isPII": false,
+              "copilotAction:isDisplayable": false,
+              "copilotAction:isUsedByPlanner": false
+            },
+            "rewrittenUtterance": {
+              "title": "Rewritten Utterance",
+              "description": "On an attribute override, the rewritten request to re-run ExtractConditions with; empty otherwise.",
+              "lightning:type": "lightning__textType",
+              "lightning:isPII": false,
+              "copilotAction:isDisplayable": false,
+              "copilotAction:isUsedByPlanner": false
+            }
+          },
+          "lightning:type": "lightning__objectType",
+          "lightning:textIndexed": true
+        },
+        "availability": {
+          "available": false,
+          "status": 400,
+          "diagnostics": [
+            "A valid JSON request with team, org, and channel IDs is required."
+          ]
+        }
+      },
+      {
+        "name": "ResolvePaths",
+        "source": "D360MarketingAgent__ResolvePaths",
+        "target": {
+          "type": "standardInvocableAction",
+          "name": "resolvePaths",
+          "uri": "standardInvocableAction://resolvePaths"
+        },
+        "endpoint": "https://retrieve64.emalteaproductions.workers.dev/definitions/def_8768e45187c89965/tools/tool_356f0314615f925b",
+        "description": "Resolve the join path from the segment-on entity to each mapped DMO (DIRECT or RELATED_AGGREGATABLE + container). Bounces when a DMO is unreachable so the user can pick a different attribute.",
+        "requireConfirmation": false,
+        "inputSchema": {
+          "required": [
+            "conditionMappingsJson",
+            "segmentOnEntity"
+          ],
+          "unevaluatedProperties": false,
+          "properties": {
+            "userUtterance": {
+              "title": "User Utterance",
+              "description": "The raw natural-language request; used to choose the best join path when several exist.",
+              "lightning:type": "lightning__textType",
+              "lightning:isPII": false,
+              "copilotAction:isUserInput": false
+            },
+            "conditionMappingsJson": {
+              "title": "Condition Mappings Json",
+              "description": "The conditionMappings produced by MapConditions.",
+              "lightning:type": "lightning__textType",
+              "lightning:isPII": false,
+              "copilotAction:isUserInput": false
+            },
+            "segmentOnEntity": {
+              "title": "Segment On Entity",
+              "description": "The resolved segment-on DMO api name.",
+              "lightning:type": "lightning__textType",
+              "lightning:isPII": false,
+              "copilotAction:isUserInput": false
+            },
+            "dataspace": {
+              "title": "Dataspace",
+              "description": "Optional. Scopes metadata lookups to a data space.",
+              "lightning:type": "lightning__textType",
+              "lightning:isPII": false,
+              "copilotAction:isUserInput": false
+            },
+            "userSelection": {
+              "title": "User Selection",
+              "description": "Optional. On a disambiguation turn, the user's choice for an unreachable DMO.",
+              "lightning:type": "lightning__textType",
+              "lightning:isPII": false,
+              "copilotAction:isUserInput": false
+            },
+            "previousResponseId": {
+              "title": "Previous Response Id",
+              "description": "Optional. Shared LLM session id, threaded across the segment-builder actions.",
+              "lightning:type": "lightning__textType",
+              "lightning:isPII": false,
+              "copilotAction:isUserInput": false
+            }
+          },
+          "lightning:type": "lightning__objectType",
+          "lightning:textIndexed": true
+        },
+        "outputSchema": {
+          "unevaluatedProperties": false,
+          "properties": {
+            "status": {
+              "title": "Status",
+              "description": "RESOLVED, NEEDS_USER_INPUT, or ERROR.",
+              "lightning:type": "lightning__textType",
+              "lightning:isPII": false,
+              "copilotAction:isDisplayable": false,
+              "copilotAction:isUsedByPlanner": true
+            },
+            "resultJson": {
+              "title": "Result Json",
+              "description": "JSON with 'pathMappings' when RESOLVED.",
+              "lightning:type": "lightning__textType",
+              "lightning:isPII": false,
+              "copilotAction:isDisplayable": false,
+              "copilotAction:isUsedByPlanner": true
+            },
+            "conditionMappingsJson": {
+              "title": "Condition Mappings Json",
+              "description": "The (possibly rewritten) conditionMappings: direct comparisons the user chose to aggregate are converted into count>=1 aggregations. Threaded on to GenerateSegmentDsl.",
+              "lightning:type": "lightning__textType",
+              "lightning:isPII": false,
+              "copilotAction:isDisplayable": false,
+              "copilotAction:isUsedByPlanner": true
+            },
+            "question": {
+              "title": "Question",
+              "description": "Question to present to the user (when NEEDS_USER_INPUT).",
+              "lightning:type": "lightning__textType",
+              "lightning:isPII": false,
+              "copilotAction:isDisplayable": false,
+              "copilotAction:isUsedByPlanner": true
+            },
+            "candidatesJson": {
+              "title": "Candidates Json",
+              "description": "JSON array of unreachable DMOs; for one needing aggregation, each entry has 'ref', 'filterDmo' and 'aggregationCandidates' (the entities to count).",
+              "lightning:type": "lightning__textType",
+              "lightning:isPII": false,
+              "copilotAction:isDisplayable": false,
+              "copilotAction:isUsedByPlanner": true
+            },
+            "previousResponseId": {
+              "title": "Previous Response Id",
+              "description": "Shared LLM session id, threaded back on the next turn.",
+              "lightning:type": "lightning__textType",
+              "lightning:isPII": false,
+              "copilotAction:isDisplayable": false,
+              "copilotAction:isUsedByPlanner": true
+            },
+            "nextStep": {
+              "title": "Next Step",
+              "description": "The next state-machine step: 'add_to_canvas' when RESOLVED, else 'resolve_paths'.",
+              "lightning:type": "lightning__textType",
+              "lightning:isPII": false,
+              "copilotAction:isDisplayable": false,
+              "copilotAction:isUsedByPlanner": true
+            }
+          },
+          "lightning:type": "lightning__objectType",
+          "lightning:textIndexed": true
+        },
+        "availability": {
+          "available": false,
+          "status": 400,
+          "diagnostics": [
+            "A valid JSON request with team, org, and channel IDs is required."
+          ]
+        }
+      },
+      {
+        "name": "MapConditions",
+        "source": "D360MarketingAgent__MapConditions",
+        "target": {
+          "type": "standardInvocableAction",
+          "name": "mapConditions",
+          "uri": "standardInvocableAction://mapConditions"
+        },
+        "endpoint": "https://retrieve64.emalteaproductions.workers.dev/definitions/def_8768e45187c89965/tools/tool_e041fd60fbae1ad1",
+        "description": "Maps each extracted condition to operator + value and groups them into directComparisons / aggregations over the RESOLVED attributes from SearchAlmAttributes (attribute resolution + disambiguation happen upstream). Deterministic chain step; outputs are threaded, not reasoned over.",
+        "requireConfirmation": false,
+        "inputSchema": {
+          "required": [
+            "conditionsJson",
+            "segmentOnEntity",
+            "relevantAttributesJson"
+          ],
+          "unevaluatedProperties": false,
+          "properties": {
+            "userUtterance": {
+              "title": "User Utterance",
+              "description": "The raw natural-language segment request from the user.",
+              "lightning:type": "lightning__textType",
+              "lightning:isPII": false,
+              "copilotAction:isUserInput": false
+            },
+            "conditionsJson": {
+              "title": "Conditions Json",
+              "description": "The conditions + logicalShape produced by ExtractConditions.",
+              "lightning:type": "lightning__textType",
+              "lightning:isPII": false,
+              "copilotAction:isUserInput": false
+            },
+            "segmentOnEntity": {
+              "title": "Segment On Entity",
+              "description": "The resolved segment-on DMO api name.",
+              "lightning:type": "lightning__textType",
+              "lightning:isPII": false,
+              "copilotAction:isUserInput": false
+            },
+            "dataspace": {
+              "title": "Dataspace",
+              "description": "Optional. Scopes the path-existence lookups to a data space.",
+              "lightning:type": "lightning__textType",
+              "lightning:isPII": false,
+              "copilotAction:isUserInput": false
+            },
+            "relevantAttributesJson": {
+              "title": "Relevant Attributes Json",
+              "description": "The resolved attributes map from SearchAlmAttributes (the only catalog Pass-2 maps over).",
+              "lightning:type": "lightning__textType",
+              "lightning:isPII": false,
+              "copilotAction:isUserInput": false
+            },
+            "selectedCisJson": {
+              "title": "Selected Cis Json",
+              "description": "Optional. The calculated insights from SelectMappingDmos; supplies the structural fields (subject, path, whether a measure rolls up, filterable dimensions) for a CI condition.",
+              "lightning:type": "lightning__textType",
+              "lightning:isPII": false,
+              "copilotAction:isUserInput": false
+            },
+            "selectedSegmentsJson": {
+              "title": "Selected Segments Json",
+              "description": "Optional. The segments from SelectMappingDmos; a condition reading from one is mapped to that nested segment instead of to an attribute.",
+              "lightning:type": "lightning__textType",
+              "lightning:isPII": false,
+              "copilotAction:isUserInput": false
+            }
+          },
+          "lightning:type": "lightning__objectType",
+          "lightning:textIndexed": true
+        },
+        "outputSchema": {
+          "unevaluatedProperties": false,
+          "properties": {
+            "status": {
+              "title": "Status",
+              "description": "RESOLVED or ERROR.",
+              "lightning:type": "lightning__textType",
+              "lightning:isPII": false,
+              "copilotAction:isDisplayable": false,
+              "copilotAction:isUsedByPlanner": false
+            },
+            "resultJson": {
+              "title": "Result Json",
+              "description": "JSON with 'conditionMappings' (operator + value + direct/aggregation grouping) when RESOLVED.",
+              "lightning:type": "lightning__textType",
+              "lightning:isPII": false,
+              "copilotAction:isDisplayable": false,
+              "copilotAction:isUsedByPlanner": false
+            },
+            "nextStep": {
+              "title": "Next Step",
+              "description": "The next state-machine step: 'resolve_values' when RESOLVED, else 'map_conditions'.",
+              "lightning:type": "lightning__textType",
+              "lightning:isPII": false,
+              "copilotAction:isDisplayable": false,
+              "copilotAction:isUsedByPlanner": false
+            }
+          },
+          "lightning:type": "lightning__objectType",
+          "lightning:textIndexed": true
+        },
+        "availability": {
+          "available": false,
+          "status": 400,
+          "diagnostics": [
+            "A valid JSON request with team, org, and channel IDs is required."
+          ]
+        }
+      },
+      {
+        "name": "ResolveValues",
+        "source": "D360MarketingAgent__ResolveValues",
+        "target": {
+          "type": "standardInvocableAction",
+          "name": "resolveValues",
+          "uri": "standardInvocableAction://resolveValues"
+        },
+        "endpoint": "https://retrieve64.emalteaproductions.workers.dev/definitions/def_8768e45187c89965/tools/tool_7981a00a75dcdefc",
+        "description": "Resolve missing or vague condition values. Filter-leaf values are auto-resolved via WAII (when enabled); aggregation subject thresholds (and, when WAII is off, all values) are asked from the user.",
+        "requireConfirmation": false,
+        "inputSchema": {
+          "required": [
+            "conditionMappingsJson",
+            "segmentOnEntity"
+          ],
+          "unevaluatedProperties": false,
+          "properties": {
+            "userUtterance": {
+              "title": "User Utterance",
+              "description": "The raw natural-language segment request from the user.",
+              "lightning:type": "lightning__textType",
+              "lightning:isPII": false,
+              "copilotAction:isUserInput": false
+            },
+            "conditionMappingsJson": {
+              "title": "Condition Mappings Json",
+              "description": "The conditionMappings produced by MapConditions (each leaf has operator + value).",
+              "lightning:type": "lightning__textType",
+              "lightning:isPII": false,
+              "copilotAction:isUserInput": false
+            },
+            "segmentOnEntity": {
+              "title": "Segment On Entity",
+              "description": "The resolved segment-on DMO api name.",
+              "lightning:type": "lightning__textType",
+              "lightning:isPII": false,
+              "copilotAction:isUserInput": false
+            },
+            "dataspace": {
+              "title": "Dataspace",
+              "description": "Optional. Scopes metadata lookups to a data space.",
+              "lightning:type": "lightning__textType",
+              "lightning:isPII": false,
+              "copilotAction:isUserInput": false
+            },
+            "userSelection": {
+              "title": "User Selection",
+              "description": "Optional. On a follow-up turn, the user's answers as semicolon-separated 'ref=value' pairs.",
+              "lightning:type": "lightning__textType",
+              "lightning:isPII": false,
+              "copilotAction:isUserInput": false
+            },
+            "priorMappingsJson": {
+              "title": "Prior Mappings Json",
+              "description": "Optional. The conditionMappings + pendingRefs from the prior turn; used to apply the user's answers deterministically.",
+              "lightning:type": "lightning__textType",
+              "lightning:isPII": false,
+              "copilotAction:isUserInput": false
+            },
+            "selectedCisJson": {
+              "title": "Selected Cis Json",
+              "description": "Optional. The calculated insights from SelectMappingDmos; a measure that does not roll up requires a value for every filterable dimension.",
+              "lightning:type": "lightning__textType",
+              "lightning:isPII": false,
+              "copilotAction:isUserInput": false
+            }
+          },
+          "lightning:type": "lightning__objectType",
+          "lightning:textIndexed": true
+        },
+        "outputSchema": {
+          "unevaluatedProperties": false,
+          "properties": {
+            "status": {
+              "title": "Status",
+              "description": "RESOLVED, NEEDS_USER_INPUT, or ERROR.",
+              "lightning:type": "lightning__textType",
+              "lightning:isPII": false,
+              "copilotAction:isDisplayable": false,
+              "copilotAction:isUsedByPlanner": true
+            },
+            "resultJson": {
+              "title": "Result Json",
+              "description": "JSON with 'conditionMappings' (values resolved) when RESOLVED.",
+              "lightning:type": "lightning__textType",
+              "lightning:isPII": false,
+              "copilotAction:isDisplayable": false,
+              "copilotAction:isUsedByPlanner": true
+            },
+            "question": {
+              "title": "Question",
+              "description": "Question to present to the user (when NEEDS_USER_INPUT).",
+              "lightning:type": "lightning__textType",
+              "lightning:isPII": false,
+              "copilotAction:isDisplayable": false,
+              "copilotAction:isUsedByPlanner": true
+            },
+            "candidatesJson": {
+              "title": "Candidates Json",
+              "description": "JSON array of the values still needed from the user (when NEEDS_USER_INPUT).",
+              "lightning:type": "lightning__textType",
+              "lightning:isPII": false,
+              "copilotAction:isDisplayable": false,
+              "copilotAction:isUsedByPlanner": true
+            },
+            "nextStep": {
+              "title": "Next Step",
+              "description": "The next state-machine step: 'resolve_paths' when RESOLVED, else 'resolve_values'.",
+              "lightning:type": "lightning__textType",
+              "lightning:isPII": false,
+              "copilotAction:isDisplayable": false,
+              "copilotAction:isUsedByPlanner": true
+            }
+          },
+          "lightning:type": "lightning__objectType",
+          "lightning:textIndexed": true
+        },
+        "availability": {
+          "available": false,
+          "status": 400,
+          "diagnostics": [
+            "A valid JSON request with team, org, and channel IDs is required."
+          ]
+        }
+      },
+      {
+        "name": "MergeSegmentCriteria",
+        "source": "D360MarketingAgent__MergeSegmentCriteria",
+        "target": {
+          "type": "standardInvocableAction",
+          "name": "mergeSegmentCriteria",
+          "uri": "standardInvocableAction://mergeSegmentCriteria"
+        },
+        "endpoint": "https://retrieve64.emalteaproductions.workers.dev/definitions/def_8768e45187c89965/tools/tool_94c96506061e5530",
+        "description": "Load the open (edit-canvas) segment and merge the newly generated filters into its criteria (append, replace, or LLM smart-merge). Include and exclude filters are merged into their own buckets. Given segmentId it loads the segment's current include + exclude criteria and segment-on itself, so they need not be threaded through the conversation.",
+        "requireConfirmation": false,
+        "inputSchema": {
+          "required": [],
+          "unevaluatedProperties": false,
+          "properties": {
+            "segmentId": {
+              "title": "Segment Id",
+              "description": "The id of the open (edit-canvas) segment; the action loads its current include + exclude criteria and segment-on itself.",
+              "lightning:type": "lightning__textType",
+              "lightning:isPII": false,
+              "copilotAction:isUserInput": false
+            },
+            "newFilters": {
+              "title": "New Filters",
+              "description": "The newly generated include-criteria filter DSL JSON to merge in (from GenerateSegmentDsl generatedFilters). Blank when the request only removes members, which leaves the segment's include criteria unchanged.",
+              "lightning:type": "lightning__textType",
+              "lightning:isPII": false,
+              "copilotAction:isUserInput": false
+            },
+            "newExcludeFilters": {
+              "title": "New Exclude Filters",
+              "description": "The newly generated exclude-criteria filter DSL JSON (from GenerateSegmentDsl generatedExcludeFilters); merged into the segment's exclude criteria. Empty when there are no exclusions.",
+              "lightning:type": "lightning__textType",
+              "lightning:isPII": false,
+              "copilotAction:isUserInput": false
+            },
+            "canvasCriteriaJson": {
+              "title": "Canvas Criteria Json",
+              "description": "The canvas's live criteria as {include, exclude}, seeded by the segment builder page. Merged into instead of the saved segment's criteria, so a filter the marketer has not saved yet is merged into rather than replaced.",
+              "lightning:type": "lightning__textType",
+              "lightning:isPII": false,
+              "copilotAction:isUserInput": false
+            },
+            "userUtterance": {
+              "title": "User Utterance",
+              "description": "The request that produced the new filters, verbatim. Read for intent only: whether the new filters refine what is on the canvas (the default) or the user asked for a separate filter or aggregation container alongside it.",
+              "lightning:type": "lightning__textType",
+              "lightning:isPII": false,
+              "copilotAction:isUserInput": false
+            },
+            "mode": {
+              "title": "Mode",
+              "description": "append | replace | smart (default smart). Applied to each bucket independently.",
+              "lightning:type": "lightning__textType",
+              "lightning:isPII": false,
+              "copilotAction:isUserInput": false
+            },
+            "currentCriteria": {
+              "title": "Current Criteria",
+              "description": "The segment's existing include-criteria filter DSL JSON; loaded from segmentId when omitted and ignored when canvasCriteriaJson is passed.",
+              "lightning:type": "lightning__textType",
+              "lightning:isPII": false,
+              "copilotAction:isUserInput": false
+            },
+            "currentExcludeCriteria": {
+              "title": "Current Exclude Criteria",
+              "description": "The segment's existing exclude-criteria filter DSL JSON; loaded from segmentId when omitted and ignored when canvasCriteriaJson is passed.",
+              "lightning:type": "lightning__textType",
+              "lightning:isPII": false,
+              "copilotAction:isUserInput": false
+            },
+            "segmentOnEntity": {
+              "title": "Segment On Entity",
+              "description": "The segment-on DMO api name; loaded from segmentId when omitted.",
+              "lightning:type": "lightning__textType",
+              "lightning:isPII": false,
+              "copilotAction:isUserInput": false
+            },
+            "dataspace": {
+              "title": "Dataspace",
+              "description": "Scopes metadata lookups to a data space; loaded from segmentId when omitted.",
+              "lightning:type": "lightning__textType",
+              "lightning:isPII": false,
+              "copilotAction:isUserInput": false
+            }
+          },
+          "lightning:type": "lightning__objectType",
+          "lightning:textIndexed": true
+        },
+        "outputSchema": {
+          "unevaluatedProperties": false,
+          "properties": {
+            "status": {
+              "title": "Status",
+              "description": "RESOLVED or ERROR.",
+              "lightning:type": "lightning__textType",
+              "lightning:isPII": false,
+              "copilotAction:isDisplayable": false,
+              "copilotAction:isUsedByPlanner": true
+            },
+            "generatedFilters": {
+              "title": "Generated Filters",
+              "description": "The finalized merged include-criteria filter DSL JSON (renders the Add filters button).",
+              "lightning:type": "lightning__textType",
+              "lightning:isPII": false,
+              "copilotAction:isDisplayable": true,
+              "copilotAction:isUsedByPlanner": true
+            },
+            "generatedExcludeFilters": {
+              "title": "Generated Exclude Filters",
+              "description": "The finalized merged exclude-criteria filter DSL JSON, applied to the canvas Exclude tab; empty when there are no exclusions.",
+              "lightning:type": "lightning__textType",
+              "lightning:isPII": false,
+              "copilotAction:isDisplayable": true,
+              "copilotAction:isUsedByPlanner": true
+            }
+          },
+          "lightning:type": "lightning__objectType",
+          "lightning:textIndexed": true
+        },
+        "availability": {
+          "available": false,
+          "status": 400,
+          "diagnostics": [
+            "A valid JSON request with team, org, and channel IDs is required."
+          ]
+        }
+      },
+      {
+        "name": "SelectMappingDmos",
+        "source": "D360MarketingAgent__SelectMappingDmos",
+        "target": {
+          "type": "standardInvocableAction",
+          "name": "selectMappingDmos",
+          "uri": "standardInvocableAction://selectMappingDmos"
+        },
+        "endpoint": "https://retrieve64.emalteaproductions.workers.dev/definitions/def_8768e45187c89965/tools/tool_d7f8f65935b77f1b",
+        "description": "Discovery step: selects the DMOs relevant to the extracted conditions (fast Pass-1 LLM narrowing + a parallel ALM attribute-search safety net). Deterministic chain step; outputs are threaded to the next action, not reasoned over by the agent.",
+        "requireConfirmation": false,
+        "inputSchema": {
+          "required": [
+            "utterance",
+            "startEntity"
+          ],
+          "unevaluatedProperties": false,
+          "properties": {
+            "utterance": {
+              "title": "Utterance",
+              "description": "The raw natural-language segment request from the user.",
+              "lightning:type": "lightning__textType",
+              "lightning:isPII": false,
+              "copilotAction:isUserInput": false
+            },
+            "startEntity": {
+              "title": "Start Entity",
+              "description": "The ALM traversal start / segment-on DMO api name.",
+              "lightning:type": "lightning__textType",
+              "lightning:isPII": false,
+              "copilotAction:isUserInput": false
+            },
+            "dataspace": {
+              "title": "Dataspace",
+              "description": "Optional. Scopes the ALM traversal to a data space.",
+              "lightning:type": "lightning__textType",
+              "lightning:isPII": false,
+              "copilotAction:isUserInput": false
+            },
+            "maxDepth": {
+              "title": "Max Depth",
+              "description": "Optional. Max ALM traversal depth passed to the ALM API (blank = 7).",
+              "multipleOf": 1e-34,
+              "lightning:type": "lightning__numberType",
+              "lightning:isPII": false,
+              "copilotAction:isUserInput": false
+            },
+            "isMixedCardinality": {
+              "title": "Is Mixed Cardinality",
+              "description": "When true, mixed-cardinality paths are allowed (restrict=false). Default true.",
+              "lightning:type": "lightning__booleanType",
+              "lightning:isPII": false,
+              "copilotAction:isUserInput": false
+            },
+            "conditionsJson": {
+              "title": "Conditions Json",
+              "description": "Optional. The conditions + logicalShape from ExtractConditions; used to enrich search terms.",
+              "lightning:type": "lightning__textType",
+              "lightning:isPII": false,
+              "copilotAction:isUserInput": false
+            },
+            "publishType": {
+              "title": "Publish Type",
+              "description": "Optional. The publish cadence (standard or rapid); scopes the ALM traversal to what that cadence supports.",
+              "lightning:type": "lightning__textType",
+              "lightning:isPII": false,
+              "copilotAction:isUserInput": false
+            }
+          },
+          "lightning:type": "lightning__objectType",
+          "lightning:textIndexed": true
+        },
+        "outputSchema": {
+          "unevaluatedProperties": false,
+          "properties": {
+            "status": {
+              "title": "Status",
+              "description": "RESOLVED or ERROR.",
+              "lightning:type": "lightning__textType",
+              "lightning:isPII": false,
+              "copilotAction:isDisplayable": false,
+              "copilotAction:isUsedByPlanner": false
+            },
+            "resultJson": {
+              "title": "Result Json",
+              "description": "JSON with 'selectedDmos' (array of DMO api names) when RESOLVED.",
+              "lightning:type": "lightning__textType",
+              "lightning:isPII": false,
+              "copilotAction:isDisplayable": false,
+              "copilotAction:isUsedByPlanner": false
+            },
+            "selectedDmos": {
+              "title": "Selected Dmos",
+              "description": "JSON array of the DMO api names relevant to the conditions, threaded to SearchAlmAttributes.",
+              "lightning:type": "lightning__textType",
+              "lightning:isPII": false,
+              "copilotAction:isDisplayable": false,
+              "copilotAction:isUsedByPlanner": false
+            },
+            "selectedCis": {
+              "title": "Selected Cis",
+              "description": "JSON array of the calculated insights relevant to the conditions (subject, path, measures, filterable dimensions). The only source of CI metadata for the later steps.",
+              "lightning:type": "lightning__textType",
+              "lightning:isPII": false,
+              "copilotAction:isDisplayable": false,
+              "copilotAction:isUsedByPlanner": false
+            },
+            "selectedSegments": {
+              "title": "Selected Segments",
+              "description": "JSON array of the existing segments the conditions read from (id, name, type, publish state and the nesting mode that follows from it). The only source of segment metadata for the later steps. Empty when no condition reads from a segment.",
+              "lightning:type": "lightning__textType",
+              "lightning:isPII": false,
+              "copilotAction:isDisplayable": false,
+              "copilotAction:isUsedByPlanner": false
+            },
+            "nextStep": {
+              "title": "Next Step",
+              "description": "The next state-machine step: 'search_attributes' when RESOLVED, else 'select_mapping_dmos'.",
+              "lightning:type": "lightning__textType",
+              "lightning:isPII": false,
+              "copilotAction:isDisplayable": false,
+              "copilotAction:isUsedByPlanner": false
+            }
+          },
+          "lightning:type": "lightning__objectType",
+          "lightning:textIndexed": true
+        },
+        "availability": {
+          "available": false,
+          "status": 400,
+          "diagnostics": [
+            "A valid JSON request with team, org, and channel IDs is required."
+          ]
+        }
+      },
+      {
+        "name": "SelectSegmentOnEntity",
+        "source": "D360MarketingAgent__SelectSegmentOnEntity",
+        "target": {
+          "type": "standardInvocableAction",
+          "name": "selectSegmentOnEntity",
+          "uri": "standardInvocableAction://selectSegmentOnEntity"
+        },
+        "endpoint": "https://retrieve64.emalteaproductions.workers.dev/definitions/def_8768e45187c89965/tools/tool_96bed96ff8823f30",
+        "description": "Find segment-on DMO using 2-pass LLM filtering",
+        "requireConfirmation": false,
+        "inputSchema": {
+          "required": [
+            "userUtterance"
+          ],
+          "unevaluatedProperties": false,
+          "properties": {
+            "userUtterance": {
+              "title": "User Utterance",
+              "description": "The raw natural-language segment request from the user.",
+              "lightning:type": "lightning__textType",
+              "lightning:isPII": false,
+              "copilotAction:isUserInput": false
+            },
+            "dataspace": {
+              "title": "Dataspace",
+              "description": "Optional. Scopes the DMO catalog to a data space.",
+              "lightning:type": "lightning__textType",
+              "lightning:isPII": false,
+              "copilotAction:isUserInput": false
+            },
+            "providedEntity": {
+              "title": "Provided Entity",
+              "description": "Optional. An explicit segment-on entity hint (apiName or label).",
+              "lightning:type": "lightning__textType",
+              "lightning:isPII": false,
+              "copilotAction:isUserInput": false
+            },
+            "userSelection": {
+              "title": "User Selection",
+              "description": "Optional. On a disambiguation turn, the apiName the user picked from candidatesJson.",
+              "lightning:type": "lightning__textType",
+              "lightning:isPII": false,
+              "copilotAction:isUserInput": false
+            },
+            "previousResponseId": {
+              "title": "Previous Response Id",
+              "description": "Optional. Shared LLM session id; pass it back to continue the same conversation across segment-builder actions.",
+              "lightning:type": "lightning__textType",
+              "lightning:isPII": false,
+              "copilotAction:isUserInput": false
+            }
+          },
+          "lightning:type": "lightning__objectType",
+          "lightning:textIndexed": true
+        },
+        "outputSchema": {
+          "unevaluatedProperties": false,
+          "properties": {
+            "status": {
+              "title": "Status",
+              "description": "RESOLVED, NEEDS_USER_INPUT, or ERROR.",
+              "lightning:type": "lightning__textType",
+              "lightning:isPII": false,
+              "copilotAction:isDisplayable": false,
+              "copilotAction:isUsedByPlanner": true
+            },
+            "question": {
+              "title": "Question",
+              "description": "Human-readable prompt (present when NEEDS_USER_INPUT).",
+              "lightning:type": "lightning__textType",
+              "lightning:isPII": false,
+              "copilotAction:isDisplayable": false,
+              "copilotAction:isUsedByPlanner": true
+            },
+            "candidatesJson": {
+              "title": "Candidates Json",
+              "description": "JSON array of choices, each with the data space it lives in so two same-named DMOs from different data spaces can be told apart (present when NEEDS_USER_INPUT).",
+              "lightning:type": "lightning__textType",
+              "lightning:isPII": false,
+              "copilotAction:isDisplayable": false,
+              "copilotAction:isUsedByPlanner": true
+            },
+            "resultJson": {
+              "title": "Result Json",
+              "description": "Resolved segment-on entity - its apiName, label, category and data space - as a JSON string (present when RESOLVED).",
+              "lightning:type": "lightning__textType",
+              "lightning:isPII": false,
+              "copilotAction:isDisplayable": false,
+              "copilotAction:isUsedByPlanner": true
+            },
+            "segmentOnApiName": {
+              "title": "Segment On Api Name",
+              "description": "The resolved segment-on DMO api name only (present when RESOLVED).",
+              "lightning:type": "lightning__textType",
+              "lightning:isPII": false,
+              "copilotAction:isDisplayable": false,
+              "copilotAction:isUsedByPlanner": true
+            },
+            "dataspace": {
+              "title": "Dataspace",
+              "description": "The data space developer name the resolved DMO lives in ('default' when it is in the default data space); every later step must run in that data space (present when RESOLVED).",
+              "lightning:type": "lightning__textType",
+              "lightning:isPII": false,
+              "copilotAction:isDisplayable": false,
+              "copilotAction:isUsedByPlanner": true
+            },
+            "previousResponseId": {
+              "title": "Previous Response Id",
+              "description": "Shared LLM session id; thread back on the next turn (empty when the session was renewed near the context limit).",
+              "lightning:type": "lightning__textType",
+              "lightning:isPII": false,
+              "copilotAction:isDisplayable": false,
+              "copilotAction:isUsedByPlanner": true
+            },
+            "nextStep": {
+              "title": "Next Step",
+              "description": "The next state-machine step: 'select_mapping_dmos' when RESOLVED, else 'select_entity'.",
+              "lightning:type": "lightning__textType",
+              "lightning:isPII": false,
+              "copilotAction:isDisplayable": false,
+              "copilotAction:isUsedByPlanner": true
+            }
+          },
+          "lightning:type": "lightning__objectType",
+          "lightning:textIndexed": true
+        },
+        "availability": {
+          "available": false,
+          "status": 400,
+          "diagnostics": [
+            "A valid JSON request with team, org, and channel IDs is required."
+          ]
+        }
+      },
+      {
+        "name": "CdpSegmentOverlapAction",
+        "source": "DataCloudAgent__CdpSegmentOverlapAction",
+        "target": {
+          "type": "standardInvocableAction",
+          "name": "cdpSegmentOverlapAction",
+          "uri": "standardInvocableAction://cdpSegmentOverlapAction"
+        },
+        "endpoint": "https://retrieve64.emalteaproductions.workers.dev/definitions/def_8768e45187c89965/tools/tool_403d2f62e911bba4",
+        "description": "Compute the population overlap percentage across two or more existing segments.",
+        "requireConfirmation": false,
+        "inputSchema": {
+          "required": [
+            "segmentIdentifiers"
+          ],
+          "unevaluatedProperties": false,
+          "properties": {
+            "segmentIdentifiers": {
+              "title": "Segment Identifiers",
+              "description": "Multiple segment names or IDs, separated by a comma.",
+              "lightning:type": "lightning__textType",
+              "lightning:isPII": false,
+              "copilotAction:isUserInput": false
+            }
+          },
+          "lightning:type": "lightning__objectType",
+          "lightning:textIndexed": true
+        },
+        "outputSchema": {
+          "unevaluatedProperties": false,
+          "properties": {
+            "overlapPercentage": {
+              "title": "Overlap Percentage",
+              "description": "The overlap percentage between the provided segments.",
+              "lightning:type": "lightning__textType",
+              "lightning:isPII": false,
+              "copilotAction:isDisplayable": true,
+              "copilotAction:isUsedByPlanner": true
+            },
+            "nonErrorMessage": {
+              "title": "Non Error Message",
+              "description": "Set when the feature is disabled, permissions are missing, or more info is needed.",
+              "lightning:type": "lightning__textType",
+              "lightning:isPII": false,
+              "copilotAction:isDisplayable": true,
+              "copilotAction:isUsedByPlanner": true
+            },
+            "errorMessage": {
+              "title": "Error Message",
+              "description": "Set when an unexpected error occurs while computing the overlap.",
+              "lightning:type": "lightning__textType",
+              "lightning:isPII": false,
+              "copilotAction:isDisplayable": true,
+              "copilotAction:isUsedByPlanner": true
+            }
+          },
+          "lightning:type": "lightning__objectType",
+          "lightning:textIndexed": true
+        },
+        "availability": {
+          "available": false,
+          "status": 400,
+          "diagnostics": [
+            "A valid JSON request with team, org, and channel IDs is required."
+          ]
+        }
+      },
+      {
+        "name": "CdpCreateOverlapSegment",
+        "source": "DataCloudAgent__CdpCreateOverlapSegment",
+        "target": {
+          "type": "standardInvocableAction",
+          "name": "cdpCreateOverlapSegment",
+          "uri": "standardInvocableAction://cdpCreateOverlapSegment"
+        },
+        "endpoint": "https://retrieve64.emalteaproductions.workers.dev/definitions/def_8768e45187c89965/tools/tool_0c1bac1884a12c52",
+        "description": "Create a nested segment containing the overlapping population of two segments.",
+        "requireConfirmation": false,
+        "inputSchema": {
+          "required": [
+            "segmentIdentifiers"
+          ],
+          "unevaluatedProperties": false,
+          "properties": {
+            "segmentIdentifiers": {
+              "title": "Segment Identifiers",
+              "description": "The two segment IDs, separated by a comma.",
+              "lightning:type": "lightning__textType",
+              "lightning:isPII": false,
+              "copilotAction:isUserInput": false
+            }
+          },
+          "lightning:type": "lightning__objectType",
+          "lightning:textIndexed": true
+        },
+        "outputSchema": {
+          "unevaluatedProperties": false,
+          "properties": {
+            "overlapPercentage": {
+              "title": "Overlap Percentage",
+              "description": "Segment overlap creation output.",
+              "lightning:type": "lightning__textType",
+              "lightning:isPII": false,
+              "copilotAction:isDisplayable": true,
+              "copilotAction:isUsedByPlanner": true
+            }
+          },
+          "lightning:type": "lightning__objectType",
+          "lightning:textIndexed": true
+        },
+        "availability": {
+          "available": false,
+          "status": 400,
+          "diagnostics": [
+            "A valid JSON request with team, org, and channel IDs is required."
+          ]
+        }
+      }
+    ]
+  },
+  {
+    "agent": "CoolAgent",
+    "planner": "CoolAgent_v1",
+    "definitionId": "def_5466832541c652d4",
+    "orgId": "00Dg500000FO8OnEAL",
+    "channelId": "CoolAgent_v1",
+    "createdAt": "2026-09-28T00:09:29.405Z",
+    "tools": [
+      {
+        "name": "SendEmailVerificationCode",
+        "source": "SvcCopilotTmpl__SendEmailVerificationCode",
+        "target": {
+          "type": "flow",
+          "name": "SvcCopilotTmpl__SendVerificationCode",
+          "uri": "flow://SvcCopilotTmpl__SendVerificationCode"
+        },
+        "endpoint": "https://retrieve64.emalteaproductions.workers.dev/definitions/def_5466832541c652d4/tools/tool_524a8b302e11e1ef",
+        "description": "Sends a generated verification code to the user’s email address.",
+        "requireConfirmation": false,
+        "inputSchema": {
+          "required": [
+            "customerToVerify"
+          ],
+          "unevaluatedProperties": false,
+          "properties": {
+            "customerToVerify": {
+              "title": "Customer To Verify",
+              "description": "Stores the email address or username provided by the customer. This input initiates the verification process.",
+              "lightning:type": "lightning__textType",
+              "lightning:isPII": true,
+              "copilotAction:isUserInput": true
+            }
+          },
+          "lightning:type": "lightning__objectType",
+          "lightning:textIndexed": true
+        },
+        "outputSchema": {
+          "unevaluatedProperties": false,
+          "properties": {
+            "verificationMessage": {
+              "title": "Verification Message",
+              "description": "Stores a generic message that will be displayed to the user.",
+              "lightning:type": "lightning__textType",
+              "lightning:isPII": false,
+              "copilotAction:isDisplayable": true,
+              "copilotAction:isUsedByPlanner": true
+            },
+            "verificationCode": {
+              "title": "Verification Code",
+              "description": "Stores the generated verification code.",
+              "lightning:type": "lightning__textType",
+              "lightning:isPII": false,
+              "copilotAction:isDisplayable": false,
+              "copilotAction:isUsedByPlanner": false
+            },
+            "authenticationKey": {
+              "title": "Authentication Key",
+              "description": "Stores the authentication key that’s used to generate the verification code.",
+              "lightning:type": "lightning__textType",
+              "lightning:isPII": false,
+              "copilotAction:isDisplayable": false,
+              "copilotAction:isUsedByPlanner": false
+            },
+            "customerId": {
+              "title": "Customer ID",
+              "description": "Stores the Salesforce user ID or contact ID.",
+              "lightning:type": "lightning__textType",
+              "lightning:isPII": false,
+              "copilotAction:isDisplayable": false,
+              "copilotAction:isUsedByPlanner": false
+            },
+            "customerType": {
+              "title": "Customer Type",
+              "description": "Stores the customer ID type, whether it’s a Salesforce user or a contact.",
+              "lightning:type": "lightning__textType",
+              "lightning:isPII": false,
+              "copilotAction:isDisplayable": false,
+              "copilotAction:isUsedByPlanner": false
+            }
+          },
+          "lightning:type": "lightning__objectType",
+          "lightning:textIndexed": true
+        },
+        "availability": {
+          "available": false,
+          "status": 400,
+          "diagnostics": [
+            "A valid JSON request with team, org, and channel IDs is required."
+          ]
+        }
+      },
+      {
+        "name": "VerifyCustomer",
+        "source": "SvcCopilotTmpl__VerifyCustomer",
+        "target": {
+          "type": "flow",
+          "name": "SvcCopilotTmpl__VerifyCode",
+          "uri": "flow://SvcCopilotTmpl__VerifyCode"
+        },
+        "endpoint": "https://retrieve64.emalteaproductions.workers.dev/definitions/def_5466832541c652d4/tools/tool_b4d7cfae69ad52fd",
+        "description": "Verifies whether the verification code entered by the user matches the code sent to the user's email address.",
+        "requireConfirmation": false,
+        "inputSchema": {
+          "required": [
+            "authenticationKey",
+            "customerCode",
+            "customerId",
+            "customerType"
+          ],
+          "unevaluatedProperties": false,
+          "properties": {
+            "authenticationKey": {
+              "title": "Authentication Key",
+              "description": "Stores the authentication key that’s used to generate the verification code.",
+              "lightning:type": "lightning__textType",
+              "lightning:isPII": false,
+              "copilotAction:isUserInput": false
+            },
+            "customerCode": {
+              "title": "Customer Code",
+              "description": "Stores the verification code entered by the user in the conversation, which they received by email.",
+              "lightning:type": "lightning__textType",
+              "lightning:isPII": false,
+              "copilotAction:isUserInput": true
+            },
+            "customerId": {
+              "title": "Customer ID",
+              "description": "Stores the Salesforce user ID or contact ID.",
+              "lightning:type": "lightning__textType",
+              "lightning:isPII": false,
+              "copilotAction:isUserInput": false
+            },
+            "customerType": {
+              "title": "Customer Type",
+              "description": "Stores the customer ID type, whether it’s a Salesforce user or a contact.",
+              "lightning:type": "lightning__textType",
+              "lightning:isPII": false,
+              "copilotAction:isUserInput": false
+            }
+          },
+          "lightning:type": "lightning__objectType",
+          "lightning:textIndexed": true
+        },
+        "outputSchema": {
+          "unevaluatedProperties": false,
+          "properties": {
+            "isVerified": {
+              "title": "Verified",
+              "description": "Stores a boolean value that indicates whether the customer code is verified.",
+              "lightning:type": "lightning__booleanType",
+              "lightning:isPII": false,
+              "copilotAction:isDisplayable": false,
+              "copilotAction:isUsedByPlanner": false
+            },
+            "customerId": {
+              "title": "Customer Id",
+              "description": "Stores the Salesforce user ID or contact ID.",
+              "lightning:type": "lightning__textType",
+              "lightning:isPII": false,
+              "copilotAction:isDisplayable": false,
+              "copilotAction:isUsedByPlanner": false
+            },
+            "customerType": {
+              "title": "Customer Type",
+              "description": "Stores Type of ID",
+              "lightning:type": "lightning__textType",
+              "lightning:isPII": false,
+              "copilotAction:isDisplayable": false,
+              "copilotAction:isUsedByPlanner": false
+            },
+            "messageAfterVerification": {
+              "title": "Message After Verification",
+              "description": "Stores a generic message to be displayed after successful verification.",
+              "lightning:type": "lightning__textType",
+              "lightning:isPII": false,
+              "copilotAction:isDisplayable": true,
+              "copilotAction:isUsedByPlanner": true
+            }
+          },
+          "lightning:type": "lightning__objectType",
+          "lightning:textIndexed": true
+        },
+        "availability": {
+          "available": false,
+          "status": 400,
+          "diagnostics": [
+            "A valid JSON request with team, org, and channel IDs is required."
+          ]
+        }
+      },
+      {
+        "name": "AnswerQuestionsWithKnowledge",
+        "source": "EmployeeCopilot__AnswerQuestionsWithKnowledge",
+        "target": {
+          "type": "standardInvocableAction",
+          "name": "streamKnowledgeSearch",
+          "uri": "standardInvocableAction://streamKnowledgeSearch"
+        },
+        "endpoint": "https://retrieve64.emalteaproductions.workers.dev/definitions/def_5466832541c652d4/tools/tool_02a679564a8e4bdd",
+        "description": "Answers questions about company policies and procedures, troubleshooting steps, or product information. For example: 'What is your return policy?' 'How do I fix an issue?' or 'What features does a product have?'",
+        "requireConfirmation": false,
+        "inputSchema": {
+          "required": [
+            "query"
+          ],
+          "unevaluatedProperties": false,
+          "properties": {
+            "query": {
+              "title": "Query",
+              "description": "Required. A string created by generative AI to be used in the knowledge article search.",
+              "lightning:type": "lightning__textType",
+              "lightning:isPII": false,
+              "copilotAction:isUserInput": true
+            },
+            "citationsUrl": {
+              "title": "Citations Url",
+              "description": "The URL to use for citations for custom Agents.",
+              "const": "",
+              "lightning:type": "lightning__textType",
+              "lightning:isPII": false,
+              "copilotAction:isUserInput": true
+            },
+            "ragFeatureConfigId": {
+              "title": "RAG Feature Configuration Id",
+              "description": "The RAG Feature ID to use for grounding this copilot action invocation.",
+              "const": "",
+              "lightning:type": "lightning__textType",
+              "lightning:isPII": false,
+              "copilotAction:isUserInput": true
+            },
+            "citationsEnabled": {
+              "title": "Citations Enabled",
+              "description": "Whether or not citations are enabled.",
+              "const": false,
+              "lightning:type": "lightning__booleanType",
+              "lightning:isPII": false,
+              "copilotAction:isUserInput": true
+            }
+          },
+          "lightning:type": "lightning__objectType",
+          "lightning:textIndexed": true
+        },
+        "outputSchema": {
+          "unevaluatedProperties": false,
+          "properties": {
+            "knowledgeSummary": {
+              "title": "Knowledge Summary",
+              "description": "A string formatted as rich text that includes a summary of the information retrieved from the knowledge articles and citations to those articles.",
+              "maxLength": 100000,
+              "lightning:type": "lightning__richTextType",
+              "lightning:isPII": false,
+              "copilotAction:isDisplayable": true,
+              "copilotAction:isUsedByPlanner": true,
+              "copilotAction:useHydratedPrompt": true
+            },
+            "citationSources": {
+              "title": "Citation Sources",
+              "description": "Source links for the chunks in the hydrated prompt that's used by the planner service.",
+              "lightning:type": "@apexClassType/AiCopilot__GenAiCitationInput",
+              "lightning:isPII": false,
+              "copilotAction:isDisplayable": false,
+              "copilotAction:isUsedByPlanner": true
+            }
+          },
+          "lightning:type": "lightning__objectType",
+          "lightning:textIndexed": true
+        },
+        "availability": {
+          "available": false,
+          "status": 400,
+          "diagnostics": [
+            "A valid JSON request with team, org, and channel IDs is required."
+          ]
+        }
+      },
+      {
+        "name": "IdentifyCustomerByEmail",
+        "source": "SvcCopilotTmpl__IdentifyCustomerByEmail",
+        "target": {
+          "type": "flow",
+          "name": "SvcCopilotTmpl__IdentifyCustomer",
+          "uri": "flow://SvcCopilotTmpl__IdentifyCustomer"
+        },
+        "endpoint": "https://retrieve64.emalteaproductions.workers.dev/definitions/def_5466832541c652d4/tools/tool_827c662df43baed3",
+        "description": "Identify a customer by their email address and return their contact record.",
+        "requireConfirmation": false,
+        "inputSchema": {
+          "required": [
+            "emailAddress"
+          ],
+          "unevaluatedProperties": false,
+          "properties": {
+            "emailAddress": {
+              "title": "Email Address",
+              "description": "Stores the email address provided by the customer.",
+              "lightning:type": "lightning__textType",
+              "lightning:isPII": true,
+              "copilotAction:isUserInput": true
+            }
+          },
+          "lightning:type": "lightning__objectType",
+          "lightning:textIndexed": true
+        },
+        "outputSchema": {
+          "unevaluatedProperties": false,
+          "properties": {
+            "contactRecord": {
+              "title": "Contact record",
+              "description": "The Contact record associated with the identified customer.",
+              "lightning:type": "lightning__recordInfoType",
+              "lightning:sObjectInfo": {
+                "apiName": "Contact"
+              },
+              "lightning:isPII": false,
+              "copilotAction:isDisplayable": true,
+              "copilotAction:isUsedByPlanner": true
+            }
+          },
+          "lightning:type": "lightning__objectType",
+          "lightning:textIndexed": true
+        },
+        "availability": {
+          "available": false,
+          "status": 400,
+          "diagnostics": [
+            "A valid JSON request with team, org, and channel IDs is required."
+          ]
+        }
+      },
+      {
+        "name": "FinalizeReservation",
+        "source": "SvcCopilotTmpl__FinalizeReservation",
+        "target": {
+          "type": "flow",
+          "name": "SvcCopilotTmpl__FinalizeReservation",
+          "uri": "flow://SvcCopilotTmpl__FinalizeReservation"
+        },
+        "endpoint": "https://retrieve64.emalteaproductions.workers.dev/definitions/def_5466832541c652d4/tools/tool_1b927dd37104e6fe",
+        "description": "Books and finalizes a reservation for the time designated by the customer.",
+        "requireConfirmation": true,
+        "inputSchema": {
+          "required": [
+            "dateTime"
+          ],
+          "unevaluatedProperties": false,
+          "properties": {
+            "contactRecord": {
+              "title": "Contact record",
+              "description": "The contact record associated with the identified customer.",
+              "lightning:type": "lightning__recordInfoType",
+              "lightning:sObjectInfo": {
+                "apiName": "Contact"
+              },
+              "lightning:isPII": false,
+              "copilotAction:isUserInput": false
+            },
+            "dateTime": {
+              "title": "Date time",
+              "description": "Stores the date and time of the customer’s reservation.",
+              "lightning:type": "lightning__dateTimeStringType",
+              "lightning:isPII": false,
+              "copilotAction:isUserInput": false
+            }
+          },
+          "lightning:type": "lightning__objectType",
+          "lightning:textIndexed": true
+        },
+        "outputSchema": {
+          "unevaluatedProperties": false,
+          "properties": {
+            "outcomeMessage": {
+              "title": "Outcome message",
+              "description": "Stores the message that lets the customer know whether the reservation was successfully finalized.",
+              "lightning:type": "lightning__textType",
+              "lightning:isPII": false,
+              "copilotAction:isDisplayable": true,
+              "copilotAction:isUsedByPlanner": true
+            }
+          },
+          "lightning:type": "lightning__objectType",
+          "lightning:textIndexed": true
+        },
+        "availability": {
+          "available": false,
+          "status": 400,
+          "diagnostics": [
+            "A valid JSON request with team, org, and channel IDs is required."
+          ]
+        }
+      },
+      {
+        "name": "GetReservationTimeSlots",
+        "source": "SvcCopilotTmpl__GetReservationTimeSlots",
+        "target": {
+          "type": "flow",
+          "name": "SvcCopilotTmpl__GetAvailableTimeSlots",
+          "uri": "flow://SvcCopilotTmpl__GetAvailableTimeSlots"
+        },
+        "endpoint": "https://retrieve64.emalteaproductions.workers.dev/definitions/def_5466832541c652d4/tools/tool_a23f0a4b0c824f13",
+        "description": "Returns a list of available time slots for the date specified by the customer.",
+        "requireConfirmation": false,
+        "inputSchema": {
+          "required": [
+            "date"
+          ],
+          "unevaluatedProperties": false,
+          "properties": {
+            "date": {
+              "title": "Date",
+              "description": "Stores the date identified by the customer to look up available time slots for.",
+              "lightning:type": "lightning__dateType",
+              "lightning:isPII": false,
+              "copilotAction:isUserInput": false
+            }
+          },
+          "lightning:type": "lightning__objectType",
+          "lightning:textIndexed": true
+        },
+        "outputSchema": {
+          "unevaluatedProperties": false,
+          "properties": {
+            "AvailableTimeSlots": {
+              "title": "Available time slots",
+              "description": "Stores the time slots available on the date identified by the customer.",
+              "lightning:type": "lightning__textType",
+              "lightning:isPII": false,
+              "copilotAction:isDisplayable": true,
+              "copilotAction:isUsedByPlanner": true
+            }
+          },
+          "lightning:type": "lightning__objectType",
+          "lightning:textIndexed": true
+        },
+        "availability": {
+          "available": false,
+          "status": 400,
+          "diagnostics": [
+            "A valid JSON request with team, org, and channel IDs is required."
+          ]
+        }
+      },
+      {
+        "name": "CancelOrder",
+        "source": "SvcCopilotTmpl__CancelOrder",
+        "target": {
+          "type": "flow",
+          "name": "SvcCopilotTmpl__CancelOrder",
+          "uri": "flow://SvcCopilotTmpl__CancelOrder"
+        },
+        "endpoint": "https://retrieve64.emalteaproductions.workers.dev/definitions/def_5466832541c652d4/tools/tool_88d70a9ceb94ca0c",
+        "description": "Cancels a customer’s order.",
+        "requireConfirmation": true,
+        "inputSchema": {
+          "required": [
+            "orderNumber"
+          ],
+          "unevaluatedProperties": false,
+          "properties": {
+            "orderNumber": {
+              "title": "orderNumber",
+              "description": "Stores the order number provided by the customer to cancel.",
+              "lightning:type": "lightning__textType",
+              "lightning:isPII": false,
+              "copilotAction:isUserInput": false
+            }
+          },
+          "lightning:type": "lightning__objectType",
+          "lightning:textIndexed": true
+        },
+        "outputSchema": {
+          "unevaluatedProperties": false,
+          "properties": {
+            "outcomeMessage": {
+              "title": "Outcome message",
+              "description": "Stores the message that lets the customer know whether the order was successfully cancelled.",
+              "lightning:type": "lightning__textType",
+              "lightning:isPII": false,
+              "copilotAction:isDisplayable": true,
+              "copilotAction:isUsedByPlanner": true
+            }
+          },
+          "lightning:type": "lightning__objectType",
+          "lightning:textIndexed": true
+        },
+        "availability": {
+          "available": false,
+          "status": 400,
+          "diagnostics": [
+            "A valid JSON request with team, org, and channel IDs is required."
+          ]
+        }
+      },
+      {
+        "name": "GetOrderByOrderNumber",
+        "source": "SvcCopilotTmpl__GetOrderByOrderNumber",
+        "target": {
+          "type": "flow",
+          "name": "SvcCopilotTmpl__GetOrderByOrderNumber",
+          "uri": "flow://SvcCopilotTmpl__GetOrderByOrderNumber"
+        },
+        "endpoint": "https://retrieve64.emalteaproductions.workers.dev/definitions/def_5466832541c652d4/tools/tool_ee56a0b1ccfb71f3",
+        "description": "Returns the order information associated with a given contact ID and order number.",
+        "requireConfirmation": false,
+        "inputSchema": {
+          "required": [
+            "contactRecord",
+            "orderNumber"
+          ],
+          "unevaluatedProperties": false,
+          "properties": {
+            "contactRecord": {
+              "title": "Contact record",
+              "description": "The contact record associated with the identified customer.",
+              "lightning:type": "lightning__recordInfoType",
+              "lightning:sObjectInfo": {
+                "apiName": "Contact"
+              },
+              "lightning:isPII": false,
+              "copilotAction:isUserInput": false
+            },
+            "orderNumber": {
+              "title": "orderNumber",
+              "description": "Stores the order number provided by the customer to identify a specific order.",
+              "lightning:type": "lightning__textType",
+              "lightning:isPII": false,
+              "copilotAction:isUserInput": false
+            }
+          },
+          "lightning:type": "lightning__objectType",
+          "lightning:textIndexed": true
+        },
+        "outputSchema": {
+          "unevaluatedProperties": false,
+          "properties": {
+            "orderDetails": {
+              "title": "orderDetails",
+              "description": "Stores the information about the order number, status, and delivery date for the identified order.",
+              "lightning:type": "lightning__textType",
+              "lightning:isPII": false,
+              "copilotAction:isDisplayable": true,
+              "copilotAction:isUsedByPlanner": true
+            }
+          },
+          "lightning:type": "lightning__objectType",
+          "lightning:textIndexed": true
+        },
+        "availability": {
+          "available": false,
+          "status": 400,
+          "diagnostics": [
+            "A valid JSON request with team, org, and channel IDs is required."
+          ]
+        }
+      },
+      {
+        "name": "GetOrdersByContact",
+        "source": "SvcCopilotTmpl__GetOrdersByContact",
+        "target": {
+          "type": "flow",
+          "name": "SvcCopilotTmpl__GetOrdersByContact",
+          "uri": "flow://SvcCopilotTmpl__GetOrdersByContact"
+        },
+        "endpoint": "https://retrieve64.emalteaproductions.workers.dev/definitions/def_5466832541c652d4/tools/tool_c3377d2c11d7c6bf",
+        "description": "Returns a list of orders associated with a given contact record.",
+        "requireConfirmation": false,
+        "inputSchema": {
+          "required": [
+            "contactRecord"
+          ],
+          "unevaluatedProperties": false,
+          "properties": {
+            "contactRecord": {
+              "title": "Contact record",
+              "description": "The contact record associated with the identified customer.",
+              "lightning:type": "lightning__recordInfoType",
+              "lightning:sObjectInfo": {
+                "apiName": "Contact"
+              },
+              "lightning:isPII": false,
+              "copilotAction:isUserInput": false
+            }
+          },
+          "lightning:type": "lightning__objectType",
+          "lightning:textIndexed": true
+        },
+        "outputSchema": {
+          "unevaluatedProperties": false,
+          "properties": {
+            "ContactOrders": {
+              "title": "ContactOrders",
+              "description": "Stores the list of orders associated with a contact record.",
+              "lightning:type": "lightning__textType",
+              "lightning:isPII": false,
+              "copilotAction:isDisplayable": true,
+              "copilotAction:isUsedByPlanner": true
+            }
+          },
+          "lightning:type": "lightning__objectType",
+          "lightning:textIndexed": true
+        },
+        "availability": {
+          "available": false,
+          "status": 400,
+          "diagnostics": [
+            "A valid JSON request with team, org, and channel IDs is required."
+          ]
+        }
+      },
+      {
+        "name": "GetDeliveryTimeSlots",
+        "source": "SvcCopilotTmpl__GetDeliveryTimeSlots",
+        "target": {
+          "type": "flow",
+          "name": "SvcCopilotTmpl__GetDeliveryTimeSlots",
+          "uri": "flow://SvcCopilotTmpl__GetDeliveryTimeSlots"
+        },
+        "endpoint": "https://retrieve64.emalteaproductions.workers.dev/definitions/def_5466832541c652d4/tools/tool_edbd78b4d089ea13",
+        "description": "Returns a list of available time slots to schedule a delivery.",
+        "requireConfirmation": false,
+        "inputSchema": {
+          "required": [
+            "date"
+          ],
+          "unevaluatedProperties": false,
+          "properties": {
+            "date": {
+              "title": "date",
+              "description": "Stores the desired date identified by the customer to schedule a delivery.",
+              "lightning:type": "lightning__dateType",
+              "lightning:isPII": false,
+              "copilotAction:isUserInput": false
+            }
+          },
+          "lightning:type": "lightning__objectType",
+          "lightning:textIndexed": true
+        },
+        "outputSchema": {
+          "unevaluatedProperties": false,
+          "properties": {
+            "AvailableTimeSlots": {
+              "title": "AvailableTimeSlots",
+              "description": "Stores the time slots available on the date identified by the customer.",
+              "lightning:type": "lightning__textType",
+              "lightning:isPII": false,
+              "copilotAction:isDisplayable": true,
+              "copilotAction:isUsedByPlanner": true
+            }
+          },
+          "lightning:type": "lightning__objectType",
+          "lightning:textIndexed": true
+        },
+        "availability": {
+          "available": false,
+          "status": 400,
+          "diagnostics": [
+            "A valid JSON request with team, org, and channel IDs is required."
+          ]
+        }
+      },
+      {
+        "name": "FinalizeNewDeliveryTime",
+        "source": "SvcCopilotTmpl__FinalizeNewDeliveryTime",
+        "target": {
+          "type": "flow",
+          "name": "SvcCopilotTmpl__FinalizeDeliveryTime",
+          "uri": "flow://SvcCopilotTmpl__FinalizeDeliveryTime"
+        },
+        "endpoint": "https://retrieve64.emalteaproductions.workers.dev/definitions/def_5466832541c652d4/tools/tool_455c913de72472fb",
+        "description": "Updates the scheduled delivery time to the time slot selected by the customer.",
+        "requireConfirmation": true,
+        "inputSchema": {
+          "required": [
+            "dateTime"
+          ],
+          "unevaluatedProperties": false,
+          "properties": {
+            "contactRecord": {
+              "title": "Contact record",
+              "description": "The contact record associated with the identified customer.",
+              "lightning:type": "lightning__recordInfoType",
+              "lightning:sObjectInfo": {
+                "apiName": "Contact"
+              },
+              "lightning:isPII": false,
+              "copilotAction:isUserInput": false
+            },
+            "dateTime": {
+              "title": "dateTime",
+              "description": "Stores the order delivery time slot selected by the customer.",
+              "lightning:type": "lightning__dateTimeStringType",
+              "lightning:isPII": false,
+              "copilotAction:isUserInput": false
+            }
+          },
+          "lightning:type": "lightning__objectType",
+          "lightning:textIndexed": true
+        },
+        "outputSchema": {
+          "unevaluatedProperties": false,
+          "properties": {
+            "outcomeMessage": {
+              "title": "Outcome message",
+              "description": "Stores the message that lets the customer know whether the delivery time was successfully finalized.",
+              "lightning:type": "lightning__textType",
+              "lightning:isPII": false,
+              "copilotAction:isDisplayable": true,
+              "copilotAction:isUsedByPlanner": true
+            }
+          },
+          "lightning:type": "lightning__objectType",
+          "lightning:textIndexed": true
+        },
+        "availability": {
+          "available": false,
+          "status": 400,
+          "diagnostics": [
+            "A valid JSON request with team, org, and channel IDs is required."
+          ]
+        }
+      },
+      {
+        "name": "UpdateVerifiedContact",
+        "source": "SvcCopilotTmpl__UpdateVerifiedContact",
+        "target": {
+          "type": "flow",
+          "name": "SvcCopilotTmpl__UpdateVrfyCtct",
+          "uri": "flow://SvcCopilotTmpl__UpdateVrfyCtct"
+        },
+        "endpoint": "https://retrieve64.emalteaproductions.workers.dev/definitions/def_5466832541c652d4/tools/tool_b9de880864ee2e75",
+        "description": "Updates fields on a customer’s contact record, such as the email address, phone number, or postal address.",
+        "requireConfirmation": true,
+        "inputSchema": {
+          "required": [
+            "verifiedContactID"
+          ],
+          "unevaluatedProperties": false,
+          "properties": {
+            "verifiedContactID": {
+              "title": "Verified Contact record ID",
+              "description": "Stores the contact record ID to be updated.",
+              "lightning:type": "lightning__textType",
+              "lightning:isPII": false,
+              "copilotAction:isUserInput": false
+            },
+            "newCity": {
+              "title": "New City",
+              "description": "Stores the value of the new city provided by the customer. If no change is desired, this variable is empty.",
+              "lightning:type": "lightning__textType",
+              "lightning:isPII": false,
+              "copilotAction:isUserInput": true
+            },
+            "newEmailAddress": {
+              "title": "New Email Address",
+              "description": "Stores the value of the new email address provided by the customer. If no change is desired, this variable is empty.",
+              "lightning:type": "lightning__textType",
+              "lightning:isPII": true,
+              "copilotAction:isUserInput": true
+            },
+            "newPhoneNumber": {
+              "title": "New Phone Number",
+              "description": "Stores the value of the new phone number provided by the customer. If no change is desired, this variable is empty.",
+              "lightning:type": "lightning__textType",
+              "lightning:isPII": true,
+              "copilotAction:isUserInput": true
+            },
+            "newPostalCode": {
+              "title": "New Postal Code",
+              "description": "Stores the value of the new postal code provided by the customer. If no change is desired, this variable is empty.",
+              "lightning:type": "lightning__textType",
+              "lightning:isPII": false,
+              "copilotAction:isUserInput": true
+            },
+            "newState": {
+              "title": "New State",
+              "description": "Stores the value of the new state provided by the customer. If no change is desired, this variable is empty.",
+              "lightning:type": "lightning__textType",
+              "lightning:isPII": false,
+              "copilotAction:isUserInput": true
+            },
+            "newStreetAddress": {
+              "title": "New Street Address",
+              "description": "Stores the value of the new street address provided by the customer. If no change is desired, this variable is empty.",
+              "lightning:type": "lightning__textType",
+              "lightning:isPII": false,
+              "copilotAction:isUserInput": true
+            }
+          },
+          "lightning:type": "lightning__objectType",
+          "lightning:textIndexed": true
+        },
+        "outputSchema": {
+          "unevaluatedProperties": false,
+          "properties": {
+            "contactRecord": {
+              "title": "Contact record",
+              "description": "Stores the contact record to be updated.",
+              "lightning:type": "lightning__recordInfoType",
+              "lightning:sObjectInfo": {
+                "apiName": "Contact"
+              },
+              "lightning:isPII": false,
+              "copilotAction:isDisplayable": true,
+              "copilotAction:isUsedByPlanner": true
+            }
+          },
+          "lightning:type": "lightning__objectType",
+          "lightning:textIndexed": true
+        },
+        "availability": {
+          "available": false,
+          "status": 400,
+          "diagnostics": [
+            "A valid JSON request with team, org, and channel IDs is required."
+          ]
+        }
+      },
+      {
+        "name": "ResetSecurePassword",
+        "source": "SvcCopilotTmpl__ResetSecurePassword",
+        "target": {
+          "type": "flow",
+          "name": "SvcCopilotTmpl__ResetScrPassword",
+          "uri": "flow://SvcCopilotTmpl__ResetScrPassword"
+        },
+        "endpoint": "https://retrieve64.emalteaproductions.workers.dev/definitions/def_5466832541c652d4/tools/tool_ffc8b6c9647e02b3",
+        "description": "Send a password reset link to the email address associated with the given Contact ID.",
+        "requireConfirmation": true,
+        "inputSchema": {
+          "required": [
+            "verifiedContactID"
+          ],
+          "unevaluatedProperties": false,
+          "properties": {
+            "verifiedContactID": {
+              "title": "Verified Contact record ID",
+              "description": "Stores the contact record ID to be updated.",
+              "lightning:type": "lightning__textType",
+              "lightning:isPII": false,
+              "copilotAction:isUserInput": false
+            }
+          },
+          "lightning:type": "lightning__objectType",
+          "lightning:textIndexed": true
+        },
+        "outputSchema": {
+          "unevaluatedProperties": false,
+          "properties": {
+            "outcomeMessage": {
+              "title": "Outcome message",
+              "description": "Stores the message that lets the customer know whether the password was successfully reset.",
+              "lightning:type": "lightning__textType",
+              "lightning:isPII": false,
+              "copilotAction:isDisplayable": true,
+              "copilotAction:isUsedByPlanner": true
+            }
+          },
+          "lightning:type": "lightning__objectType",
+          "lightning:textIndexed": true
+        },
+        "availability": {
+          "available": false,
+          "status": 400,
+          "diagnostics": [
+            "A valid JSON request with team, org, and channel IDs is required."
+          ]
+        }
+      },
+      {
+        "name": "GetCasesForVerifiedContact",
+        "source": "SvcCopilotTmpl__GetCasesForVerifiedContact",
+        "target": {
+          "type": "flow",
+          "name": "SvcCopilotTmpl__GetCasesVrfyCtct",
+          "uri": "flow://SvcCopilotTmpl__GetCasesVrfyCtct"
+        },
+        "endpoint": "https://retrieve64.emalteaproductions.workers.dev/definitions/def_5466832541c652d4/tools/tool_31352e97c060451a",
+        "description": "Returns a list of cases related to a given Contact ID.",
+        "requireConfirmation": false,
+        "inputSchema": {
+          "required": [
+            "verifiedContactID"
+          ],
+          "unevaluatedProperties": false,
+          "properties": {
+            "verifiedContactID": {
+              "title": "Verified Contact record ID",
+              "description": "Stores the contact record ID to be updated.",
+              "lightning:type": "lightning__textType",
+              "lightning:isPII": false,
+              "copilotAction:isUserInput": false
+            }
+          },
+          "lightning:type": "lightning__objectType",
+          "lightning:textIndexed": true
+        },
+        "outputSchema": {
+          "unevaluatedProperties": false,
+          "properties": {
+            "caseList": {
+              "title": "Case List",
+              "description": "Stores the ID, Subject, Description, Status, CreatedDate, CaseNumber, LastModifiedDate, and ClosedDate for case records related to a specified contact.",
+              "maxItems": 2000,
+              "items": {
+                "lightning:type": "lightning__recordInfoType"
+              },
+              "lightning:type": "lightning__listType",
+              "lightning:isPII": false,
+              "copilotAction:isDisplayable": true,
+              "copilotAction:isUsedByPlanner": true
+            }
+          },
+          "lightning:type": "lightning__objectType",
+          "lightning:textIndexed": true
+        },
+        "availability": {
+          "available": false,
+          "status": 400,
+          "diagnostics": [
+            "A valid JSON request with team, org, and channel IDs is required."
+          ]
+        }
+      },
+      {
+        "name": "GetCaseByVerifiedCaseNumber",
+        "source": "SvcCopilotTmpl__GetCaseByVerifiedCaseNumber",
+        "target": {
+          "type": "flow",
+          "name": "SvcCopilotTmpl__GetCaseByVrfyCaseNbr",
+          "uri": "flow://SvcCopilotTmpl__GetCaseByVrfyCaseNbr"
+        },
+        "endpoint": "https://retrieve64.emalteaproductions.workers.dev/definitions/def_5466832541c652d4/tools/tool_19d927d085027c3a",
+        "description": "Returns a case associated with a given contact ID and case number.",
+        "requireConfirmation": false,
+        "inputSchema": {
+          "required": [
+            "verifiedContactID",
+            "caseNumber"
+          ],
+          "unevaluatedProperties": false,
+          "properties": {
+            "verifiedContactID": {
+              "title": "Verified Contact record ID",
+              "description": "Stores the contact record ID to be updated.",
+              "lightning:type": "lightning__textType",
+              "lightning:isPII": false,
+              "copilotAction:isUserInput": false
+            },
+            "caseNumber": {
+              "title": "Case Number",
+              "description": "Stores the case number provided by the customer.",
+              "lightning:type": "lightning__textType",
+              "lightning:isPII": false,
+              "copilotAction:isUserInput": false
+            }
+          },
+          "lightning:type": "lightning__objectType",
+          "lightning:textIndexed": true
+        },
+        "outputSchema": {
+          "unevaluatedProperties": false,
+          "properties": {
+            "caseRecord": {
+              "title": "Case record",
+              "description": "Stores the case record based on the contact record and case number.",
+              "lightning:type": "lightning__recordInfoType",
+              "lightning:isPII": false,
+              "copilotAction:isDisplayable": true,
+              "copilotAction:isUsedByPlanner": true
+            }
+          },
+          "lightning:type": "lightning__objectType",
+          "lightning:textIndexed": true
+        },
+        "availability": {
+          "available": false,
+          "status": 400,
+          "diagnostics": [
+            "A valid JSON request with team, org, and channel IDs is required."
+          ]
+        }
+      },
+      {
+        "name": "AddCaseComment",
+        "source": "SvcCopilotTmpl__AddCaseComment",
+        "target": {
+          "type": "flow",
+          "name": "SvcCopilotTmpl__AddCaseComment",
+          "uri": "flow://SvcCopilotTmpl__AddCaseComment"
+        },
+        "endpoint": "https://retrieve64.emalteaproductions.workers.dev/definitions/def_5466832541c652d4/tools/tool_cb5d3cd0410a338b",
+        "description": "Let a customer add a comment to an existing case.",
+        "requireConfirmation": true,
+        "inputSchema": {
+          "required": [
+            "caseRecord",
+            "caseComment"
+          ],
+          "unevaluatedProperties": false,
+          "properties": {
+            "caseRecord": {
+              "title": "Case record",
+              "description": "Stores the case record to be updated with a comment.",
+              "lightning:type": "lightning__recordInfoType",
+              "lightning:sObjectInfo": {
+                "apiName": "Case"
+              },
+              "lightning:isPII": false,
+              "copilotAction:isUserInput": false
+            },
+            "caseComment": {
+              "title": "Case comment",
+              "description": "Stores the text of the comment to add to the case.",
+              "lightning:type": "lightning__textType",
+              "lightning:isPII": false,
+              "copilotAction:isUserInput": true
+            }
+          },
+          "lightning:type": "lightning__objectType",
+          "lightning:textIndexed": true
+        },
+        "outputSchema": {
+          "unevaluatedProperties": false,
+          "properties": {
+            "outcomeMessage": {
+              "title": "Outcome message",
+              "description": "Stores the message that lets the customer know whether the comment was successfully added to the case.",
+              "lightning:type": "lightning__textType",
+              "lightning:isPII": false,
+              "copilotAction:isDisplayable": true,
+              "copilotAction:isUsedByPlanner": true
+            }
+          },
+          "lightning:type": "lightning__objectType",
+          "lightning:textIndexed": true
+        },
+        "availability": {
+          "available": false,
+          "status": 400,
+          "diagnostics": [
+            "A valid JSON request with team, org, and channel IDs is required."
+          ]
+        }
+      },
+      {
+        "name": "CreateCaseEnhancedData",
+        "source": "SvcCopilotTmpl__CreateCaseEnhancedData",
+        "target": {
+          "type": "flow",
+          "name": "SvcCopilotTmpl__CreateCaseEnhancedData",
+          "uri": "flow://SvcCopilotTmpl__CreateCaseEnhancedData"
+        },
+        "endpoint": "https://retrieve64.emalteaproductions.workers.dev/definitions/def_5466832541c652d4/tools/tool_27f15caa888b1788",
+        "description": "Create a case for the customer that's transferred from the AI agent to a service rep. The case includes all information gathered from the customer, a summary of the progress made by the AI agent, a link to the conversation, and any attachments.",
+        "requireConfirmation": true,
+        "inputSchema": {
+          "required": [
+            "verifiedCustomerID"
+          ],
+          "unevaluatedProperties": false,
+          "properties": {
+            "verifiedCustomerID": {
+              "title": "Verified Customer ID",
+              "description": "Stores the contact ID associated with the newly created Case.",
+              "lightning:type": "lightning__textType",
+              "lightning:isPII": true,
+              "copilotAction:isUserInput": false
+            },
+            "messagingSessionID": {
+              "title": "Messaging Session ID",
+              "description": "Stores session id from the chat conversation",
+              "lightning:type": "lightning__textType",
+              "lightning:isPII": false,
+              "copilotAction:isUserInput": false
+            },
+            "caseSubject": {
+              "title": "Case Subject",
+              "description": "Stores the subject of the case to create.",
+              "lightning:type": "lightning__textType",
+              "lightning:isPII": false,
+              "copilotAction:isUserInput": true
+            },
+            "caseDescription": {
+              "title": "Case Description",
+              "description": "Stores the details of the user issue to be used for the case.",
+              "lightning:type": "lightning__textType",
+              "lightning:isPII": false,
+              "copilotAction:isUserInput": true
+            }
+          },
+          "lightning:type": "lightning__objectType",
+          "lightning:textIndexed": true
+        },
+        "outputSchema": {
+          "unevaluatedProperties": false,
+          "properties": {
+            "caseRecord": {
+              "title": "Case record",
+              "description": "Stores the case record created by the customer.",
+              "lightning:type": "lightning__recordInfoType",
+              "lightning:sObjectInfo": {
+                "apiName": "Case"
+              },
+              "lightning:isPII": false,
+              "copilotAction:isDisplayable": true,
+              "copilotAction:isUsedByPlanner": true
+            }
+          },
+          "lightning:type": "lightning__objectType",
+          "lightning:textIndexed": true
+        },
+        "availability": {
+          "available": false,
+          "status": 400,
+          "diagnostics": [
+            "A valid JSON request with team, org, and channel IDs is required."
+          ]
+        }
+      }
+    ]
+  }
+]

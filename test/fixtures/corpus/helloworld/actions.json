@@ -1,0 +1,14 @@
+{
+  "mode": "simulated-mock",
+  "seed": "synthetic-corpus-helloworld",
+  "actions": {
+    "GetOrderSummary": {
+      "target": "apex://SyntheticOrders.lookup",
+      "outputs": {
+        "orderNumber": "",
+        "totalCents": 0,
+        "ownerContactId": ""
+      }
+    }
+  }
+}

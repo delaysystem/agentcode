@@ -1,0 +1,50 @@
+{
+  "required" : [ "conditionMappingsJson", "segmentOnEntity" ],
+  "unevaluatedProperties" : false,
+  "properties" : {
+    "userUtterance" : {
+      "title" : "User Utterance",
+      "description" : "The raw natural-language request; used to choose the best join path when several exist.",
+      "lightning:type" : "lightning__textType",
+      "lightning:isPII" : false,
+      "copilotAction:isUserInput" : false
+    },
+    "conditionMappingsJson" : {
+      "title" : "Condition Mappings Json",
+      "description" : "The conditionMappings produced by MapConditions.",
+      "lightning:type" : "lightning__textType",
+      "lightning:isPII" : false,
+      "copilotAction:isUserInput" : false
+    },
+    "segmentOnEntity" : {
+      "title" : "Segment On Entity",
+      "description" : "The resolved segment-on DMO api name.",
+      "lightning:type" : "lightning__textType",
+      "lightning:isPII" : false,
+      "copilotAction:isUserInput" : false
+    },
+    "dataspace" : {
+      "title" : "Dataspace",
+      "description" : "Optional. Scopes metadata lookups to a data space.",
+      "lightning:type" : "lightning__textType",
+      "lightning:isPII" : false,
+      "copilotAction:isUserInput" : false
+    },
+    "userSelection" : {
+      "title" : "User Selection",
+      "description" : "Optional. On a disambiguation turn, the user's choice for an unreachable DMO.",
+      "lightning:type" : "lightning__textType",
+      "lightning:isPII" : false,
+      "copilotAction:isUserInput" : false
+    },
+    "previousResponseId" : {
+      "title" : "Previous Response Id",
+      "description" : "Optional. Shared LLM session id, threaded across the segment-builder actions.",
+      "lightning:type" : "lightning__textType",
+      "lightning:isPII" : false,
+      "copilotAction:isUserInput" : false
+    }
+  },
+  "lightning:type" : "lightning__objectType",
+  "lightning:textIndexed" : true
+}

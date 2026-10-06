@@ -1,0 +1,29 @@
+{
+  "required" : [ "dslJson" ],
+  "unevaluatedProperties" : false,
+  "properties" : {
+    "dslJson" : {
+      "title" : "Dsl Json",
+      "description" : "Validated Segment Filter DSL JSON.",
+      "lightning:type" : "lightning__textType",
+      "lightning:isPII" : false,
+      "copilotAction:isUserInput" : false
+    },
+    "includeBreakdown" : {
+      "title" : "Include Breakdown",
+      "description" : "Whether to include a per-filter breakdown.",
+      "lightning:type" : "lightning__booleanType",
+      "lightning:isPII" : false,
+      "copilotAction:isUserInput" : false
+    },
+    "includePreview" : {
+      "title" : "Include Preview",
+      "description" : "Whether to include a preview of the first records.",
+      "lightning:type" : "lightning__booleanType",
+      "lightning:isPII" : false,
+      "copilotAction:isUserInput" : false
+    }
+  },
+  "lightning:type" : "lightning__objectType",
+  "lightning:textIndexed" : true
+}

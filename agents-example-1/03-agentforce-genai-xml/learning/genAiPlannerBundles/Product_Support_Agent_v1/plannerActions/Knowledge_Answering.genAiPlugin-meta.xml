@@ -1,0 +1,14 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<GenAiPlugin xmlns="http://soap.sforce.com/2006/04/metadata">
+    <masterLabel>Knowledge Answering</masterLabel>
+    <description>Topic: answer product questions grounded on the fictional Acme Learning Knowledge Library data library. Fictional Acme Learning Services demo topic.</description>
+    <developerName>Knowledge_Answering</developerName>
+    <genAiPluginInstructions>
+        <description>Use this topic for how-to and troubleshooting questions about the fictional Acme Learning Services product. Only answer from retrieved knowledge content; never invent policy.</description>
+    </genAiPluginInstructions>
+    <genAiPluginInstructions>
+        <description>If retrieved content is tagged INTERNAL, do not surface it to the customer - offer to escalate instead.</description>
+    </genAiPluginInstructions>
+    <pluginType>Topic</pluginType>
+    <scope>Handles customer questions answerable from the Knowledge library.</scope>
+</GenAiPlugin>

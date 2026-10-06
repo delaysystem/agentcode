@@ -1,0 +1,85 @@
+{
+  "mode": "simulated-mock",
+  "subject": "synthetic-corpus-template-exprs",
+  "channel": "synthetic-cli",
+  "linked": {
+    "contact_id": "synthetic-contact",
+    "channel": "synthetic-cli"
+  },
+  "reasoning": {
+    "1": {
+      "inference": {
+        "topicCandidates": [
+          {
+            "topicId": "shop_task",
+            "selfScore": 0.9
+          },
+          {
+            "topicId": "__other__",
+            "selfScore": 0.1
+          }
+        ],
+        "slotOps": [
+          {
+            "variable": "customer_name",
+            "op": "fill",
+            "value": "Cleo",
+            "evidence": "Cleo"
+          },
+          {
+            "variable": "product_name",
+            "op": "fill",
+            "value": "hiking boots",
+            "evidence": "hiking boots"
+          },
+          {
+            "variable": "budget",
+            "op": "fill",
+            "value": 200,
+            "evidence": "200"
+          }
+        ],
+        "flags": {
+          "language": "en",
+          "needsClarification": false
+        }
+      },
+      "synthesis": [
+        {
+          "reply": "Hi Cleo! Noted hiking boots with a budget of 200."
+        }
+      ]
+    },
+    "2": {
+      "inference": {
+        "topicCandidates": [
+          {
+            "topicId": "shop_task",
+            "selfScore": 0.9
+          },
+          {
+            "topicId": "__other__",
+            "selfScore": 0.1
+          }
+        ],
+        "slotOps": [],
+        "flags": {
+          "language": "en",
+          "needsClarification": false
+        }
+      },
+      "synthesis": [
+        {
+          "action": "add_to_cart",
+          "arguments": {
+            "item_name": "Trailblazer boots",
+            "price": 150
+          }
+        },
+        {
+          "reply": "Simulation: added Trailblazer boots. Cart total is 150."
+        }
+      ]
+    }
+  }
+}

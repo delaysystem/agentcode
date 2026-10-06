@@ -1,0 +1,78 @@
+{
+  "$schema": "./schema.json",
+  "id": "example2-prompt-template",
+  "name": "example2.promptTemplate (Generate_Personalized_Schedule)",
+  "agentFile": "example-agents/example2.promptTemplate",
+  "description": "Debugging template for example2.promptTemplate: tests GenAiPromptTemplate resolution, Apex provider prompt integration, and output structure formatting.",
+  "category": "GenAI Prompt Template",
+  "initialState": {
+    "currentSubagent": "PromptTemplateEngine",
+    "variables": {
+      "$User.FirstName": "Elena",
+      "$Organization.Name": "Coral Cloud Resorts",
+      "guest_name": "Chris Davis",
+      "guest_interests": ["scuba diving", "spa treatment", "wine tasting"],
+      "activity_date": "2026-09-30"
+    },
+    "conversation": [
+      {
+        "role": "user",
+        "content": "Hi Elena, can you plan my day tomorrow with some relaxing activities?"
+      }
+    ]
+  },
+  "testExecution": {
+    "userInput": "Please generate my personalized schedule for Chris Davis with our resort experiences.",
+    "actionFixtures": {
+      "PersonalizedGuestExperiences": {
+        "Prompt": "• Discovery Scuba Diving - 10:00 AM - Coral Bay - 120 mins\n• Hydration Facial Spa - 02:30 PM - Wellness Spa - 60 mins\n• Sunset Wine Tasting - 06:00 PM - Cellar Lounge - 75 mins"
+      }
+    }
+  },
+  "expectedTriggers": {
+    "targetSubagent": "PromptTemplateEngine",
+    "subagentHistory": ["PromptTemplateEngine"],
+    "actionCalls": [
+      {
+        "name": "PersonalizedGuestExperiences.Prompt",
+        "target": "apex://PersonalizedGuestExperiences",
+        "inputs": {
+          "guest_name": "Chris Davis",
+          "interests": ["scuba diving", "spa treatment", "wine tasting"]
+        },
+        "expectedOutputs": {
+          "Prompt": "• Discovery Scuba Diving - 10:00 AM - Coral Bay - 120 mins\n• Hydration Facial Spa - 02:30 PM - Wellness Spa - 60 mins\n• Sunset Wine Tasting - 06:00 PM - Cellar Lounge - 75 mins"
+        }
+      }
+    ],
+    "stateMutations": {},
+    "llmPrompt": {
+      "expectedSnippets": [
+        "Your name is Elena. You work in the guest success team at Coral Cloud Resorts.",
+        "• Discovery Scuba Diving - 10:00 AM - Coral Bay - 120 mins",
+        "• Hydration Facial Spa - 02:30 PM - Wellness Spa - 60 mins",
+        "• Sunset Wine Tasting - 06:00 PM - Cellar Lounge - 75 mins",
+        "Tell the guest to reach out if they'd like to book any of these activities."
+      ]
+    },
+    "operations": [
+      "Merge field substitution for $User.FirstName and $Organization.Name",
+      "Apex prompt template integration {!$Apex:PersonalizedGuestExperiences.Prompt}",
+      "Non-overlapping schedule verification with at least 60 minutes free time"
+    ]
+  },
+  "debugGuide": {
+    "breakpoints": [
+      {
+        "location": "example2.promptTemplate:templateVersions",
+        "check": "Verify merge fields {!$User.FirstName} and {!$Organization.Name} are substituted"
+      },
+      {
+        "location": "example2.promptTemplate:ApexCall",
+        "check": "Verify {!$Apex:PersonalizedGuestExperiences.Prompt} receives the mock activity feed"
+      }
+    ],
+    "troubleshooting": "If the schedule shows overlapping times, verify the prompt template logic is checking the start time and duration for each activity."
+  },
+  "cliCommand": "bun run cli --agent ../example-agents/example2.promptTemplate"
+}

@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<GenAiPlugin xmlns="http://soap.sforce.com/2006/04/metadata">
+    <developerName>Create_Skills_Gap_Study_Pack</developerName>
+    <masterLabel>Create Skills Gap Study Pack</masterLabel>
+    <language>en_US</language>
+    <pluginType>Topic</pluginType>
+    <description>Incoming requests where the user shares or refers to a Salesforce job description and wants to know what skills they are missing, how to close those gaps, or asks for a learning plan, modules, or resources.</description>
+</GenAiPlugin>
+

@@ -1,0 +1,12 @@
+{
+  "mode": "simulated-mock",
+  "seed": "synthetic-corpus-instruction-refs",
+  "actions": {
+    "create_case": {
+      "target": "flow://CreateCase",
+      "outputs": {
+        "case_number": ""
+      }
+    }
+  }
+}

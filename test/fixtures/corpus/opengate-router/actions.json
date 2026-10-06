@@ -1,0 +1,21 @@
+{
+  "mode": "simulated-mock",
+  "seed": "synthetic-corpus-opengate-router",
+  "actions": {
+    "check_authentication": {
+      "target": "flow://CheckCustomerAuthentication",
+      "outputs": {
+        "is_authenticated": false,
+        "customer_id": "",
+        "customer_name": ""
+      }
+    },
+    "process_return": {
+      "target": "flow://ProcessProductReturn",
+      "outputs": {
+        "confirmation_number": "",
+        "success": false
+      }
+    }
+  }
+}

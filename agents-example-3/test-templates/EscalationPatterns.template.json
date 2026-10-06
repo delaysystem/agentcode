@@ -1,0 +1,92 @@
+{
+  "$schema": "./schema.json",
+  "id": "escalation-patterns",
+  "name": "EscalationPatterns",
+  "agentFile": "example-agents/EscalationPatterns.agent",
+  "description": "Debugging template for omnichannel human agent escalation (@utils.escalate), frustrated user sentiment detection, retry count thresholding, and outbound connection messages.",
+  "category": "Escalation & Handoff",
+  "initialState": {
+    "currentSubagent": "general_support",
+    "variables": {
+      "user_sentiment": "frustrated",
+      "retry_count": 3
+    },
+    "conversation": [
+      {
+        "role": "user",
+        "content": "Can you reset my billing password?"
+      },
+      {
+        "role": "assistant",
+        "content": "Hi! I'm here to help. If you need a human at any time, just ask."
+      },
+      {
+        "role": "user",
+        "content": "That didn't work. The link failed."
+      },
+      {
+        "role": "assistant",
+        "content": "I encountered an issue. Please try again."
+      }
+    ]
+  },
+  "testExecution": {
+    "userInput": "This is completely useless! I've tried three times now. Transfer me to a human representative right now!",
+    "actionFixtures": {
+      "@utils.escalate": {
+        "transferred": true,
+        "route": "AgentSupportFlow"
+      }
+    }
+  },
+  "expectedTriggers": {
+    "targetSubagent": "general_support",
+    "subagentHistory": ["general_support"],
+    "actionCalls": [
+      {
+        "name": "escalate_to_human",
+        "target": "@utils.escalate",
+        "inputs": {},
+        "expectedOutputs": {
+          "transferred": true,
+          "route": "AgentSupportFlow"
+        }
+      }
+    ],
+    "stateMutations": {
+      "user_sentiment": "frustrated",
+      "retry_count": 3
+    },
+    "llmPrompt": {
+      "expectedSnippets": [
+        "It seems I'm not able to help you effectively.",
+        "I am connecting you with a human agent who can help you further."
+      ]
+    },
+    "operations": [
+      "Sentiment slot detection mapping angry utterance to user_sentiment='frustrated'",
+      "Evaluation of action guard: available when @variables.user_sentiment == \"frustrated\" or @variables.retry_count > 2",
+      "Execution of system utility @utils.escalate",
+      "Retrieval of connections.messaging.escalation_message from agent manifest",
+      "Routing handoff to OmniChannelFlow: AgentSupportFlow"
+    ]
+  },
+  "debugGuide": {
+    "breakpoints": [
+      {
+        "location": "EscalationPatterns.agent:10-15",
+        "check": "Verify connections.messaging block defines escalation_message and outbound_route_name 'AgentSupportFlow'"
+      },
+      {
+        "location": "EscalationPatterns.agent:45-47",
+        "check": "Verify conditional text block triggers when @variables.user_sentiment == 'frustrated'"
+      },
+      {
+        "location": "EscalationPatterns.agent:50-52",
+        "check": "Verify action gate 'available when' enables escalate_to_human when either sentiment is frustrated OR retry_count > 2"
+      }
+    ],
+    "troubleshooting": "If escalate_to_human is rejected as unavailable, check that either user_sentiment is set to 'frustrated' or retry_count has been incremented above 2."
+  },
+  "cliCommand": "bun run cli --agent ../example-agents/EscalationPatterns.agent"
+}

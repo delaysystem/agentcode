@@ -1,0 +1,24 @@
+<?xml version="1.0" encoding="UTF-8" ?>
+<GenAiPlannerBundle xmlns="http://soap.sforce.com/2006/04/metadata">
+  <description
+  >Account Manager-facing Phase 9 pilot agent with separate subagents for portfolio intelligence, account directory, and single-account health briefs. Use portfolio intelligence for analysis and ranking, account directory for show/list/browse/book-of-business account selection, and account health for one selected account. The agent stays read-only and allows confirmed drilldown without mutating records.</description>
+  <genAiPlugins>
+    <genAiPluginName>Revenue_Operations_Intelligence_Portfolio</genAiPluginName>
+  </genAiPlugins>
+  <genAiPlugins>
+    <genAiPluginName
+    >Revenue_Operations_Intelligence_Account_Directory</genAiPluginName>
+  </genAiPlugins>
+  <genAiPlugins>
+    <genAiPluginName
+    >Revenue_Operations_Intelligence_Account_Health</genAiPluginName>
+  </genAiPlugins>
+  <masterLabel>Account Manager Revenue Intelligence Agent</masterLabel>
+  <plannerSurfaces>
+    <adaptiveResponseAllowed>false</adaptiveResponseAllowed>
+    <callRecordingAllowed>false</callRecordingAllowed>
+    <surface>SurfaceAction__Messaging</surface>
+    <surfaceType>Messaging</surfaceType>
+  </plannerSurfaces>
+  <plannerType>AiCopilot__ReAct</plannerType>
+</GenAiPlannerBundle>

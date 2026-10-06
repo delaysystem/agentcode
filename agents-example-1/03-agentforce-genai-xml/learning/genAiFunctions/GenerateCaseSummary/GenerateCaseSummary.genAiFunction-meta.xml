@@ -1,0 +1,8 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<GenAiFunction xmlns="http://soap.sforce.com/2006/04/metadata">
+    <masterLabel>Generate Case Summary</masterLabel>
+    <description>Learning-project genAiFunction wrapping the CaseSummaryService Apex invocable action (use case 2 and 8). Gathers Case fields and recent comments and returns a plain-text summary for grounding a Prompt Template or for direct display to the agent user.</description>
+    <invocationTarget>CaseSummaryService</invocationTarget>
+    <invocationTargetType>apex</invocationTargetType>
+    <isConfirmationRequired>false</isConfirmationRequired>
+</GenAiFunction>

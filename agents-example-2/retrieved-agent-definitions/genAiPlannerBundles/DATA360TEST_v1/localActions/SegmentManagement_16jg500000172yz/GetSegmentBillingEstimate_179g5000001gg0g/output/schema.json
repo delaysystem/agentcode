@@ -1,0 +1,32 @@
+{
+  "unevaluatedProperties" : false,
+  "properties" : {
+    "segmentSizeClassification" : {
+      "title" : "Segment Size Classification",
+      "description" : "Segment size classification: SMALL, MEDIUM, or LARGE.",
+      "lightning:type" : "lightning__textType",
+      "lightning:isPII" : false,
+      "copilotAction:isDisplayable" : true,
+      "copilotAction:isUsedByPlanner" : true
+    },
+    "estimatedRecordsProcessed" : {
+      "title" : "Estimated Records Processed",
+      "description" : "Estimated number of records processed during materialization.",
+      "lightning:type" : "lightning__textType",
+      "lightning:isPII" : false,
+      "copilotAction:isDisplayable" : false,
+      "copilotAction:isUsedByPlanner" : true
+    },
+    "recordsPerDmo" : {
+      "title" : "Records Per Dmo",
+      "description" : "JSON breakdown of estimated records processed per DMO.",
+      "maxLength" : 100000,
+      "lightning:type" : "lightning__richTextType",
+      "lightning:isPII" : false,
+      "copilotAction:isDisplayable" : false,
+      "copilotAction:isUsedByPlanner" : true
+    }
+  },
+  "lightning:type" : "lightning__objectType",
+  "lightning:textIndexed" : true
+}

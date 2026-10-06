@@ -1,0 +1,5 @@
+config:
+  description: "Synthetic simulator fixture"
+  agent_type: "AgentforceServiceAgent"
+system:
+  instructions: "Simulate customer service with explicitly supplied policies."

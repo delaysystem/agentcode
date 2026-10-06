@@ -1,0 +1,78 @@
+{
+  "required" : [ ],
+  "unevaluatedProperties" : false,
+  "properties" : {
+    "segmentId" : {
+      "title" : "Segment Id",
+      "description" : "The id of the open (edit-canvas) segment; the action loads its current include + exclude criteria and segment-on itself.",
+      "lightning:type" : "lightning__textType",
+      "lightning:isPII" : false,
+      "copilotAction:isUserInput" : false
+    },
+    "newFilters" : {
+      "title" : "New Filters",
+      "description" : "The newly generated include-criteria filter DSL JSON to merge in (from GenerateSegmentDsl generatedFilters). Blank when the request only removes members, which leaves the segment's include criteria unchanged.",
+      "lightning:type" : "lightning__textType",
+      "lightning:isPII" : false,
+      "copilotAction:isUserInput" : false
+    },
+    "newExcludeFilters" : {
+      "title" : "New Exclude Filters",
+      "description" : "The newly generated exclude-criteria filter DSL JSON (from GenerateSegmentDsl generatedExcludeFilters); merged into the segment's exclude criteria. Empty when there are no exclusions.",
+      "lightning:type" : "lightning__textType",
+      "lightning:isPII" : false,
+      "copilotAction:isUserInput" : false
+    },
+    "canvasCriteriaJson" : {
+      "title" : "Canvas Criteria Json",
+      "description" : "The canvas's live criteria as {include, exclude}, seeded by the segment builder page. Merged into instead of the saved segment's criteria, so a filter the marketer has not saved yet is merged into rather than replaced.",
+      "lightning:type" : "lightning__textType",
+      "lightning:isPII" : false,
+      "copilotAction:isUserInput" : false
+    },
+    "userUtterance" : {
+      "title" : "User Utterance",
+      "description" : "The request that produced the new filters, verbatim. Read for intent only: whether the new filters refine what is on the canvas (the default) or the user asked for a separate filter or aggregation container alongside it.",
+      "lightning:type" : "lightning__textType",
+      "lightning:isPII" : false,
+      "copilotAction:isUserInput" : false
+    },
+    "mode" : {
+      "title" : "Mode",
+      "description" : "append | replace | smart (default smart). Applied to each bucket independently.",
+      "lightning:type" : "lightning__textType",
+      "lightning:isPII" : false,
+      "copilotAction:isUserInput" : false
+    },
+    "currentCriteria" : {
+      "title" : "Current Criteria",
+      "description" : "The segment's existing include-criteria filter DSL JSON; loaded from segmentId when omitted and ignored when canvasCriteriaJson is passed.",
+      "lightning:type" : "lightning__textType",
+      "lightning:isPII" : false,
+      "copilotAction:isUserInput" : false
+    },
+    "currentExcludeCriteria" : {
+      "title" : "Current Exclude Criteria",
+      "description" : "The segment's existing exclude-criteria filter DSL JSON; loaded from segmentId when omitted and ignored when canvasCriteriaJson is passed.",
+      "lightning:type" : "lightning__textType",
+      "lightning:isPII" : false,
+      "copilotAction:isUserInput" : false
+    },
+    "segmentOnEntity" : {
+      "title" : "Segment On Entity",
+      "description" : "The segment-on DMO api name; loaded from segmentId when omitted.",
+      "lightning:type" : "lightning__textType",
+      "lightning:isPII" : false,
+      "copilotAction:isUserInput" : false
+    },
+    "dataspace" : {
+      "title" : "Dataspace",
+      "description" : "Scopes metadata lookups to a data space; loaded from segmentId when omitted.",
+      "lightning:type" : "lightning__textType",
+      "lightning:isPII" : false,
+      "copilotAction:isUserInput" : false
+    }
+  },
+  "lightning:type" : "lightning__objectType",
+  "lightning:textIndexed" : true
+}

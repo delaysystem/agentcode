@@ -1,0 +1,303 @@
+import { basename, dirname, join, resolve } from 'node:path';
+import { parse } from '@agentscript/parser';
+import { Dialect, isNamedMap } from '@agentscript/language';
+import { simulatorSchema } from './dialect.ts';
+import { XMLParser, XMLValidator } from 'fast-xml-parser';
+import { assert, hash, IR_VERSION, VERSION, type Bundle, type Policy, type Diagnostic } from './common.ts';
+import type { Cel } from './cel.ts';
+import { validateSchemaSubset } from './schema.ts';
+import { NativeCompiler, type NativeProgram } from './native.ts';
+import { parsePrompt, type PromptTemplate } from './prompts.ts';
+
+const xml = new XMLParser({ ignoreAttributes: false, parseTagValue: false, trimValues: true });
+const tryBase64=(text:string):string|null=>{
+  const blob=text.trim();
+  if(!blob||/\s/.test(blob)||!/^[A-Za-z0-9+/]*={0,2}$/.test(blob)||blob.length%4!==0)return null;
+  try{const bin=atob(blob);return new TextDecoder().decode(Uint8Array.from(bin,c=>c.charCodeAt(0)));}catch{return null;}
+};
+const array = (v: any): any[] => v == null ? [] : Array.isArray(v) ? v : [v];
+function clean(v: any): any {
+  if (isNamedMap(v)) return Object.fromEntries([...v].map(([k,v]) => [k,clean(v)]));
+  if (Array.isArray(v)) return v.map(clean);
+  if (v && typeof v === 'object') return Object.fromEntries(Object.entries(v).filter(([k]) => !k.startsWith('__')).map(([k,v]) => [k,clean(v)]));
+  return v;
+}
+function cst(node: any, file: string): any {
+  return { type: node.type, text: node.text, span: { file, line: node.startPosition.row + 1, column: node.startPosition.column + 1, endLine: node.endPosition.row + 1 }, children: node.namedChildren.map((n: any) => cst(n,file)) };
+}
+export class Compiler {
+  diagnostics: Diagnostic[] = [];
+  lossReport: Diagnostic[] = [];
+  private contents = new Map<string,string>();
+  constructor(private cel: Cel, private metadata: Record<string,string>,private policyFile?:string) {}
+  private diagnostic(code: string, file: string, message: string, fix: string, expression: string|null = null, severity: 'error'|'warning' = 'error', line = 1) {
+    if(expression && this.contents.get(file)?.includes(expression))line=this.contents.get(file)!.slice(0,this.contents.get(file)!.indexOf(expression)).split('\n').length;
+    const item = { code, severity, span: {file,line,column:1}, message, originalExpression: expression, emittedExpression: null, suggestedFix: fix };
+    this.diagnostics.push(item); this.lossReport.push(item);
+  }
+  private async read(path: string) { const text = this.metadata[path]; assert(typeof text==='string','SOURCE_NOT_FOUND:'+path); this.contents.set(path,text); return text; }
+  private async readXml(path: string) {
+    const text = await this.read(path);
+    assert(XMLValidator.validate(text) === true && !/<!DOCTYPE|<!ENTITY/i.test(text), 'INVALID_XML');
+    return xml.parse(text);
+  }
+  async compile(source: string, metadataRoot: string, policy?: Policy): Promise<Bundle|null> {
+    this.diagnostics = []; this.lossReport = []; this.contents.clear();
+    source = resolve(source); metadataRoot = resolve(metadataRoot);
+    const corpus = Object.keys(this.metadata).filter(p=>p.startsWith(metadataRoot+'/')).sort();
+    let engine: Bundle['engine'] = 'agentforce';
+    let parsedSource: any;
+    let nativeDocument:any,nativeProgram:NativeProgram|undefined;
+    let text = await this.read(source);
+    let sourceActions: Record<string,any> = {};
+    let sourceVars: Record<string,any> = {};
+    const promptTemplates:Record<string,PromptTemplate>={};
+    if (!source.endsWith('.agent')) {
+      const document = await this.readXml(source);
+      if (document.BotVersion || document.Bot) {
+        const links = [...text.matchAll(/<genAiPlannerName\s*>([^<]+)<\/genAiPlannerName>/g)].map(m => m[1].trim());
+        if (!links.length) { engine = 'einstein'; parsedSource = document; }
+        else {
+          const matches = corpus.filter(p => /\.genAiPlannerBundle(?:-meta\.xml)?$/.test(p) && basename(p).split('.')[0] === links[0]);
+          if (matches.length !== 1) this.diagnostic('PLANNER_REFERENCE_NOT_FOUND',source,'Linked planner must resolve uniquely: '+links[0],'Supply an unambiguous metadata root.');
+          else { source = matches[0]; text = await this.read(source); }
+        }
+      }
+      if (engine !== 'einstein') {
+        // Authoritative source in the same planner bundle always wins over generated XML.
+        const dir = dirname(source) + '/';
+        const siblings = corpus.filter(p => p.endsWith('.agent') && p.startsWith(dir));
+        const stem = basename(source).split('.')[0];
+        const linked = siblings.filter(p => { const b = basename(p).split('.')[0]; return b === stem || b.startsWith(stem + '_'); });
+        const scoped = siblings.filter(p => p.startsWith(dir + 'agentScript/'));
+        const authoritative = linked.length ? linked : scoped.length ? scoped : (siblings.length === 1 ? siblings : []);
+        if (!authoritative.length && siblings.length > 1) this.diagnostic('UNLINKED_SIBLING_AGENTS',source,siblings.length + ' sibling .agent files share the folder but none link to this planner; proceeding with the planner XML.','Choose the .agent source explicitly when one is authoritative.',null,'warning');
+        if (authoritative.length > 1) this.diagnostic('AMBIGUOUS_AGENT_SOURCE',source,'Multiple authoritative Agent Script sources.','Choose the .agent source explicitly.');
+        else if (authoritative.length === 1) { source = authoritative[0]; text = await this.read(source); }
+        else {
+          const result = await this.legacy(source,corpus);
+          parsedSource = result.document; sourceActions = result.actions;
+        }
+      }
+    }
+    if (source.endsWith('.agent')) {
+      let {rootNode} = parse(text);
+      const broken=(n:any):boolean=>n.isError||n.isMissing||n.namedChildren.some(broken);
+      const unmapped=!rootNode.namedChildren.some((c:any)=>c.type==='mapping');
+      if (broken(rootNode)||unmapped) {
+        const decoded = tryBase64(text);
+        if (decoded) {
+          const again = parse(decoded);
+          if (!broken(again.rootNode) && again.rootNode.namedChildren.some((c:any)=>c.type==='mapping')) {
+            text = decoded; rootNode = again.rootNode; this.contents.set(source,text);
+            this.diagnostic('BASE64_SOURCE_DECODED',source,'Base64-encoded agent payload decoded transparently.','Store decoded Agent Script source.',null,'warning');
+          }
+        }
+      }
+      const document = new Dialect().parse(rootNode,simulatorSchema);
+      nativeDocument=document.value;
+      parsedSource = { language: clean(document.value), orderedSyntax: cst(rootNode,source) };
+      const inspect = (node: any) => {
+        if (node.isError || node.isMissing) this.diagnostic('PARSE_ERROR', source, 'Invalid Agent Script syntax.', 'Correct the syntax at this location.', node.text, 'error', node.startPosition.row + 1);
+        for (const child of node.namedChildren) inspect(child);
+      }; inspect(rootNode);
+      for (const d of document.diagnostics) this.diagnostic(String(d.code ?? 'SCHEMA_ERROR'),source,d.message,'Use the supplied parser dialect or explicitly migrate this construct.',null,String(d.code ?? '').startsWith('deprecated')?'warning':'error',d.range.start.line + 1);
+      for (const [name,v] of Object.entries<any>(parsedSource.language.variables ?? {})) sourceVars[name] = v;
+      const declarations=(value:any):[string,any][]=>!value?[]:isNamedMap(value)?[...value]:Object.entries(value);
+      const normalizeTarget=(raw:string)=>raw.replace(/^standardInvocableAction:\/\//,'standard://').replace(/^externalService:\/\//,'external://').replace(/^generatePromptResponse:\/\//,'prompt://');
+      const collect=(scope:string,value:any)=>{
+        for(const [name,a] of declarations(value))if(a.target?.value) {
+          const id=scope && policy?.actions[scope+'.'+name]?scope+'.'+name:name;
+          const target=normalizeTarget(a.target.value);
+          if(sourceActions[id] && sourceActions[id].target!==target){this.diagnostic('DUPLICATE_FUNCTION',source,'Conflicting unscoped action '+name,'Declare a scoped policy contract for each lexical action.');continue;}
+          sourceActions[id]={target,inputs:clean(a.inputs??{}),outputs:clean(a.outputs??{}),source:clean(a)};
+        }
+      };
+      collect('',nativeDocument.actions);
+      const subagents=[...declarations(nativeDocument.start_agent),...declarations(nativeDocument.subagent)],topics=declarations(nativeDocument.topic);
+      for(const [name] of topics)if(subagents.some(([n])=>n===name))this.diagnostic('DUPLICATE_SUBAGENT',source,'Topic name collides with a subagent: '+name,'Rename the topic or subagent.');
+      for(const [name,a] of [...subagents,...topics])collect(name,a.actions);
+    }
+    if (engine === 'einstein') {
+      this.diagnostic('EINSTEIN_ENGINE_NOT_IMPLEMENTED',source,'Einstein dialog execution is deferred.','Use an Agentforce-linked definition for simulation.',null,'warning');
+      const minimal = policy ?? { simulationOnly:true,synthetic:false,salesforceApiVersion:'65.0' } as Policy;
+      const partial = { irVersion:IR_VERSION,compilerVersion:VERSION,celEngine:this.cel.version,sourceHash:hash([...this.contents]),engine,source,sources:[...this.contents].map(([path,text])=>({path,hash:hash(text)})),parsedSource,policy:minimal,diagnostics:this.diagnostics,lossReport:this.lossReport };
+      return { ...partial,bundleHash:hash(partial) };
+    }
+    if (!policy) this.diagnostic('SIMULATION_POLICY_REQUIRED',source,'Security-relevant metadata is absent.','Provide --policy with variable tiers, writers, action classes, assurance, routing and extraction allowlists.');
+    else {
+      try {
+        if(nativeDocument)nativeProgram=new NativeCompiler(policy,source).compile(nativeDocument);
+        await this.validatePolicy(policy,source,sourceActions,sourceVars);
+        for(const [id,action] of Object.entries(policy.actions))if(action.target?.startsWith('prompt://')) {
+          const name=action.target.slice(9);
+          const matches=corpus.filter(p=>/\.genAiPromptTemplate(?:-meta\.xml)?$/.test(p) && basename(p).split('.')[0]===name);
+          assert(matches.length===1,'PROMPT_TEMPLATE_NOT_FOUND_OR_AMBIGUOUS:'+name);
+          const template=promptTemplates[name]??parsePrompt((await this.readXml(matches[0])).GenAiPromptTemplate,matches[0]);
+          promptTemplates[name]=template;
+          const selected=template.versions.find(v=>v.id===(policy.promptOptions?.[id]?.version??template.active));
+          assert(selected?.status==='Published','PROMPT_VERSION_NOT_FOUND:'+name);
+          for(const [field,input] of Object.entries(selected.inputs))assert(action.inputs?.[field]?.type===input.type && (!input.required||action.inputs?.[field]?.required),'PROMPT_ACTION_INPUT_MISMATCH:'+id+'.'+field);
+          assert(Object.keys(action.inputs??{}).every(field=>selected.inputs[field]),'PROMPT_ACTION_INPUT_MISMATCH:'+id);
+        }
+        for(const expression of nativeProgram?.expressions??[])await this.expression(expression.cel,source,policy);
+      }
+      catch (e) { const error=e as Error&{span?:any;original?:string};const message=error.message;this.diagnostic(message.split(':')[0],error.span?.file??this.policyFile??source,message,'Supply the source-declared contract and explicit security metadata.',error.original??null,'error',error.span?.line??1); }
+    }
+    if (this.diagnostics.some(d => d.severity === 'error')) return null;
+    for(const [path,content] of this.contents) {
+      const api=content.match(/<apiVersion>\s*([^<]+)\s*<\/apiVersion>/)?.[1];
+      if(api && api!==policy!.salesforceApiVersion)this.diagnostic('SOURCE_API_VERSION_MISMATCH',path,'Source API version differs from the explicit policy.','Use a policy matching the source API version.');
+    }
+    if (this.diagnostics.some(d => d.severity === 'error')) return null;
+    const partial = { irVersion:IR_VERSION,compilerVersion:VERSION,celEngine:this.cel.version,sourceHash:hash([...this.contents]),engine,source,sources:[...this.contents].map(([path,text])=>({path,hash:hash(text)})),parsedSource,promptTemplates,...(nativeProgram?{nativeProgram}:{}),policy:policy!,diagnostics:this.diagnostics,lossReport:this.lossReport };
+    return {...partial,bundleHash:hash(partial)};
+  }
+  private async legacy(source: string, corpus: string[]) {
+    const root = await this.readXml(source);
+    const planner = root.GenAiPlannerBundle;
+    if (!planner) { this.diagnostic('UNSUPPORTED_SOURCE',source,'Expected a GenAi planner bundle.','Supply a planner, BotVersion, or .agent source.'); return {document:root,actions:{}}; }
+    const topics: any[] = array(planner.localTopics);
+    const links = [...array(planner.genAiPlugins),...array(planner.localTopicLinks)].map(l=>l.genAiPluginName ?? l.pluginName).filter(Boolean);
+    for (const link of links) {
+      if (topics.some(t=>[t.fullName,t.developerName,t.localDeveloperName].includes(link))) continue;
+      const matches = corpus.filter(p=>/\.genAiPlugin(?:-meta\.xml)?$/.test(p) && basename(p).split('.')[0] === link);
+      if (matches.length !== 1) this.diagnostic('PLUGIN_REFERENCE_NOT_FOUND',source,'Plugin must resolve uniquely: '+link,'Supply the referenced plugin metadata.');
+      else topics.push((await this.readXml(matches[0])).GenAiPlugin);
+    }
+    const actions: Record<string,any> = {};
+    for (const topic of topics) {
+      const local = array(topic.localActions);
+      const links = [...array(topic.genAiFunctions),...array(topic.localActionLinks)].map(f=>f.functionName).filter(Boolean);
+      for (const link of links) {
+        if (local.some(a=>[a.fullName,a.developerName,a.localDeveloperName].includes(link))) continue;
+        const matches = corpus.filter(p=>/\.genAiFunction(?:-meta\.xml)?$/.test(p) && basename(p).split('.')[0] === link);
+        if (matches.length !== 1) this.diagnostic('FUNCTION_REFERENCE_NOT_FOUND',source,'Function must resolve uniquely: '+link,'Supply the referenced function metadata.');
+        else { const doc = await this.readXml(matches[0]); local.push({...doc.GenAiFunction,__file:matches[0]}); }
+      }
+      topic.resolvedActions = local;
+      for (const action of local) {
+        const name = action.localDeveloperName ?? action.developerName ?? action.fullName;
+        const schemes: Record<string,string> = { apex:'apex',flow:'flow',standardinvocableaction:'standard',omni:'omni',generatepromptresponse:'prompt' };
+        const scheme = schemes[String(action.invocationTargetType??'').trim().toLowerCase()];
+        if (!name || !scheme || !action.invocationTarget) { this.diagnostic('UNSUPPORTED_ACTION_TARGET',source,'Function has no supported target.','Supply a supported invocation target.'); continue; }
+        const normalized: any = {id:name,target:scheme+'://'+action.invocationTarget,source:action};
+        for (const direction of ['input','output']) {
+          const matching = corpus.filter(p=>(p.endsWith('/'+direction+'/schema.json') || p.endsWith('/'+direction+'Schema.json')) && (p.includes('/'+(action.fullName ?? name)+'/') || p.includes('/'+name+'/')));
+          if (matching.length === 1) normalized[direction+'Schema'] = JSON.parse(await this.read(matching[0]));
+          else this.diagnostic('ACTION_SCHEMA_NOT_FOUND',source,'Action schema must resolve uniquely: '+name+'/'+direction,'Narrow the metadata root or supply authoritative action schemas.');
+        }
+        if (actions[name] && actions[name].target !== normalized.target) this.diagnostic('DUPLICATE_FUNCTION',source,'Conflicting function '+name,'Remove ambiguous function definitions.');
+        actions[name] = normalized;
+      }
+    }
+    this.diagnostic('LEGACY_SEMANTIC_POLICY',source,'Planner policies remain ordered natural-language reasoning inputs.','Use recorded Salesforce traces to assess semantic fidelity.',null,'warning');
+    return {document:{planner,topics},actions};
+  }
+  private async validatePolicy(policy: Policy, file: string, sourceActions: Record<string,any>, sourceVars: Record<string,any>) {
+    assert(policy.simulationOnly === true && typeof policy.synthetic === 'boolean','SIMULATION_ONLY_REQUIRED');
+    if(!policy.synthetic && policy.provider.kind!=='scripted') {
+      assert(policy.provider.privacy?.variables,'PRIVACY_VARIABLE_POLICY_REQUIRED');
+      for(const [name,v] of Object.entries(policy.variables))if(v.type==='string' || v.type==='object' || v.type.startsWith('list'))assert(typeof policy.provider.privacy.variables[name]==='boolean','PRIVACY_CLASSIFICATION_REQUIRED:'+name);
+    }
+    for(const [name,cap] of Object.entries({maxLlmCalls:5,maxToolRounds:2,maxMessageBytes:16384,maxEvaluations:200,phaseTimeoutMs:60000,maxTurns:200}))if((policy.budgets as any)?.[name]!==undefined)assert(Number.isInteger((policy.budgets as any)[name]) && (policy.budgets as any)[name]>0 && (policy.budgets as any)[name]<=cap,'INVALID_HARD_BUDGET:'+name);
+    for(const [name,cap] of Object.entries({idleHours:24,absoluteDays:7,contentDays:30}))if((policy.retention as any)?.[name]!==undefined)assert(typeof (policy.retention as any)[name]==='number' && (policy.retention as any)[name]>0 && (policy.retention as any)[name]<=cap,'INVALID_RETENTION:'+name);
+    assert(['64.0','65.0','66.0'].includes(policy.salesforceApiVersion),'UNSUPPORTED_SALESFORCE_API_VERSION');
+    assert(policy.topics.some(t=>t.id === policy.initialTopic && t.kind === 'system'),'SYSTEM_WELCOME_TOPIC_REQUIRED');
+    for(const items of [policy.topics,policy.subagents,policy.interrupts])assert(new Set(items.map(i=>i.id)).size===items.length,'DUPLICATE_DEFINITION_ID');
+    assert(new Set(policy.subagents.map(s=>s.priority)).size===policy.subagents.length,'DUPLICATE_SUBAGENT_PRIORITY');
+    assert(policy.variables.message_counter?.writers.includes('worker'),'WORKER_COUNTER_REQUIRED');
+    assert(policy.subagents.filter(s=>s.entryCondition.trim()==='true').length===1,'UNIQUE_CATCH_ALL_REQUIRED');
+    const fallback = policy.subagents.find(s=>s.entryCondition.trim()==='true')!;
+    assert(fallback.priority === Math.max(...policy.subagents.map(s=>s.priority)),'CATCH_ALL_PRIORITY');
+    for (const id of fallback.actionsAllowed) assert(policy.actions[id]?.class==='C','CATCH_ALL_CLASS_C_ONLY');
+    for (const [name,v] of Object.entries(policy.variables)) {
+      assert(['string','boolean','number','integer','money','basis-points','object','list','list[string]'].includes(v.type),'UNSUPPORTED_CANONICAL_TYPE:'+name);
+      assert(Number.isInteger(v.tier) && v.tier>=0 && v.tier<=3 && v.writers.length>0,'VARIABLE_WRITER_REQUIRED:'+name);
+      if (v.kind !== 'linked') assert(v.default !== undefined,'VARIABLE_DEFAULT_REQUIRED:'+name);
+      if (v.kind==='linked') assert(v.writers.length===1 && v.writers[0]==='context' && v.operations.length===0,'LINKED_READ_ONLY:'+name);
+      if (v.tier<2) assert(!v.writers.includes('model') && v.operations.length===0,'PRIVILEGED_EXTRACTION:'+name);
+      if (v.pattern) assert(!/\\[1-9]|\(\?[=!<]|[+*?]\+/.test(v.pattern),'UNSUPPORTED_RE2_PATTERN:'+name);
+      if(v.identityAdjacent){assert(['free','confirm'].includes(v.overwritePolicy??''),'IDENTITY_OVERWRITE_POLICY_REQUIRED:'+name);if(v.overwritePolicy==='confirm')assert(policy.templates['identity-confirmation'],'IDENTITY_CONFIRMATION_TEMPLATE_REQUIRED');}
+      if(v.scale!==undefined)assert(Number.isInteger(v.scale)&&v.scale>=0&&v.scale<=4,'UNSUPPORTED_NUMERIC_SCALE:'+name);
+    }
+    for (const [name] of Object.entries(sourceVars)) assert(policy.variables[name],'VARIABLE_POLICY_REQUIRED:'+name);
+    for (const [id,s] of Object.entries(sourceActions)) {
+      assert(policy.actions[id],'ACTION_POLICY_REQUIRED:'+id);
+      assert(policy.actions[id].target === s.target,'SOURCE_TARGET_MISMATCH:'+id);
+      const p = policy.actions[id] as any;
+      // Preserve authoritative schema and confirmation flags rather than accepting replacements.
+      if (s.inputSchema) p.inputSchema = s.inputSchema;
+      if (s.outputSchema) p.outputSchema = s.outputSchema;
+      p.sourceContract = s;
+      const confirmation = s.source?.isConfirmationRequired;
+      if (confirmation === 'true') p.confirmation = {kind:'always',source:'legacy-xml'};
+      if (confirmation === 'false') p.confirmation = {kind:'never',source:'legacy-xml'};
+      const agentConfirmation = s.source?.require_user_confirmation?.value;
+      if (agentConfirmation === true) p.confirmation = {kind:'always',source:'agent-script'};
+      if (agentConfirmation === false) p.confirmation = {kind:'never',source:'agent-script'};
+    }
+    for (const [id,a] of Object.entries(policy.actions)) {
+      assert(a.target && /^(apex|flow|standard|omni|prompt|external):\/\//.test(a.target),'INVALID_TARGET:'+id);
+      assert(['A','B','C','escalation'].includes(a.class!),'ACTION_CLASS_REQUIRED:'+id);
+      assert(a.gate && a.inputs && a.outputs && a.bindings && a.writes && a.faults,'ACTION_CONTRACT_REQUIRED:'+id);
+      for(const fields of [a.inputs,a.outputs])for(const field of Object.values<any>(fields)) {
+        const {required,visible,...schema}=field;validateSchemaSubset(schema);
+      }
+      if((a as any).inputSchema)validateSchemaSubset((a as any).inputSchema);
+      if((a as any).outputSchema)validateSchemaSubset((a as any).outputSchema);
+      if (a.class==='A' || a.class==='B') {
+        assert(a.gate.trim() !== 'true','CONSTANT_SENSITIVE_GATE:'+id);
+        assert(a.assurance?.auth && a.assurance.owner,'ASSURANCE_REQUIRED:'+id);
+        assert(policy.variables[a.assurance.auth]?.tier===0 && policy.variables[a.assurance.owner]?.tier===1,'ASSURANCE_TIER_REQUIRED:'+id);
+        if (a.class==='A') {assert(a.assurance.authTime && a.assurance.riskTime && a.assurance.risk,'FRESHNESS_REQUIRED:'+id);assert(policy.variables[a.assurance.risk]?.tier===0,'RISK_TIER_REQUIRED:'+id);}
+        for (const m of a.gate.matchAll(/variables\.([a-zA-Z_\w]+)/g)) {
+          const identifierBinding=Object.values(a.bindings!).some(b=>b.variable===m[1]);
+          assert(policy.variables[m[1]]?.tier<2 || (a.class==='B' && a.ownershipFromOutput && identifierBinding && policy.variables[m[1]].tier===2),'UNTRUSTED_CRITICAL_OPERAND:'+m[1]);
+        }
+      }
+      if (a.class==='A' && !a.confirmation) a.confirmation = {kind:'always',source:'source-silent:D-3'};
+      for (const name of Object.keys(a.writes)) {
+        const v=policy.variables[name]; assert(v && v.kind==='mutable' && v.writers.includes(id),'ACTION_WRITER_DENIED:'+id+':'+name);
+        if (v.tier===0) assert(a.role==='auth'||a.role==='risk','TIER_ZERO_ACTION_ROLE:'+id);
+      }
+      await this.expression(a.gate,file,policy);
+      if (a.confirmation?.condition) await this.expression(a.confirmation.condition,file,policy);
+    }
+    for (const topic of policy.topics) {
+      for (const name of topic.extraction) assert(policy.variables[name]?.tier>=2 && policy.variables[name].writers.includes('model'),'TOPIC_EXTRACTION_DENIED:'+name);
+      for (const id of topic.canAccess) assert(policy.actions[id],'UNKNOWN_TOPIC_ACTION:'+id);
+    }
+    for (const s of policy.subagents) {
+      for (const id of s.actionsAllowed) assert(policy.actions[id],'UNKNOWN_SUBAGENT_ACTION:'+id);
+      for (const id of s.topics) assert(policy.topics.some(t=>t.id===id),'UNKNOWN_SUBAGENT_TOPIC:'+id);
+      assert(!/variables\.(display_name|customer_name)/.test(s.entryCondition),'PERSON_ROUTING_DENIED');
+      await this.expression(s.entryCondition,file,policy);
+      for (const step of [...s.before,...s.after,...s.instructions]) {
+        assert(['text','set','action','transition','delegate','if'].includes(step.kind),'UNSUPPORTED_POLICY_STEP');
+        if (step.condition) await this.expression(step.condition,file,policy);
+        if(step.kind==='set')assert(policy.variables[step.target]?.tier>=2 && policy.variables[step.target]?.writers.includes('worker'),'SOURCE_STEP_WRITER_DENIED:'+step.target);
+        if(step.kind==='delegate'||step.kind==='transition')assert(policy.subagents.some(s=>s.id===step.target),'UNKNOWN_CONTROL_TARGET:'+step.target);
+      }
+    }
+    for(const [kind,table] of Object.entries(policy.intercepts)) {
+      assert(policy.templates[table.template]!==undefined,'INTERCEPT_TEMPLATE_NOT_FOUND:'+kind);
+      for(const name of Object.keys(table.mutations)) {
+        if(name==='activeTopic')assert(policy.topics.some(t=>t.id===table.mutations[name]),'INTERCEPT_TOPIC_NOT_FOUND');
+        else assert(policy.variables[name]?.kind==='mutable' && policy.variables[name].writers.includes('worker'),'INTERCEPT_WRITER_DENIED:'+name);
+      }
+      if(table.action)assert(policy.actions[table.action]?.class==='escalation' && policy.actions[table.action]?.target==='omni://route-work','INTERCEPT_TRANSFER_TARGET_REQUIRED');
+    }
+    for (const r of policy.interrupts) {assert(policy.intercepts[r.kind],'INTERRUPT_PROCEDURE_NOT_FOUND:'+r.kind);await this.expression(r.condition,file,policy);}
+  }
+  private async expression(source: string, file: string, policy: Policy) {
+    assert(source.length<=4096,'EXPRESSION_SIZE_BUDGET');
+    assert(!/\b(message|input|utterance|rawText)\b|\b(int|double|string|bool)\s*\(/.test(source),'FORBIDDEN_CEL_BINDING_OR_CAST');
+    assert(!/\\[1-9]|\(\?[=!<]/.test(source),'UNSUPPORTED_RE2_PATTERN');
+    assert(!/\.(map|filter|all|exists|exists_one)\s*\(/.test(source),'UNSUPPORTED_CEL_COMPREHENSION');
+    for (const m of source.matchAll(/variables\.([a-zA-Z_]\w*)/g)) assert(policy.variables[m[1]],'UNDECLARED_VARIABLE:'+m[1]);
+    const result = await this.cel.compile(source);
+    if (!result.valid) this.diagnostic('CEL_COMPILE_FAILED',file,'CEL rejected the expression.','Correct the expression using declared variables.',source);
+    assert((result.complexity ?? 0)<=1000,'CEL_COMPLEXITY_BUDGET');
+  }
+}

@@ -1,0 +1,10 @@
+config:
+  agent_type: "AgentforceEmployeeAgent"
+  description: "Report the running tenant's database status"
+system:
+  instructions: "Report only observed runtime facts."
+start_agent status:
+  description: "Explain the current runtime database status"
+  reasoning:
+    instructions: ->
+      | Answer using observed database facts.

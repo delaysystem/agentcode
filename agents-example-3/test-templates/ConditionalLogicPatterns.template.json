@@ -1,0 +1,96 @@
+{
+  "$schema": "./schema.json",
+  "id": "conditional-logic-patterns",
+  "name": "ConditionalLogicPatterns",
+  "agentFile": "example-agents/ConditionalLogicPatterns.agent",
+  "description": "Debugging template for multi-branch if/else control flow, comparison/logical operators, action gating (available when), and debt-ratio calculation.",
+  "category": "Conditional Logic & Control Flow",
+  "initialState": {
+    "currentSubagent": "agent_router",
+    "variables": {
+      "applicant_name": "Jordan Miller",
+      "credit_score": 620,
+      "annual_income": 75000,
+      "loan_amount": 35000,
+      "employment_years": 3,
+      "has_collateral": true,
+      "approval_status": "",
+      "interest_rate": 0.0
+    },
+    "conversation": [
+      {
+        "role": "user",
+        "content": "Hello, I am looking to apply for an auto loan."
+      },
+      {
+        "role": "assistant",
+        "content": "Welcome! I'll help evaluate your loan application."
+      }
+    ]
+  },
+  "testExecution": {
+    "userInput": "Please evaluate my loan application with my credit score of 620 and calculate my debt ratio.",
+    "actionFixtures": {
+      "calculate_debt_ratio": {
+        "ratio": 0.46
+      }
+    }
+  },
+  "expectedTriggers": {
+    "targetSubagent": "loan_evaluation",
+    "subagentHistory": ["agent_router", "loan_evaluation"],
+    "actionCalls": [
+      {
+        "name": "calculate_debt_ratio",
+        "target": "flow://CalculateDebtRatio",
+        "inputs": {
+          "income": 75000,
+          "loan_amount": 35000
+        },
+        "expectedOutputs": {
+          "ratio": 0.46
+        }
+      }
+    ],
+    "stateMutations": {
+      "approval_status": "approved",
+      "interest_rate": 8.5
+    },
+    "llmPrompt": {
+      "expectedSnippets": [
+        "Loan Application Evaluation",
+        "APPROVED: Fair credit with collateral and stable employment.",
+        "Interest rate: 8.5%",
+        "✓ Loan amount is within safe debt-to-income ratio.",
+        "Current Status: approved",
+        "Interest Rate: 8.5%"
+      ]
+    },
+    "operations": [
+      "Router transition to @subagent.loan_evaluation",
+      "Action gate guard evaluation: available when @variables.annual_income > 0 and @variables.loan_amount > 0",
+      "Range comparison: @variables.credit_score >= 580 and @variables.credit_score < 670",
+      "Nested boolean condition: @variables.has_collateral and @variables.employment_years >= 2",
+      "Arithmetic addition comparison: @variables.loan_amount <= (@variables.annual_income + @variables.annual_income)",
+      "Python ternary expression: {!@variables.approval_status if @variables.approval_status else \"Pending evaluation\"}"
+    ]
+  },
+  "debugGuide": {
+    "breakpoints": [
+      {
+        "location": "ConditionalLogicPatterns.agent:86-96",
+        "check": "Verify fair credit branch (580 <= score < 670) is taken and nested collateral check succeeds"
+      },
+      {
+        "location": "ConditionalLogicPatterns.agent:127-128",
+        "check": "Verify expression parser evaluates (@variables.annual_income + @variables.annual_income) correctly without multiplication"
+      },
+      {
+        "location": "ConditionalLogicPatterns.agent:150-153",
+        "check": "Verify calculate_ratio action gate 'available when' permits execution when income and loan_amount > 0"
+      }
+    ],
+    "troubleshooting": "If approval_status is 'review_needed', verify that has_collateral is boolean true (not string 'true') and employment_years is at least 2."
+  },
+  "cliCommand": "bun run cli --agent ../example-agents/ConditionalLogicPatterns.agent"
+}

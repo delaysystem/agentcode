@@ -1,0 +1,15 @@
+{
+  "required" : [ "segmentNameOrId" ],
+  "unevaluatedProperties" : false,
+  "properties" : {
+    "segmentNameOrId" : {
+      "title" : "Segment Name Or Id",
+      "description" : "Segment name or ID to retrieve.",
+      "lightning:type" : "lightning__textType",
+      "lightning:isPII" : false,
+      "copilotAction:isUserInput" : false
+    }
+  },
+  "lightning:type" : "lightning__objectType",
+  "lightning:textIndexed" : true
+}

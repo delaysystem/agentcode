@@ -1,0 +1,683 @@
+# ==============================================================================
+# SALESFORCE AGENT RUNTIME: WORKER CONVERSATION AUDIT LEDGER (v2 schema)
+# Fixture: golden conversation "verified refund with confirmation + escalation"
+# ==============================================================================
+scriptName: "AcmeServiceOrchestrator"
+traceSchemaVersion: "2.0"
+runtimeVersion: "2.0.0"
+irVersion: "1"
+compilerVersion: "2.0.0"
+salesforceApiVersion: "65.0"
+bundleHash: "sha256:9f2c41aa07b8d3e5f60718293a4b5c6d7e8f90123456789abcdef0123456789a"
+sessionStartedAt: "2026-10-03T17:44:00Z"
+executionMode: "simulated-mock"   # fixture only; every action result below carries provenance: mock
+mirrorMode: { enabled: true, activeDivergences: ["D-1"] }   # the keyword intercept extension (section 2) is active in this fixture as registered divergence D-1
+
+# ------------------------------------------------------------------------------
+# 1. Genesis state S0 (SessionInit step 2: mutable defaults + linked bindings,
+#    BEFORE any init action runs). Mutable variables always have values (Sec 2.3).
+#    Linked variables are merged into the single CEL variables environment
+#    (Sec 2.4.1) alongside the mutable variables.
+# ------------------------------------------------------------------------------
+genesisState:
+  linkedVariables:                # read-only, server-side from MessagingSession (Sec 2.3)
+    contact_id: "003xx000004Wv12AAB"        # @MessagingEndUser.ContactId, channel-verified
+    messaging_session_id: "0Mjxx0000004C9A"
+    channel: "MIAW"
+  mutableVariables:
+    display_name: ""                        # Tier 2, default ""
+    is_authenticated: false                 # Tier 0, default false, writer: VerifyCustomer only
+    auth_verified_at: ""                    # Tier 0, writer: VerifyCustomer only; freshness is evaluated against this timestamp
+    risk_bps: 0                             # Tier 0, int basis points, writer: CheckRiskProfile only
+    risk_evaluated_at: ""                   # Tier 0, writer: CheckRiskProfile only; risk is stale 15 minutes after this time
+    customer_tier: ""                       # Tier 1, writer: VerifyCustomer (CRM) only
+    message_counter: 0                      # Tier 2, int, writer: Worker only (Phase 1)
+    selected_order_number: ""               # Tier 2, LLM-extractable, format-validated
+    claimed_order_total_cents: 0            # Tier 3, user-claimed amount; NEVER a gate operand
+    verified_order_number: ""               # Tier 1, writer: GetOrderSummary only
+    verified_order_total_cents: 0           # Tier 1, int cents, writer: GetOrderSummary only
+    verified_order_owner_matches_subject: false  # Tier 1, writer: GetOrderSummary only
+    refund_confirmed: false                 # Tier 1, writer: Worker confirmation path only
+    refund_executed: false                  # Tier 1, writer: ProcessRefund set-binding only
+    refund_reference_id: ""                 # Tier 1, writer: ProcessRefund set-binding only
+    pending_confirmation: null              # Tier 1, object or null, writer: Worker confirmation path only (Worker-owned)
+    transfer_requested: false               # Tier 1, writer: Phase 1 intercept / UI control only
+    transfer_status: "NONE"                 # NONE | QUEUED | CONNECTED | FAILED_NO_AGENT_AVAILABLE | FAILED_ROUTING_ERROR
+    transfer_reason: ""                     # closed enum only: keyword | ui_control | policy | low_confidence | other
+
+# ------------------------------------------------------------------------------
+# 2. TuBot extension: keyword intercept (NOT a Salesforce construct, Sec 2.6)
+# ------------------------------------------------------------------------------
+extensions:
+  keywordIntercept:
+    matching: "word-boundary on NFKC-normalized, case-folded, diacritic-stripped text; substring matching forbidden"
+    locales:
+      en: ["agent", "operator", "representative", "human", "person", "supervisor"]
+      es: ["agente", "operador", "representante", "humano", "persona", "supervisor"]
+    primaryPath: "in-channel 'Talk to a person' UI control"
+    rateLimitPerHour: 3                     # per hour, per user and session
+    routingPriority: "standard"
+
+# ------------------------------------------------------------------------------
+# 3. Subagent routing table (explicit priorities; ALL rules evaluated and
+#    logged on every routing run; winner = lowest priority among TRUE)
+# ------------------------------------------------------------------------------
+reasoningProvider:
+  interface: "ReasoningProvider"
+  provider: "cloudflare-workers-ai"
+  modelId: "google/gemma-4-26b-a4b-it"
+
+subagents:
+  - id: "fraud-review"
+    priority: 5
+    entryCondition: 'variables.risk_bps > 7500'
+    synthesis: "TEMPLATE"
+    modelId: null
+    actionsAllowed:
+      - "OpenFraudCase"
+      - "RequestHumanTransfer"
+
+  - id: "service"
+    priority: 20
+    entryCondition: 'variables.is_authenticated'
+    synthesis: "LLM"
+    modelId: "google/gemma-4-26b-a4b-it"
+    actionsAllowed:
+      - "GetOrderSummary"
+      - "ProcessRefund"
+      - "RequestHumanTransfer"
+
+  - id: "fallback-intake"
+    priority: 999
+    entryCondition: "true"        # unique catch-all, lowest priority, Class-C actions only
+    synthesis: "LLM"
+    modelId: "google/gemma-4-26b-a4b-it"
+    actionsAllowed:
+      - "RequestHumanTransfer"
+
+# ------------------------------------------------------------------------------
+# 4. Topics and CEL action gating (money as int cents; no casts; no presence
+#    tests on top-level scalars; no raw user text in any predicate)
+# ------------------------------------------------------------------------------
+topics:
+  - id: "welcome"
+    kind: "system"
+    semanticDescription: "System topic active at session start before any classification."
+    canAccess: []
+    actionGating: {}
+
+  - id: "smalltalk"
+    semanticDescription: "Polite greetings, thanks, and general chit-chat."
+    canAccess: []
+    actionGating: {}
+
+  - id: "identity_correction"
+    semanticDescription: "Customer updating or correcting their display name or basic details."
+    canAccess: []
+    actionGating: {}
+
+  - id: "order_management"
+    semanticDescription: "Customer tracking shipping or querying details on existing orders."
+    canAccess:
+      - "GetOrderSummary"
+    actionGating:
+      GetOrderSummary: 'variables.is_authenticated && variables.selected_order_number != ""'
+
+  - id: "returns_and_refunds"
+    semanticDescription: "Customer requesting returns, replacements, or money back."
+    canAccess:
+      - "GetOrderSummary"
+      - "ProcessRefund"
+    actionGating:
+      GetOrderSummary: 'variables.is_authenticated && variables.selected_order_number != ""'
+      ProcessRefund: 'variables.is_authenticated && variables.verified_order_owner_matches_subject && variables.verified_order_total_cents > 0 && variables.verified_order_total_cents <= 50000'
+
+  - id: "escalation"
+    semanticDescription: "Customer requesting immediate transfer to a human support agent."
+    canAccess: []                 # transfer is exempt from gating by invariant (Sec 2.6)
+    actionGating: {}
+
+# ------------------------------------------------------------------------------
+# 5. Action registry (contracts imported from bundle schemas; faults are
+#    first-class outcomes, Sec 4.4)
+# ------------------------------------------------------------------------------
+actions:
+  - id: "VerifyCustomer"
+    class: "B-pii-read"
+    declaredIn: "sessionInitActions"
+    target: "apex://CustomerAuthService.verifyIdentity"
+    gatingCondition: 'variables.contact_id != ""'
+    writes: ["is_authenticated", "display_name", "customer_tier"]
+    faults: ["apex-exception", "timeout", "not-verified"]
+
+  - id: "CheckRiskProfile"
+    class: "B-pii-read"
+    declaredIn: "sessionInitActions"
+    target: "apex://CustomerAuthService.checkRiskProfile"
+    gatingCondition: 'variables.is_authenticated'
+    writes: ["risk_bps"]
+    faults: ["apex-exception", "timeout"]
+
+  - id: "GetOrderSummary"
+    class: "B-pii-read"
+    target: "apex://OrderService.getOrderSummary"
+    writes: ["verified_order_number", "verified_order_total_cents", "verified_order_owner_matches_subject"]
+    faults: ["apex-exception", "timeout", "order-not-found", "empty-output"]
+
+  - id: "ProcessRefund"
+    class: "A-financial"
+    target: "flow://Process_Refund_To_Original_Payment"   # a refund, not a store credit
+    confirmationRequired: true
+    confirmationPolicy:               # J-5: extracted at compile time from the source (Sec 5.5)
+      source: "agentscript"           # as authored by the agent's owner in Salesforce; never set in chat
+      kind: "amount-threshold"
+      thresholdCents: 10000            # $100.00; confirmation required when the verified amount exceeds it
+      appliesTo: "verified_order_total_cents"
+      confirmationWindowTurns: 2          # a pending confirmation presented on turn T is live through T + 2; the pending record's expiresAfterTurn derives from this
+      expiryRule: "evaluated in Phase 1 of every subsequent turn, intercept turns included; a turn that crosses the boundary records the expiry in its phase1 record"
+    writes: ["refund_executed", "refund_reference_id"]
+    faults: ["flow-fault", "apex-exception", "timeout"]
+
+  - id: "OpenFraudCase"
+    class: "C-standard"
+    target: "flow://Open_Fraud_Case"
+    writes: []
+    faults: ["flow-fault", "timeout"]
+
+  - id: "RequestHumanTransfer"
+    class: "escalation"
+    target: "omni://route-work"  # Omni-Channel Flow, Route Work, Routing Type = Bot
+    gating: "EXEMPT-BY-INVARIANT"
+    outcomes: ["QUEUED", "CONNECTED", "FAILED_NO_AGENT_AVAILABLE", "FAILED_ROUTING_ERROR"]
+
+# ------------------------------------------------------------------------------
+# 6. Conversation execution trace
+# ------------------------------------------------------------------------------
+conversation:
+
+  # ----------------------------------------------------------------------------
+  # TURN 0: SessionInit (Worker procedure, NOT a user turn; no LLM calls)
+  # ----------------------------------------------------------------------------
+  - turnId: 0
+    kind: "session-init"
+    timestamp: "2026-10-03T17:44:00Z"
+    preTurnSubagent: null
+    preTurnTopic: null
+    clientInput: null
+    llmCallsThisTurn: 0
+    phases:
+      init_hydration:
+        executed: true
+        stateSnapshot: "genesisState (section 1 of this ledger)"
+      init_gating_and_actions:        # gating BEFORE every dispatch; no exceptions
+        executed: true
+        steps:
+          - action: "VerifyCustomer"
+            celRule: 'variables.contact_id != ""'
+            celOutcome: "TRUE"
+            status: "EXPOSED"
+            preDispatchGateRecheck: "TRUE"
+            dispatched: true
+            idempotencyKey: "sess-4C9A:init:VerifyCustomer"
+            result:
+              provenance: "mock"
+              status: "SUCCESS"
+              outputs:
+                is_authenticated: true
+                display_name: "Joe"        # CRM legal first name; display value, Tier 2 thereafter
+                customer_tier: "Gold"
+                auth_verified_at: "2026-10-03T17:44:00Z"
+            setBindingsApplied:
+              - { variable: "is_authenticated", newValue: true, writer: "action-result" }
+              - { variable: "display_name", newValue: "Joe", writer: "action-result" }
+              - { variable: "customer_tier", newValue: "Gold", writer: "action-result" }
+              - { variable: "auth_verified_at", newValue: "2026-10-03T17:44:00Z", writer: "action-result" }
+          - action: "CheckRiskProfile"
+            celRule: 'variables.is_authenticated'
+            celOutcome: "TRUE"             # evaluated on state AFTER VerifyCustomer committed
+            status: "EXPOSED"
+            preDispatchGateRecheck: "TRUE"
+            dispatched: true
+            idempotencyKey: "sess-4C9A:init:CheckRiskProfile"
+            result:
+              provenance: "mock"
+              status: "SUCCESS"
+              outputs:
+                risk_bps: 1200             # 12.00 as basis points; no floating-point form anywhere
+                risk_evaluated_at: "2026-10-03T17:44:00Z"
+            setBindingsApplied:
+              - { variable: "risk_bps", newValue: 1200, writer: "action-result" }
+              - { variable: "risk_evaluated_at", newValue: "2026-10-03T17:44:00Z", writer: "action-result" }
+      init_routing:                   # evaluated over POST-INIT state; all rules logged
+        executed: true
+        snapshotVersion: "S0-post-init"
+        evaluations:
+          - { targetSubagent: "fraud-review", priority: 5, celRule: 'variables.risk_bps > 7500', celOutcome: "FALSE" }
+          - { targetSubagent: "service", priority: 20, celRule: 'variables.is_authenticated', celOutcome: "TRUE" }
+          - { targetSubagent: "fallback-intake", priority: 999, celRule: "true", celOutcome: "TRUE" }
+        winner: "service"             # lowest priority among TRUE
+        topicAssignment: { activeTopic: "welcome", source: "system-topic-at-session-start" }
+    stateAfter:
+      activeSubagent: "service"
+      activeTopic: "welcome"
+      display_name: "Joe"
+      is_authenticated: true         # provenance: VerifyCustomer result, this turn
+      risk_bps: 1200                   # provenance: CheckRiskProfile result, this turn
+      auth_verified_at: "2026-10-03T17:44:00Z"   # provenance: VerifyCustomer result, this turn
+      risk_evaluated_at: "2026-10-03T17:44:00Z"  # provenance: CheckRiskProfile result, this turn
+      customer_tier: "Gold"
+      message_counter: 0               # no user message received yet
+    turnOutput:
+      reasoning: "Session created by channel. Linked variables bound server-side. Both init actions gated, dispatched, and committed before routing ran over post-init state."
+      conversationalText: null        # configured system welcome message is sent by the channel config, not synthesized here
+      systemWelcomeMessageId: "system.messages.welcome"
+
+  # ----------------------------------------------------------------------------
+  # TURN 1: Greeting + name correction (multi-intent utterance)
+  # ----------------------------------------------------------------------------
+  - turnId: 1
+    kind: "user-turn"
+    timestamp: "2026-10-03T17:45:12Z"
+    preTurnSubagent: "service"
+    preTurnTopic: "welcome"
+    clientInput: "Hello — my name is actually Paul, not Joe"
+    llmCallsThisTurn: 2               # Phase 2 inference + Phase 5 synthesis; no tool rounds
+    phases:
+      phase1_intercept:
+        executed: true
+        matched: false
+        matchedWords: []
+        workerMutations:
+          - { target: "message_counter", newValue: 1, logicUsed: "worker-phase1-increment" }
+      phase2_joint_inference:
+        executed: true
+        modelId: "google/gemma-4-26b-a4b-it"
+        promptTemplateVersion: "phase2-v2"
+        escapeHatchCandidatesAvailable: ["__other__", "__ambiguous__"]
+        topicCandidates:
+          - { topicId: "identity_correction", selfScore: 0.96 }
+          - { topicId: "smalltalk", selfScore: 0.41 }
+          - { topicId: "__other__", selfScore: 0.05 }
+        secondaryIntents: ["smalltalk"]
+        slotOps:
+          - variable: "display_name"
+            op: "overwrite"
+            value: "Paul"
+            evidence: "my name is actually Paul"   # verbatim substring, Worker-verified
+            previousValue: "Joe"
+        flags: { needsClarification: false, language: "en" }
+      phase3_state_transition:
+        executed: true
+        stagedValidation:
+          - { variable: "display_name", result: "COMMITTED", note: "Tier 2 display value; overwrite permitted; gates nothing" }
+        routingEvaluations:           # over the candidate snapshot incl. counter=1, name=Paul
+          snapshotVersion: "S1-candidate"
+          evaluations:
+            - { targetSubagent: "fraud-review", priority: 5, celRule: 'variables.risk_bps > 7500', celOutcome: "FALSE" }
+            - { targetSubagent: "service", priority: 20, celRule: 'variables.is_authenticated', celOutcome: "TRUE" }
+            - { targetSubagent: "fallback-intake", priority: 999, celRule: "true", celOutcome: "TRUE" }
+          winner: "service"
+          actionTaken: "STAY"         # name change does NOT move subagents in v2
+        activeSubagentPostEvaluation: "service"
+        activeTopicPostEvaluation: "identity_correction"
+      phase4_action_gating:
+        executed: true
+        intersection:
+          subagentActionsAllowed: ["GetOrderSummary", "ProcessRefund", "RequestHumanTransfer"]
+          topicCanAccess: []
+          effectiveCandidateActions: []
+        actionEvaluations: []         # empty candidate set; nothing stripped, nothing exposed
+        availableActions: []
+      phase5_execution_synthesis:
+        executed: true
+        synthesisMode: "LLM"
+        modelId: "google/gemma-4-26b-a4b-it"
+        promptTemplateVersion: "phase5-v2"
+        actionInvocations: []
+    stateAfter:
+      activeSubagent: "service"
+      activeTopic: "identity_correction"
+      display_name: "Paul"
+      message_counter: 1
+    turnOutput:
+      reasoning: "Top candidate identity_correction with smalltalk as secondary intent. Display-name overwrite committed per-slot after evidence verification. Routing re-evaluated in full; winner unchanged."
+      conversationalText: "Hello Paul — thanks for the correction, I've updated your name. How can I help you today?"
+
+  # ----------------------------------------------------------------------------
+  # TURN 2: Return request -> order VERIFIED by tool -> confirmation requested.
+  #         NO refund this turn (confirmation rule).
+  # ----------------------------------------------------------------------------
+  - turnId: 2
+    kind: "user-turn"
+    timestamp: "2026-10-03T17:46:03Z"
+    preTurnSubagent: "service"
+    preTurnTopic: "identity_correction"
+    clientInput: "I want to return order ORD-99214, it cost 189 dollars."
+    llmCallsThisTurn: 3               # Phase 2 + Phase 5 tool-selection + Phase 5 synthesis
+    phases:
+      phase1_intercept:
+        executed: true
+        matched: false
+        matchedWords: []
+        workerMutations:
+          - { target: "message_counter", newValue: 2, logicUsed: "worker-phase1-increment" }
+      phase2_joint_inference:
+        executed: true
+        modelId: "google/gemma-4-26b-a4b-it"
+        promptTemplateVersion: "phase2-v2"
+        escapeHatchCandidatesAvailable: ["__other__", "__ambiguous__"]
+        topicCandidates:
+          - { topicId: "returns_and_refunds", selfScore: 0.97 }
+          - { topicId: "order_management", selfScore: 0.55 }
+          - { topicId: "__other__", selfScore: 0.03 }
+        secondaryIntents: []
+        slotOps:
+          - variable: "selected_order_number"
+            op: "fill"
+            value: "ORD-99214"
+            evidence: "ORD-99214"
+          - variable: "claimed_order_total_cents"
+            op: "fill"
+            value: 18900              # Worker normalizer parsed the evidence span; no cents invented
+            evidence: "189 dollars"
+            note: "Tier 3 claimed value. Conversational use only; no gate reads it."
+        flags: { needsClarification: false, language: "en" }
+      phase3_state_transition:
+        executed: true
+        stagedValidation:
+          - { variable: "selected_order_number", result: "COMMITTED", note: "format check passed; confers no authority until Tier-1 lookup" }
+          - { variable: "claimed_order_total_cents", result: "COMMITTED", note: "Tier 3" }
+        routingEvaluations:
+          snapshotVersion: "S2-candidate"
+          evaluations:
+            - { targetSubagent: "fraud-review", priority: 5, celRule: 'variables.risk_bps > 7500', celOutcome: "FALSE" }
+            - { targetSubagent: "service", priority: 20, celRule: 'variables.is_authenticated', celOutcome: "TRUE" }
+            - { targetSubagent: "fallback-intake", priority: 999, celRule: "true", celOutcome: "TRUE" }
+          winner: "service"
+          actionTaken: "STAY"
+        activeSubagentPostEvaluation: "service"
+        activeTopicPostEvaluation: "returns_and_refunds"
+      phase4_action_gating:
+        executed: true
+        intersection:
+          subagentActionsAllowed: ["GetOrderSummary", "ProcessRefund", "RequestHumanTransfer"]
+          topicCanAccess: ["GetOrderSummary", "ProcessRefund"]
+          effectiveCandidateActions: ["GetOrderSummary", "ProcessRefund"]
+        actionEvaluations:
+          - action: "GetOrderSummary"
+            celRule: 'variables.is_authenticated && variables.selected_order_number != ""'
+            celOutcome: "TRUE"
+            status: "EXPOSED"
+          - action: "ProcessRefund"
+            celRule: 'variables.is_authenticated && variables.verified_order_owner_matches_subject && variables.verified_order_total_cents > 0 && variables.verified_order_total_cents <= 50000'
+            celOutcome: "FALSE"
+            status: "STRIPPED"
+            failingConjuncts: ["verified_order_owner_matches_subject == false", "verified_order_total_cents == 0"]
+            workerChecks:
+              - { check: "confirmation", result: "FALSE", note: "no live pending confirmation; confirmation is a Worker check alongside the predicate (Sec 3.6), not a conjunct inside it" }
+        availableActions: ["GetOrderSummary"]
+      phase5_execution_synthesis:
+        executed: true
+        synthesisMode: "LLM"
+        modelId: "google/gemma-4-26b-a4b-it"
+        promptTemplateVersion: "phase5-v2"
+        toolRounds:
+          - round: 1
+            selectedAction: "GetOrderSummary"
+            argumentsBuiltBy: "worker-from-state"   # model selects the tool, not the values of record
+            arguments: { orderNumber: "ORD-99214" }
+            preDispatchGateRecheck: "TRUE"
+            idempotencyKey: "sess-4C9A:t2:GetOrderSummary:ORD-99214"
+            invocation:
+              invocationType: "apex"
+              function: "apex://OrderService.getOrderSummary"
+              result:
+                provenance: "mock"
+                status: "SUCCESS"
+                outputs:
+                  orderNumber: "ORD-99214"
+                  totalCents: 18900          # $189.00 — the verified amount; agrees with the claim by lookup, not by trust
+                  currency: "USD"
+                  ownerContactId: "003xx000004Wv12AAB"
+                  returnable: true
+            setBindingsApplied:
+              - { variable: "verified_order_number", newValue: "ORD-99214", writer: "action-result" }
+              - { variable: "verified_order_total_cents", newValue: 18900, writer: "action-result" }
+              - { variable: "verified_order_owner_matches_subject", newValue: true, writer: "worker-derived-from-action-result", note: "ownerContactId == bound contact_id" }
+            postActionRegating:
+              - action: "ProcessRefund"
+                celRule: 'variables.is_authenticated && variables.verified_order_owner_matches_subject && variables.verified_order_total_cents > 0 && variables.verified_order_total_cents <= 50000'
+                celOutcome: "TRUE"
+                status: "STILL-STRIPPED"
+                workerChecks:
+                  - { check: "confirmation", result: "FALSE", note: "the predicate now passes on verified state; the Worker confirmation check alongside it still blocks exposure, so the refund may not fire in the request turn" }
+        workerStateWrites:
+          - target: "pending_confirmation"
+            newValue: { action: "ProcessRefund", orderNumber: "ORD-99214", amountCents: 18900, currency: "USD", presentedTurn: 2, expiresAfterTurn: 4, confirmationRequiredBy: "source-policy: agentscript amount-threshold 10000 cents; verified 18900 exceeds it" }
+            logicUsed: "worker-confirmation-prompt-issued"
+    stateAfter:
+      activeSubagent: "service"
+      activeTopic: "returns_and_refunds"
+      message_counter: 2
+      selected_order_number: "ORD-99214"
+      claimed_order_total_cents: 18900
+      verified_order_number: "ORD-99214"
+      verified_order_total_cents: 18900
+      verified_order_owner_matches_subject: true
+      pending_confirmation: { action: "ProcessRefund", orderNumber: "ORD-99214", amountCents: 18900, currency: "USD", presentedTurn: 2, expiresAfterTurn: 4, confirmationRequiredBy: "source-policy: agentscript amount-threshold 10000 cents; verified 18900 exceeds it" }
+      refund_confirmed: false
+      refund_executed: false
+    turnOutput:
+      reasoning: "Refund gate correctly failed on unverified state. GetOrderSummary verified the order, its $189.00 total, and ownership against the bound contact. Post-action re-gating still blocks ProcessRefund because no confirmation exists, and confirmation is required under the source-defined policy: verified 18900 cents exceeds the agentscript amount-threshold of 10000 cents. Worker issued a confirmation prompt with exact parameters."
+      conversationalText: "I found order ORD-99214 — the verified total is $189.00 and it's returnable. Shall I refund $189.00 to your original payment method? Please reply yes to confirm."
+
+  # ----------------------------------------------------------------------------
+  # TURN 3: User confirms -> confirmation flag set by the WORKER path only ->
+  #         gate passes -> pre-dispatch recheck -> refund executes.
+  # ----------------------------------------------------------------------------
+  - turnId: 3
+    kind: "user-turn"
+    timestamp: "2026-10-03T17:47:20Z"
+    preTurnSubagent: "service"
+    preTurnTopic: "returns_and_refunds"
+    clientInput: "Yes, please refund $189.00 to my original payment method."
+    llmCallsThisTurn: 3               # Phase 2 + Phase 5 tool-selection + Phase 5 synthesis
+    phases:
+      phase1_intercept:
+        executed: true
+        matched: false
+        matchedWords: []
+        workerMutations:
+          - { target: "message_counter", newValue: 3, logicUsed: "worker-phase1-increment" }
+      phase2_joint_inference:
+        executed: true
+        modelId: "google/gemma-4-26b-a4b-it"
+        promptTemplateVersion: "phase2-v2"
+        escapeHatchCandidatesAvailable: ["__other__", "__ambiguous__"]
+        topicCandidates:
+          - { topicId: "returns_and_refunds", selfScore: 0.95 }
+          - { topicId: "order_management", selfScore: 0.22 }
+          - { topicId: "__other__", selfScore: 0.04 }
+        secondaryIntents: []
+        slotOps: []                   # no new slots; affirmation is a flag, not an extraction
+        flags: { needsClarification: false, language: "en", affirmationOfPendingConfirmation: true }
+      phase3_state_transition:
+        executed: true
+        stagedValidation: []
+        workerConfirmationPath:
+          pendingFound: true
+          parametersUnchangedSincePresentation: true   # verified order + amount identical to Turn 2 prompt
+          mutations:
+            - { target: "refund_confirmed", newValue: true, logicUsed: "worker-confirmation-path-only" }
+        routingEvaluations:
+          snapshotVersion: "S3-candidate"
+          evaluations:
+            - { targetSubagent: "fraud-review", priority: 5, celRule: 'variables.risk_bps > 7500', celOutcome: "FALSE" }
+            - { targetSubagent: "service", priority: 20, celRule: 'variables.is_authenticated', celOutcome: "TRUE" }
+            - { targetSubagent: "fallback-intake", priority: 999, celRule: "true", celOutcome: "TRUE" }
+          winner: "service"
+          actionTaken: "STAY"
+        activeSubagentPostEvaluation: "service"
+        activeTopicPostEvaluation: "returns_and_refunds"
+      phase4_action_gating:
+        executed: true
+        intersection:
+          subagentActionsAllowed: ["GetOrderSummary", "ProcessRefund", "RequestHumanTransfer"]
+          topicCanAccess: ["GetOrderSummary", "ProcessRefund"]
+          effectiveCandidateActions: ["GetOrderSummary", "ProcessRefund"]
+        actionEvaluations:
+          - action: "GetOrderSummary"
+            celRule: 'variables.is_authenticated && variables.selected_order_number != ""'
+            celOutcome: "TRUE"
+            status: "EXPOSED"
+          - action: "ProcessRefund"
+            celRule: 'variables.is_authenticated && variables.verified_order_owner_matches_subject && variables.verified_order_total_cents > 0 && variables.verified_order_total_cents <= 50000'
+            celOutcome: "TRUE"
+            status: "EXPOSED"
+            workerChecks:
+              - { check: "confirmation", result: "TRUE", note: "live pending confirmation matched in Phase 3 with parameters unchanged; Worker check alongside the predicate (Sec 3.6)" }
+        availableActions: ["GetOrderSummary", "ProcessRefund"]
+      phase5_execution_synthesis:
+        executed: true
+        synthesisMode: "LLM"
+        modelId: "google/gemma-4-26b-a4b-it"
+        promptTemplateVersion: "phase5-v2"
+        toolRounds:
+          - round: 1
+            selectedAction: "ProcessRefund"
+            argumentsBuiltBy: "worker-from-state"
+            arguments: { orderNumber: "ORD-99214", refundAmountCents: 18900, currency: "USD", destination: "original-payment-method" }
+            preDispatchGateRecheck: "TRUE"      # gate re-evaluated immediately before dispatch
+            idempotencyKey: "sess-4C9A:t3:ProcessRefund:ORD-99214:18900"
+            invocation:
+              invocationType: "flow"
+              function: "flow://Process_Refund_To_Original_Payment"
+              result:
+                provenance: "mock"
+                status: "SUCCESS"
+                outputs:
+                  refundReferenceId: "RF-90812"
+            setBindingsApplied:
+              - { variable: "refund_executed", newValue: true, writer: "action-result" }
+              - { variable: "refund_reference_id", newValue: "RF-90812", writer: "action-result" }
+            postDispatchWrites:
+              - { target: "refund_confirmed", newValue: false, logicUsed: "worker-consumes-confirmation", note: "one confirmation authorizes exactly one execution" }
+              - { target: "pending_confirmation", newValue: null, logicUsed: "worker-consumes-confirmation" }
+    stateAfter:
+      activeSubagent: "service"
+      activeTopic: "returns_and_refunds"
+      message_counter: 3
+      refund_confirmed: false         # consumed by the execution above
+      refund_executed: true
+      refund_reference_id: "RF-90812"
+      pending_confirmation: null            # consumed by the Turn 3 execution
+    turnOutput:
+      reasoning: "Affirmation matched the live pending confirmation with unchanged parameters, so the Worker — not the model — set refund_confirmed. Gate and pre-dispatch recheck both passed on Tier-1 verified state. Refund executed once, under its idempotency key."
+      conversationalText: "Done — a refund of $189.00 for order ORD-99214 has been issued to your original payment method. Your refund reference is RF-90812."
+      conversationalTextProvenance: "mock"   # fixture rendering; this text may be asserted to a customer only for a real-provenance result
+
+  # ----------------------------------------------------------------------------
+  # TURN 4: Keyword intercept. Canonical intercept contract (Sections 1.3,
+  # 3.3, 8.1): Phase 1 plus the Intercept Procedure only. Phases 2-5 are
+  # recorded not executed; all transfer work lives in the procedure record.
+  # ----------------------------------------------------------------------------
+  - turnId: 4
+    kind: "user-turn"
+    timestamp: "2026-10-03T17:48:01Z"
+    preTurnSubagent: "service"
+    preTurnTopic: "returns_and_refunds"
+    clientInput: "Thanks — actually I need to talk to a human AGENT about something else."
+    llmCallsThisTurn: 0
+    phases:
+      phase1_intercept:
+        executed: true
+        matched: true
+        matchedWords: ["human", "agent"]   # ALL matches, in input order, word-boundary matching
+        normalizedInput: "thanks actually i need to talk to a human agent about something else"
+        interceptKind: "handoff"
+        workerMutations:
+          - { target: "message_counter", newValue: 4, logicUsed: "worker-phase1-increment" }
+      intercept_procedure:
+        executed: true
+        source: "Intercept Transition Table"
+        transitionEntry: "handoff"
+        reasonEnum: "keyword"
+        mutations:
+          - { target: "transfer_requested", newValue: true, logicUsed: "intercept-transition-table" }
+          - { target: "transfer_reason", newValue: "keyword", logicUsed: "intercept-transition-table-enum" }
+          - { target: "activeTopic", newValue: "escalation", logicUsed: "intercept-transition-table" }
+        activeSubagentAfter: "service"     # escalation is orthogonal state, NOT a subagent swap
+        dispatch:
+          action: "RequestHumanTransfer"
+          gating: "EXEMPT-BY-INVARIANT"
+          invocationType: "omni-channel-route-work"
+          function: "omni://route-work"
+          arguments:
+            flow: "Acme_Omni_Route_Work"        # Omni-Channel Flow, Routing Type = Bot
+            queueName: "CustomerServiceEscalations"
+            routingPriority: "standard"          # policy-set, never keyword-set to High
+          idempotencyKey: "sess-4C9A:t4:RequestHumanTransfer"
+          result:
+            provenance: "mock"
+            transferStatus: "QUEUED"             # one of QUEUED | CONNECTED | FAILED_NO_AGENT_AVAILABLE | FAILED_ROUTING_ERROR
+            workItemId: "0Bfxx00000051KD"
+          setBindingsApplied:
+            - { variable: "transfer_status", newValue: "QUEUED", writer: "route-work-result" }
+        templateReply:
+          templateId: "handoff.transfer_queued"
+          generator: "Template Registry"
+      phase2_joint_inference:
+        executed: false
+        reason: "intercepted"
+      phase3_state_transition:
+        executed: false
+        reason: "intercepted"
+      phase4_action_gating:
+        executed: false
+        reason: "intercepted"
+      phase5_execution_synthesis:
+        executed: false
+        reason: "intercepted"
+    stateAfter:
+      activeSubagent: "service"
+      activeTopic: "escalation"
+      message_counter: 4
+      transfer_requested: true
+      transfer_status: "QUEUED"
+      transfer_reason: "keyword"
+    turnOutput:
+      reasoning: "Word-boundary intercept matched human and agent, both logged in input order. No model calls and no routing or gating ran. The Intercept Procedure set escalation as orthogonal state under the unchanged subagent, dispatched Omni-Channel Route Work, and rendered the queued template, which asserts queueing only — not that an agent is available."
+      conversationalText: "I've placed you in the queue for a live representative. Please keep this chat open."
+      conversationalTextGenerator: "template:handoff.transfer_queued"
+
+# ------------------------------------------------------------------------------
+# 7. Terminal state (must equal Turn 4 stateAfter composed over all turns;
+#    the Sec 4.2 trace validator checks this closure)
+# ------------------------------------------------------------------------------
+terminalState:
+  activeSubagent: "service"
+  activeTopic: "escalation"
+  linkedVariables:
+    contact_id: "003xx000004Wv12AAB"
+    messaging_session_id: "0Mjxx0000004C9A"
+    channel: "MIAW"
+  userVariables:
+    display_name: "Paul"              # Joe (CRM, Turn 0) corrected Turn 1; history is in the trace, not erased by the snapshot
+    is_authenticated: true            # provenance: Turn 0 VerifyCustomer result
+    auth_verified_at: "2026-10-03T17:44:00Z"   # provenance: Turn 0 VerifyCustomer result
+    risk_evaluated_at: "2026-10-03T17:44:00Z"  # provenance: Turn 0 CheckRiskProfile result
+    risk_bps: 1200
+    customer_tier: "Gold"
+    message_counter: 4                # exactly one increment per user turn: Turns 1, 2, 3, 4
+    selected_order_number: "ORD-99214"
+    claimed_order_total_cents: 18900  # what the user said ($189); Tier 3, never gated on
+    verified_order_number: "ORD-99214"
+    verified_order_total_cents: 18900 # what GetOrderSummary returned ($189.00); the gate's operand
+    verified_order_owner_matches_subject: true
+    refund_confirmed: false           # consumed at Turn 3 dispatch
+    refund_executed: true
+    refund_reference_id: "RF-90812"
+    pending_confirmation: null              # presented Turn 2, consumed Turn 3
+    transfer_requested: true
+    transfer_status: "QUEUED"
+    transfer_reason: "keyword"

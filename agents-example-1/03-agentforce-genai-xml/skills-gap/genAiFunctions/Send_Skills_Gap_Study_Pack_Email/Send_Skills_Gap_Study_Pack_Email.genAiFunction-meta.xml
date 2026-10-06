@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<GenAiFunction xmlns="http://soap.sforce.com/2006/04/metadata">
+    <fullName>Send_Skills_Gap_Study_Pack_Email</fullName>
+    <masterLabel>Send Skills Gap Study Pack Email</masterLabel>
+    <description>Use this action ONLY after you have: 1. Analyzed the job description and identified the target role 2. Compared it with the user's skills and listed their biggest gaps 3. Mapped each gap to 1-2 specific Trailhead modules with links 4. Created a realistic weekly study schedule based on their available time 5. Collected the user's EMAIL ADDRESS. You MUST pass all five parameters to this action: RecipientEmail (the user's email address), TargetRole (the role they're targeting), GapsList (their missing skills), TrailheadModules (recommended modules with links), StudySchedule (their personalized schedule). After calling this action, confirm to the user that the email has been sent to their address.</description>
+    <invocationTarget>Send_Skills_Gap_Study_Pack_Email</invocationTarget>
+    <invocationTargetType>Flow</invocationTargetType>
+</GenAiFunction>
+

@@ -1,0 +1,101 @@
+{
+  "1": {
+    "inference": {
+      "topicCandidates": [
+        {
+          "topicId": "identity_correction",
+          "selfScore": 0.96
+        },
+        {
+          "topicId": "__other__",
+          "selfScore": 0.1
+        }
+      ],
+      "secondaryIntents": [],
+      "slotOps": [
+        {
+          "variable": "display_name",
+          "op": "overwrite",
+          "value": "Paul",
+          "evidence": "Paul"
+        }
+      ],
+      "flags": {
+        "language": "en",
+        "needsClarification": false
+      }
+    },
+    "synthesis": [
+      {
+        "reply": "Hello Paul. Your display name is updated."
+      }
+    ]
+  },
+  "2": {
+    "inference": {
+      "topicCandidates": [
+        {
+          "topicId": "returns_and_refunds",
+          "selfScore": 0.96
+        },
+        {
+          "topicId": "__other__",
+          "selfScore": 0.1
+        }
+      ],
+      "secondaryIntents": [],
+      "slotOps": [
+        {
+          "variable": "selected_order_number",
+          "op": "fill",
+          "value": "ORD-99214",
+          "evidence": "ORD-99214"
+        },
+        {
+          "variable": "claimed_order_total_cents",
+          "op": "fill",
+          "value": 18900,
+          "evidence": "189 dollars"
+        }
+      ],
+      "flags": {
+        "language": "en",
+        "needsClarification": false
+      }
+    },
+    "synthesis": [
+      {
+        "action": "GetOrderSummary"
+      }
+    ]
+  },
+  "3": {
+    "inference": {
+      "topicCandidates": [
+        {
+          "topicId": "returns_and_refunds",
+          "selfScore": 0.96
+        },
+        {
+          "topicId": "__other__",
+          "selfScore": 0.1
+        }
+      ],
+      "secondaryIntents": [],
+      "slotOps": [],
+      "flags": {
+        "language": "en",
+        "needsClarification": false,
+        "affirmationOfPendingConfirmation": true
+      }
+    },
+    "synthesis": [
+      {
+        "action": "ProcessRefund"
+      },
+      {
+        "reply": "Simulation: refund issued. Reference RF-90812."
+      }
+    ]
+  }
+}

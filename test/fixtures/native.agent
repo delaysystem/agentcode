@@ -1,0 +1,36 @@
+config:
+  agent_type: "AgentforceEmployeeAgent"
+  description: "Synthetic native instruction execution"
+variables:
+  native_stage: mutable number = 0
+  native_result: mutable string = ""
+system:
+  instructions: "Explain only simulated results."
+start_agent service:
+  description: "Execute native ordered instructions"
+  actions:
+    NativeLookup:
+      inputs:
+        key: string
+          is_required: True
+      outputs:
+        value: string
+      target: "flow://SyntheticNativeLookup"
+  before_reasoning:
+    set @variables.native_stage = @variables.native_stage + 1
+  reasoning:
+    instructions: ->
+      if @variables.native_stage == 1:
+        run @actions.NativeLookup
+          with key="first"
+          set @variables.native_result = @outputs.value
+        | The simulated lookup is {!@variables.native_result}.
+      else:
+        | The previous simulated lookup is {!@variables.native_result}.
+    actions:
+      lookup_again: @actions.NativeLookup
+        with key="again"
+        available when @variables.native_stage > 1
+        set @variables.native_result = @outputs.value
+  after_reasoning:
+    set @variables.native_stage = @variables.native_stage + 1

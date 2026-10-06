@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<GenAiPlannerBundle xmlns="http://soap.sforce.com/2006/04/metadata">
+    <fullName>Salesforce_Skills_Gap_Analyzer_Planner</fullName>
+    <masterLabel>Salesforce Skills Gap Analyzer Planner</masterLabel>
+    <plannerType>AiCopilot__ReAct</plannerType>
+    <description>Planner for Salesforce Skills Gap Analyzer agent</description>
+    <genAiPlugins>
+        <genAiPluginName>Create_Skills_Gap_Study_Pack</genAiPluginName>
+    </genAiPlugins>
+</GenAiPlannerBundle>
+

@@ -1,0 +1,15 @@
+{
+  "required" : [ "segmentIdentifier" ],
+  "unevaluatedProperties" : false,
+  "properties" : {
+    "segmentIdentifier" : {
+      "title" : "Segment Identifier",
+      "description" : "The segment name or ID to estimate. Segment IDs start with '1sg'.",
+      "lightning:type" : "lightning__textType",
+      "lightning:isPII" : false,
+      "copilotAction:isUserInput" : false
+    }
+  },
+  "lightning:type" : "lightning__objectType",
+  "lightning:textIndexed" : true
+}

@@ -1,0 +1,17 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<GenAiPlannerBundle xmlns="http://soap.sforce.com/2006/04/metadata">
+    <masterLabel>Product Support Agent v1 Planner</masterLabel>
+    <description>Learning-project planner bundle for the fictional Product Support Agent (use case 1). Groups topics for general case support, case summarization, knowledge Q&amp;A, and email drafting. Bundle directory name intentionally encodes the bot version, matching the real-world convention.</description>
+    <genAiPlugins>
+        <pluginName>General_Case_Support</pluginName>
+    </genAiPlugins>
+    <genAiPlugins>
+        <pluginName>Case_Summarization</pluginName>
+    </genAiPlugins>
+    <genAiPlugins>
+        <pluginName>Knowledge_Answering</pluginName>
+    </genAiPlugins>
+    <genAiPlugins>
+        <pluginName>Email_Drafting</pluginName>
+    </genAiPlugins>
+</GenAiPlannerBundle>

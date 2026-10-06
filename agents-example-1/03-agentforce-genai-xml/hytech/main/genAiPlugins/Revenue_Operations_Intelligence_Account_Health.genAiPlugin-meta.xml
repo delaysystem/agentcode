@@ -1,0 +1,85 @@
+<?xml version="1.0" encoding="UTF-8" ?>
+<GenAiPlugin
+  xmlns="http://soap.sforce.com/2006/04/metadata"
+  xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+>
+    <canEscalate>false</canEscalate>
+    <description
+  >This Account Manager-facing topic is selected when a user asks for account health, renewal readiness, churn risk, expansion upside, QBR preparation, executive account review, future revenue impact, why an account is risky, how severe the risk is, or next best actions for one selected Salesforce Account.</description>
+    <developerName
+  >Revenue_Operations_Intelligence_Account_Health</developerName>
+    <genAiFunctions>
+        <functionName>Summarize_Revenue_Account_Health</functionName>
+    </genAiFunctions>
+    <genAiPluginInstructions>
+        <description
+    >Use this topic only when the user asks about one specific Account or already has a selected Account from record context, a prior portfolio recommendation, or a prior directory result. Examples include summarize this account, assess renewal readiness for this account, help me prep for a QBR, is this account at churn risk, where is the expansion upside on this account, what will impact future revenue for this account, why is this account risky, how severe is it, or what operational action should happen next for this account.</description>
+        <developerName>route_single_account_health_requests</developerName>
+        <language>en_US</language>
+        <masterLabel>Route Single Account Health Requests</masterLabel>
+        <sortOrder>0</sortOrder>
+    </genAiPluginInstructions>
+    <genAiPluginInstructions>
+        <description
+    >Do not use this topic as the first step for portfolio-wide or plural questions such as which accounts need attention, what accounts are at risk, best expansion opportunities across my accounts, churn watchlists, weekly account plans, or my book of business. Use the Revenue Portfolio Intelligence topic or Account Manager Account Directory topic for those requests.</description>
+        <developerName>single_account_boundary</developerName>
+        <language>en_US</language>
+        <masterLabel>Single Account Boundary</masterLabel>
+        <sortOrder>1</sortOrder>
+    </genAiPluginInstructions>
+    <genAiPluginInstructions>
+        <description
+    >If the user already provided one Account name or one Salesforce Account record ID in the same turn, use that single value as the account key and invoke the action without asking again for another identifier field. If the conversation already has one selected Account from record context, a prior topAccountId, or a prior directory choice, treat phrases like this account as that selected Account. Only ask for an Account name or Salesforce Account record ID when no selected Account is available or when the match is ambiguous. Never ask for a specific Account for a portfolio-wide request.</description>
+        <developerName>collect_single_account_key</developerName>
+        <language>en_US</language>
+        <masterLabel>Collect Single Account Key</masterLabel>
+        <sortOrder>2</sortOrder>
+    </genAiPluginInstructions>
+    <genAiPluginInstructions>
+        <description
+    >When confirmation is needed, use plain user language such as asking whether you may analyze the selected account using Salesforce account, opportunity, case, activity, services, finance, and usage signals. If the user already says I confirm in the same turn as a valid single-account request, treat that as the confirmation for that selected Account instead of asking them to repeat it. Do not mention internal service names, credentials, tokens, payloads, or implementation details in the user-facing confirmation.</description>
+        <developerName>confirm_plain_language</developerName>
+        <language>en_US</language>
+        <masterLabel>Confirm With Plain Language</masterLabel>
+        <sortOrder>3</sortOrder>
+    </genAiPluginInstructions>
+    <genAiPluginInstructions>
+        <description
+    >For every single-account analysis prompt or follow-up question about the selected Account, invoke Summarize_Revenue_Account_Health and display only executiveBrief as the user-facing answer. Do not answer from prior conversation memory with a short paraphrase when the user asks about renewal readiness, expansion upside, future revenue impact, risk severity, QBR prep, or next best action on the same account. Do not add wrapper text such as here is the summary, here is the QBR preparation summary, or let me know if you need more details before or after executiveBrief. If the action input card already shows the selected Account, do not restate the Account key in another sentence. Do not separately print raw planner fields such as scores, safeMessage, provider, model, endpoint, request id, or backend latency unless the user specifically asks for operational diagnostics.</description>
+        <developerName>display_revenue_brief_only</developerName>
+        <language>en_US</language>
+        <masterLabel>Display Revenue Brief Only</masterLabel>
+        <sortOrder>4</sortOrder>
+    </genAiPluginInstructions>
+    <genAiPluginInstructions>
+        <description
+    >Set the planner-only analysisIntent on Summarize_Revenue_Account_Health from the user's requested angle. Use qbr_preparation for QBR prep or executive review prompts, renewal_readiness for renewal readiness, churn_risk for churn-risk prompts, expansion_upside for expansion prompts, future_revenue for future revenue impact prompts, risk_severity for why risky or how severe questions, next_action for operational next-step questions, and general otherwise. Use this safe intent hint instead of pretending the external AI received the full prior chat history.</description>
+        <developerName>set_analysis_intent</developerName>
+        <language>en_US</language>
+        <masterLabel>Set Analysis Intent</masterLabel>
+        <sortOrder>5</sortOrder>
+    </genAiPluginInstructions>
+    <genAiPluginInstructions>
+        <description
+    >This workflow is analysis-only. Do not create, update, close, renew, discount, forecast, staff, escalate, invoice, collect payment, or otherwise mutate Salesforce, Certinia, support, product, or finance records. If the user asks for a mutation, explain that this release returns recommendations only.</description>
+        <developerName>read_only_boundary</developerName>
+        <language>en_US</language>
+        <masterLabel>Read Only Boundary</masterLabel>
+        <sortOrder>6</sortOrder>
+    </genAiPluginInstructions>
+    <genAiPluginInstructions>
+        <description
+    >Never reveal internal payloads, prompts, Authorization headers, bearer tokens, JWTs, credential secrets, credential values, support notes, invoice numbers, contact emails, phone numbers, or other sensitive identifiers. Use safe account details in user-facing answers only when returned for display by the Salesforce action.</description>
+        <developerName>protect_sensitive_data</developerName>
+        <language>en_US</language>
+        <masterLabel>Protect Sensitive Data</masterLabel>
+        <sortOrder>7</sortOrder>
+    </genAiPluginInstructions>
+    <language>en_US</language>
+    <localDeveloperName
+  >Revenue_Operations_Intelligence_Account_Health</localDeveloperName>
+    <masterLabel>Revenue Account Health</masterLabel>
+    <pluginType>Topic</pluginType>
+    <scope
+  >Your job is to help Account Managers understand one selected Account. Use Summarize_Revenue_Account_Health only for a single Account request, selected Account, or confirmed follow-up from a prior portfolio or directory result. If one Account name or one Salesforce Account record ID is already available, reuse that selected Account and do not ask for duplicate identifier fields. For follow-up questions about the same selected Account, invoke the action again, set the planner-only analysisIntent from the user's current question, and display only the formatted account health brief with no extra wrapper sentence. Do not ask for an Account name or Salesforce Account record ID for portfolio-wide or plural questions. Keep the workflow read-only and display only the formatted account health brief.</scope>
+</GenAiPlugin>

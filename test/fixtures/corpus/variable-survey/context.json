@@ -1,0 +1,79 @@
+{
+  "mode": "simulated-mock",
+  "subject": "synthetic-corpus-variable-survey",
+  "channel": "synthetic-cli",
+  "linked": {
+    "contact_id": "synthetic-contact",
+    "channel": "synthetic-cli"
+  },
+  "reasoning": {
+    "1": {
+      "inference": {
+        "topicCandidates": [
+          {
+            "topicId": "survey_task",
+            "selfScore": 0.9
+          },
+          {
+            "topicId": "__other__",
+            "selfScore": 0.1
+          }
+        ],
+        "slotOps": [
+          {
+            "variable": "user_name",
+            "op": "fill",
+            "value": "Bea",
+            "evidence": "Bea"
+          },
+          {
+            "variable": "age",
+            "op": "fill",
+            "value": 34,
+            "evidence": "34"
+          }
+        ],
+        "flags": {
+          "language": "en",
+          "needsClarification": false
+        }
+      },
+      "synthesis": [
+        {
+          "reply": "Nice to meet you, Bea! I have your age as 34. What are your interests?"
+        }
+      ]
+    },
+    "2": {
+      "inference": {
+        "topicCandidates": [
+          {
+            "topicId": "survey_task",
+            "selfScore": 0.9
+          },
+          {
+            "topicId": "__other__",
+            "selfScore": 0.1
+          }
+        ],
+        "slotOps": [
+          {
+            "variable": "interests",
+            "op": "fill",
+            "value": "sailing and pottery",
+            "evidence": "sailing and pottery"
+          }
+        ],
+        "flags": {
+          "language": "en",
+          "needsClarification": false
+        }
+      },
+      "synthesis": [
+        {
+          "reply": "Thanks, Bea! I recorded sailing and pottery as your interests."
+        }
+      ]
+    }
+  }
+}

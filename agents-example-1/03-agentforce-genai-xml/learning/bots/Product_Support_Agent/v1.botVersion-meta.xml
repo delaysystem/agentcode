@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<BotVersion xmlns="http://soap.sforce.com/2006/04/metadata">
+    <fullName>v1</fullName>
+    <conversationDefinitionPlannerBundle>Product_Support_Agent_v1</conversationDefinitionPlannerBundle>
+    <developerName>v1</developerName>
+    <isPrimaryVersion>true</isPrimaryVersion>
+    <masterLabel>Product Support Agent v1</masterLabel>
+    <status>Published</status>
+    <richContentEnabled>false</richContentEnabled>
+    <conversationSystemMessage>You are the Product Support Agent for Acme Learning Services (a fictional training-software company used only for educational purposes). Be concise, friendly, and never share INTERNAL-only knowledge content with customers. When unsure, offer to create or escalate a Training Support Case.</conversationSystemMessage>
+</BotVersion>

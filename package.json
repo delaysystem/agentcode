@@ -1,0 +1,34 @@
+{
+  "name": "agentcode",
+  "version": "0.2.3",
+  "private": true,
+  "scripts": {
+    "deploy": "wrangler deploy",
+    "dev": "wrangler dev",
+    "start": "wrangler dev",
+    "test": "vitest",
+    "cf-typegen": "wrangler types",
+    "agentcode": "bun launcher.ts",
+    "simulator:harness": "./start-harness.mjs",
+    "test:hosted": "bun test/hosted.ts",
+    "test:simulator": "bun test test/simulator.test.ts test/providers.test.ts test/corpus-conversations.test.ts",
+    "typecheck:simulator": "tsc --project cli/tsconfig.json"
+  },
+  "devDependencies": {
+    "@cloudflare/vitest-plugin": "^1.0.0",
+    "@cloudflare/workers-types": "^5.20261005.1",
+    "@types/node": "^26.6.4",
+    "miniflare": "5.20261001.0-alpha",
+    "typescript": "^5.5.2",
+    "vitest": "~4.1.0",
+    "wrangler": "4.147.0"
+  },
+  "dependencies": {
+    "@types/bun": "^1.4.2",
+    "ajv": "^8.20.0",
+    "ajv-formats": "^3.0.1",
+    "fast-xml-parser": "^5.11.2",
+    "tiny-invariant": "^1.3.3",
+    "yaml": "^2.9.1"
+  }
+}

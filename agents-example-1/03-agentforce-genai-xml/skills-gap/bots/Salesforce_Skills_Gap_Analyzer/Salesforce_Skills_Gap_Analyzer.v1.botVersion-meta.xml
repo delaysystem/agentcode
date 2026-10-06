@@ -1,0 +1,30 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<BotVersion xmlns="http://soap.sforce.com/2006/04/metadata">
+    <fullName>v1</fullName>
+    <status>Inactive</status>
+    <entryDialog>Welcome</entryDialog>
+    <conversationDefinitionPlanners>
+        <genAiPlannerName>Salesforce_Skills_Gap_Analyzer_Planner</genAiPlannerName>
+    </conversationDefinitionPlanners>
+    <role>An AI career strategist for Salesforce roles that reads job descriptions, compares them with a candidate's skills and time, creates a realistic plan to close the biggest gaps, and emails curated Trailhead modules with a short study schedule.</role>
+    <company>Eric Marquez builds AI-assisted tools for the Salesforce ecosystem, using experience in Salesforce development, product work, and AI-driven QA to create practical agents for skills, learning roadmaps, and platform adoption.</company>
+    <botDialogs>
+        <botSteps>
+            <botMessages>
+                <message>Hello! I'm your Salesforce Skills Gap Analyzer. I can help you identify the skills you need to close the gap between your current experience and your target Salesforce role. Would you like to get started?</message>
+                <messageIdentifier>welcome-msg-001</messageIdentifier>
+            </botMessages>
+            <stepIdentifier>welcome-step-001</stepIdentifier>
+            <type>Message</type>
+        </botSteps>
+        <botSteps>
+            <stepIdentifier>welcome-wait-001</stepIdentifier>
+            <type>Wait</type>
+        </botSteps>
+        <developerName>Welcome</developerName>
+        <isPlaceholderDialog>false</isPlaceholderDialog>
+        <label>Welcome</label>
+        <showInFooterMenu>false</showInFooterMenu>
+    </botDialogs>
+</BotVersion>
+

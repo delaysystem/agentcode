@@ -1,0 +1,145 @@
+{
+  "$schema": "./schema.json",
+  "id": "customer-service-agent",
+  "name": "CustomerServiceAgent",
+  "agentFile": "example-agents/CustomerServiceAgent.agent",
+  "description": "Debugging template for end-to-end customer triage, issue classification, knowledge base search, multi-subagent transition to resolution, and case creation.",
+  "category": "Customer Service & Triage",
+  "initialState": {
+    "currentSubagent": "agent_router",
+    "variables": {
+      "customer_id": "CUST-9921",
+      "customer_name": "",
+      "customer_tier": "standard",
+      "issue_description": "",
+      "issue_type": "",
+      "issue_priority": "medium",
+      "kb_article_found": false,
+      "kb_article_content": "",
+      "kb_search_complete": false
+    },
+    "conversation": [
+      {
+        "role": "user",
+        "content": "Hello, I need assistance with an order."
+      },
+      {
+        "role": "assistant",
+        "content": "Welcome! I can help triage your inquiry and look up support solutions."
+      }
+    ]
+  },
+  "testExecution": {
+    "userInput": "I want a refund for order #9810, the package arrived with broken glass.",
+    "actionFixtures": {
+      "fetch_customer": {
+        "name": "Alex Customer",
+        "email": "alex@example.com",
+        "tier": "standard"
+      },
+      "classify_issue": {
+        "issueType": "billing",
+        "priority": "medium"
+      },
+      "search_knowledge_base": {
+        "top_article": "Refunds for damaged items are approved within 3-5 business days.",
+        "articles": [
+          "Damaged Item Policy",
+          "Refund Processing Guide"
+        ],
+        "knowledgeSummary": "Found knowledge solution for billing."
+      },
+      "create_case": {
+        "case_number": "CASE-2026-0042",
+        "status": "New"
+      }
+    }
+  },
+  "expectedTriggers": {
+    "targetSubagent": "resolution",
+    "subagentHistory": ["agent_router", "triage", "resolution"],
+    "actionCalls": [
+      {
+        "name": "fetch_customer",
+        "target": "flow://FetchCustomer",
+        "inputs": {
+          "customer_id": "CUST-9921"
+        },
+        "expectedOutputs": {
+          "name": "Alex Customer",
+          "email": "alex@example.com",
+          "tier": "standard"
+        }
+      },
+      {
+        "name": "classify_issue",
+        "target": "apex://IssueClassifier",
+        "inputs": {
+          "issueDescription": "I want a refund for order #9810, the package arrived with broken glass."
+        },
+        "expectedOutputs": {
+          "issueType": "billing",
+          "priority": "medium"
+        }
+      },
+      {
+        "name": "search_knowledge_base",
+        "target": "flow://SearchKnowledgeBase",
+        "inputs": {
+          "issue_type": "billing",
+          "keywords": "I want a refund for order #9810, the package arrived with broken glass."
+        },
+        "expectedOutputs": {
+          "top_article": "Refunds for damaged items are approved within 3-5 business days.",
+          "articles": ["Damaged Item Policy", "Refund Processing Guide"]
+        }
+      }
+    ],
+    "stateMutations": {
+      "customer_id": "CUST-9921",
+      "customer_name": "Alex Customer",
+      "customer_tier": "standard",
+      "issue_description": "I want a refund for order #9810, the package arrived with broken glass.",
+      "issue_type": "billing",
+      "issue_priority": "medium",
+      "kb_article_found": true,
+      "kb_article_content": "Refunds for damaged items are approved within 3-5 business days.",
+      "kb_search_complete": true
+    },
+    "llmPrompt": {
+      "expectedSnippets": [
+        "Hello Alex Customer! How can I help you today?",
+        "Triage is complete. Inform the customer their issue has been identified and you are resolving it.",
+        "I found a knowledge base article that may help resolve your billing issue.",
+        "Share this solution with the customer: Refunds for damaged items are approved within 3-5 business days.",
+        "Also create a case to track this."
+      ]
+    },
+    "operations": [
+      "Router transitions from agent_router to triage based on refund intent",
+      "Action fetch_customer triggered because customer_id is populated and customer_name is empty",
+      "Action classify_issue triggered because issue_description is present and issue_type is empty",
+      "Action search_knowledge_base triggered because issue_type is resolved and kb_search_complete is false",
+      "Subagent transition from triage to resolution when @variables.kb_search_complete is true",
+      "Resolution subagent evaluates @variables.kb_article_found and generates case guidance"
+    ]
+  },
+  "debugGuide": {
+    "breakpoints": [
+      {
+        "location": "CustomerServiceAgent.agent:97-101",
+        "check": "Verify fetch_customer condition '@variables.issue_description and @variables.customer_id and not @variables.customer_name'"
+      },
+      {
+        "location": "CustomerServiceAgent.agent:107-113",
+        "check": "Verify search_knowledge_base sets kb_search_complete = true and kb_article_found = true"
+      },
+      {
+        "location": "CustomerServiceAgent.agent:133-134",
+        "check": "Verify conditional transition to @subagent.resolution fires when kb_search_complete is true"
+      }
+    ],
+    "troubleshooting": "If execution stays in triage without moving to resolution, verify that search_knowledge_base successfully mutates @variables.kb_search_complete to true."
+  },
+  "cliCommand": "bun run cli --agent ../example-agents/CustomerServiceAgent.agent"
+}

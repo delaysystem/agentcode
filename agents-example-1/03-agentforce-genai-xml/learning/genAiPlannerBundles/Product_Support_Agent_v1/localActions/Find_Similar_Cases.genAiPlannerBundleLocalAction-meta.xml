@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!--
+  Local Action reference stub (learning-project convention).
+  Apex Invocable: FindSimilarCasesAction.findSimilarCases
+  Topic: General_Case_Support
+  See docs/use-cases/06-finding-similar-recent-cases.md for full configuration steps.
+-->

@@ -1,0 +1,58 @@
+{
+  "required" : [ "utterance", "startEntity" ],
+  "unevaluatedProperties" : false,
+  "properties" : {
+    "utterance" : {
+      "title" : "Utterance",
+      "description" : "The raw natural-language segment request from the user.",
+      "lightning:type" : "lightning__textType",
+      "lightning:isPII" : false,
+      "copilotAction:isUserInput" : false
+    },
+    "startEntity" : {
+      "title" : "Start Entity",
+      "description" : "The ALM traversal start / segment-on DMO api name.",
+      "lightning:type" : "lightning__textType",
+      "lightning:isPII" : false,
+      "copilotAction:isUserInput" : false
+    },
+    "dataspace" : {
+      "title" : "Dataspace",
+      "description" : "Optional. Scopes the ALM traversal to a data space.",
+      "lightning:type" : "lightning__textType",
+      "lightning:isPII" : false,
+      "copilotAction:isUserInput" : false
+    },
+    "maxDepth" : {
+      "title" : "Max Depth",
+      "description" : "Optional. Max ALM traversal depth passed to the ALM API (blank = 7).",
+      "multipleOf" : 1.0E-34,
+      "lightning:type" : "lightning__numberType",
+      "lightning:isPII" : false,
+      "copilotAction:isUserInput" : false
+    },
+    "isMixedCardinality" : {
+      "title" : "Is Mixed Cardinality",
+      "description" : "When true, mixed-cardinality paths are allowed (restrict=false). Default true.",
+      "lightning:type" : "lightning__booleanType",
+      "lightning:isPII" : false,
+      "copilotAction:isUserInput" : false
+    },
+    "conditionsJson" : {
+      "title" : "Conditions Json",
+      "description" : "Optional. The conditions + logicalShape from ExtractConditions; used to enrich search terms.",
+      "lightning:type" : "lightning__textType",
+      "lightning:isPII" : false,
+      "copilotAction:isUserInput" : false
+    },
+    "publishType" : {
+      "title" : "Publish Type",
+      "description" : "Optional. The publish cadence (standard or rapid); scopes the ALM traversal to what that cadence supports.",
+      "lightning:type" : "lightning__textType",
+      "lightning:isPII" : false,
+      "copilotAction:isUserInput" : false
+    }
+  },
+  "lightning:type" : "lightning__objectType",
+  "lightning:textIndexed" : true
+}

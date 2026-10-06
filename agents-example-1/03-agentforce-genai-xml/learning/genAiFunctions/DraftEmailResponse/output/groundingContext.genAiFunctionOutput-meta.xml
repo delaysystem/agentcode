@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<GenAiFunctionOutput xmlns="http://soap.sforce.com/2006/04/metadata">
+    <developerName>groundingContext</developerName>
+    <masterLabel>Grounding Context</masterLabel>
+    <description>Text block combining Case data and instructions, for use as prompt grounding.</description>
+    <dataType>string</dataType>
+</GenAiFunctionOutput>

@@ -1,0 +1,72 @@
+{
+  "required" : [ "utterance", "startEntity" ],
+  "unevaluatedProperties" : false,
+  "properties" : {
+    "utterance" : {
+      "title" : "Utterance",
+      "description" : "The raw natural-language segment request from the user.",
+      "lightning:type" : "lightning__textType",
+      "lightning:isPII" : false,
+      "copilotAction:isUserInput" : false
+    },
+    "startEntity" : {
+      "title" : "Start Entity",
+      "description" : "The ALM traversal start / segment-on DMO api name.",
+      "lightning:type" : "lightning__textType",
+      "lightning:isPII" : false,
+      "copilotAction:isUserInput" : false
+    },
+    "dataspace" : {
+      "title" : "Dataspace",
+      "description" : "Optional. Scopes the ALM traversal to a data space.",
+      "lightning:type" : "lightning__textType",
+      "lightning:isPII" : false,
+      "copilotAction:isUserInput" : false
+    },
+    "maxDepth" : {
+      "title" : "Max Depth",
+      "description" : "Optional. Max ALM traversal depth passed to the ALM API (blank = 7).",
+      "multipleOf" : 1.0E-34,
+      "lightning:type" : "lightning__numberType",
+      "lightning:isPII" : false,
+      "copilotAction:isUserInput" : false
+    },
+    "isMixedCardinality" : {
+      "title" : "Is Mixed Cardinality",
+      "description" : "When true, mixed-cardinality paths are allowed (restrict=false). Default true.",
+      "lightning:type" : "lightning__booleanType",
+      "lightning:isPII" : false,
+      "copilotAction:isUserInput" : false
+    },
+    "selectedDmosJson" : {
+      "title" : "Selected Dmos Json",
+      "description" : "JSON array of DMO api names from SelectMappingDmos to search.",
+      "lightning:type" : "lightning__textType",
+      "lightning:isPII" : false,
+      "copilotAction:isUserInput" : false
+    },
+    "selectedCisJson" : {
+      "title" : "Selected Cis Json",
+      "description" : "Optional. The calculated insights from SelectMappingDmos; their measures and filterable dimensions are searched alongside the DMO attributes.",
+      "lightning:type" : "lightning__textType",
+      "lightning:isPII" : false,
+      "copilotAction:isUserInput" : false
+    },
+    "userSelection" : {
+      "title" : "User Selection",
+      "description" : "Optional. On a disambiguation turn, semicolon-separated 'ref=dmoApiName.attributeApiName' pairs the user picked.",
+      "lightning:type" : "lightning__textType",
+      "lightning:isPII" : false,
+      "copilotAction:isUserInput" : false
+    },
+    "priorResultJson" : {
+      "title" : "Prior Result Json",
+      "description" : "Optional. The concepts (with alternatives + refs) from the prior turn; used to apply the user's selection deterministically.",
+      "lightning:type" : "lightning__textType",
+      "lightning:isPII" : false,
+      "copilotAction:isUserInput" : false
+    }
+  },
+  "lightning:type" : "lightning__objectType",
+  "lightning:textIndexed" : true
+}

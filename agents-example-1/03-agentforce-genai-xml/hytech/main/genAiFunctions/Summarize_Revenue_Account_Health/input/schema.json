@@ -1,0 +1,43 @@
+{
+  "required": [],
+  "unevaluatedProperties": false,
+  "properties": {
+    "accountKey": {
+      "title": "Selected Account",
+      "description": "Salesforce Account name or record id for one selected Account. Use this when the user directly names one Account or pastes one Salesforce Account record id. Do not ask for this field when the planner already has a selected accountId or current recordId.",
+      "lightning:type": "lightning__textType",
+      "lightning:isPII": true,
+      "copilotAction:isUserInput": true
+    },
+    "accountId": {
+      "title": "Account Id",
+      "description": "Optional planner-only Salesforce Account record id from a prior directory or portfolio handoff. Do not ask the user for this field when accountKey is already available.",
+      "lightning:type": "lightning__textType",
+      "lightning:isPII": true,
+      "copilotAction:isUserInput": false
+    },
+    "recordId": {
+      "title": "Record Id",
+      "description": "Optional planner-only Salesforce Account record id from the current record context. Do not ask the user for this field.",
+      "lightning:type": "lightning__textType",
+      "lightning:isPII": true,
+      "copilotAction:isUserInput": false
+    },
+    "analysisIntent": {
+      "title": "Analysis Intent",
+      "description": "Optional planner-only follow-up angle for this Account. Set this to General, QBR Preparation, Renewal Readiness, Churn Risk, Expansion Upside, Future Revenue, Risk Severity, or Next Action based on the user's requested view. Do not ask the user for this field.",
+      "lightning:type": "lightning__textType",
+      "lightning:isPII": false,
+      "copilotAction:isUserInput": false
+    },
+    "requestId": {
+      "title": "Request Id",
+      "description": "Optional safe correlation id for backend telemetry. Do not use Salesforce record ids.",
+      "lightning:type": "lightning__textType",
+      "lightning:isPII": false,
+      "copilotAction:isUserInput": false
+    }
+  },
+  "lightning:type": "lightning__objectType",
+  "lightning:textIndexed": true
+}

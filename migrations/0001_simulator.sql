@@ -1,0 +1,8 @@
+CREATE TABLE IF NOT EXISTS sessions(tenant TEXT NOT NULL,id TEXT NOT NULL,version INTEGER NOT NULL,schema_version INTEGER NOT NULL,payload TEXT NOT NULL,created INTEGER NOT NULL,updated INTEGER NOT NULL,content_expires INTEGER NOT NULL,PRIMARY KEY(tenant,id));
+CREATE TABLE IF NOT EXISTS leases(tenant TEXT NOT NULL,session TEXT NOT NULL,owner TEXT NOT NULL,expires INTEGER NOT NULL,PRIMARY KEY(tenant,session));
+CREATE TABLE IF NOT EXISTS messages(tenant TEXT NOT NULL,session TEXT NOT NULL,key TEXT NOT NULL,payload TEXT NOT NULL,PRIMARY KEY(tenant,session,key));
+CREATE TABLE IF NOT EXISTS intents(tenant TEXT NOT NULL,session TEXT NOT NULL,key TEXT NOT NULL,payload TEXT NOT NULL,PRIMARY KEY(tenant,session,key));
+CREATE TABLE IF NOT EXISTS decisions(tenant TEXT NOT NULL,session TEXT NOT NULL,sequence INTEGER NOT NULL,payload TEXT NOT NULL,hash TEXT NOT NULL,PRIMARY KEY(tenant,session,sequence));
+CREATE TABLE IF NOT EXISTS trace_retention(tenant TEXT NOT NULL,session TEXT NOT NULL,expires INTEGER NOT NULL,PRIMARY KEY(tenant,session));
+CREATE TRIGGER IF NOT EXISTS decisions_no_update BEFORE UPDATE ON decisions BEGIN SELECT RAISE(ABORT,'APPEND_ONLY_TRACE'); END;
+CREATE TRIGGER IF NOT EXISTS decisions_no_delete BEFORE DELETE ON decisions WHEN NOT EXISTS(SELECT 1 FROM trace_retention r WHERE r.tenant=OLD.tenant AND r.session=OLD.session AND r.expires < unixepoch('subsec')*1000) BEGIN SELECT RAISE(ABORT,'APPEND_ONLY_TRACE'); END;

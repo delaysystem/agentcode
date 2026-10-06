@@ -1,0 +1,22 @@
+{
+  "required" : [ "location", "dateToCheck" ],
+  "unevaluatedProperties" : false,
+  "properties" : {
+    "location" : {
+      "title" : "location",
+      "description" : "The city or location for the forecast.",
+      "lightning:type" : "lightning__textType",
+      "lightning:isPII" : false,
+      "copilotAction:isUserInput" : true
+    },
+    "dateToCheck" : {
+      "title" : "dateToCheck",
+      "description" : "Future forecast date in yyyy-MM-dd format, within the next 16 days.",
+      "lightning:type" : "lightning__dateType",
+      "lightning:isPII" : false,
+      "copilotAction:isUserInput" : true
+    }
+  },
+  "lightning:type" : "lightning__objectType",
+  "lightning:textIndexed" : true
+}

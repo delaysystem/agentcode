@@ -1,0 +1,14 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<Bot xmlns="http://soap.sforce.com/2006/04/metadata">
+    <botMlDomain>
+        <mlIntents>
+            <mlIntentName>General_Support_Question</mlIntentName>
+        </mlIntents>
+    </botMlDomain>
+    <botUserFullName>Product Support Agent Bot User</botUserFullName>
+    <description>Learning-project Agentforce agent (use case 1) for the fictional company Acme Learning Services. Helps a support user summarize cases, answer knowledge questions, draft emails, and manage Training Support Case records. Not built for or by any real company.</description>
+    <isPlatformBot>false</isPlatformBot>
+    <label>Product Support Agent</label>
+    <logoUrl></logoUrl>
+    <type>Bot</type>
+</Bot>

@@ -1,0 +1,14 @@
+{
+  "compilerOptions": {
+    "target": "ESNext", "module": "ESNext", "moduleResolution": "Bundler",
+    "strict": true, "skipLibCheck": true, "noEmit": true,
+    "types": ["bun", "@cloudflare/workers-types"], "allowImportingTsExtensions": true,
+    "paths": {
+      "@agentscript/parser": ["../agentscript-source-code/packages/parser/src/index.ts"],
+      "@agentscript/parser-javascript": ["../agentscript-source-code/packages/parser-javascript/src/index.ts"],
+      "@agentscript/types": ["../agentscript-source-code/packages/types/src/index.ts"],
+      "@agentscript/language": ["../agentscript-source-code/packages/language/src/index.ts"]
+    }
+  },
+  "include": ["*.ts"], "exclude": ["rpc-worker.ts"]
+}

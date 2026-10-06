@@ -1,0 +1,107 @@
+{
+  "$schema": "./schema.json",
+  "id": "example-definition-1-data360",
+  "name": "Data360MarketingAgent (DATA360TEST)",
+  "agentFile": "example-agents/example-definition-1.agent",
+  "description": "Debugging template for Data 360 Marketing Agent: segment router state machine, natural-language criteria extraction, DMO entity selection, and condition mapping.",
+  "category": "Enterprise Data & Marketing",
+  "initialState": {
+    "currentSubagent": "SegmentRouter",
+    "variables": {
+      "segment_type": "Ui",
+      "publish_type": "standard",
+      "publish_schedule": "12h",
+      "is_edit_canvas": true,
+      "currentAppName": "standard__Audience360",
+      "currentPageType": "standard__component",
+      "segment_on_entity": "ssot__Individual__dlm",
+      "next_step": "extract_conditions",
+      "user_utterance": "",
+      "conditions_json": "",
+      "extract_candidates_json": "",
+      "rewritten_utterance": "",
+      "condition_mappings_json": "",
+      "headless_segment_id": ""
+    },
+    "conversation": [
+      {
+        "role": "user",
+        "content": "Hi, I am ready to define a new customer segment on the Audience360 canvas."
+      },
+      {
+        "role": "assistant",
+        "content": "Hi, I'm Data 360 Marketing Agent! How can I help you build your audience segment today?"
+      }
+    ]
+  },
+  "testExecution": {
+    "userInput": "Build an audience segment of high-value customers who spent over 500 dollars in the last 30 days.",
+    "actionFixtures": {
+      "SelectSegmentOnEntity": {
+        "status": "RESOLVED",
+        "segmentOnApiName": "ssot__Individual__dlm",
+        "dataspace": "default",
+        "resultJson": "{\"apiName\":\"ssot__Individual__dlm\",\"label\":\"Individual\",\"category\":\"Profile\"}",
+        "nextStep": "extract_conditions"
+      },
+      "ExtractConditions": {
+        "status": "RESOLVED",
+        "conditionsJson": "{\"conditions\":[{\"field\":\"ssot__TotalSpend__c\",\"operator\":\"GREATER_THAN\",\"value\":500}],\"logicalShape\":\"AND\"}",
+        "nextStep": "map_conditions"
+      }
+    }
+  },
+  "expectedTriggers": {
+    "targetSubagent": "SegmentBuilder",
+    "subagentHistory": ["SegmentRouter", "SegmentBuilder"],
+    "actionCalls": [
+      {
+        "name": "ExtractConditions",
+        "target": "standardInvocableAction://extractConditions",
+        "inputs": {
+          "userUtterance": "Build an audience segment of high-value customers who spent over 500 dollars in the last 30 days."
+        },
+        "expectedOutputs": {
+          "status": "RESOLVED",
+          "nextStep": "map_conditions"
+        }
+      }
+    ],
+    "stateMutations": {
+      "segment_on_entity": "ssot__Individual__dlm",
+      "next_step": "map_conditions",
+      "conditions_json": "{\"conditions\":[{\"field\":\"ssot__TotalSpend__c\",\"operator\":\"GREATER_THAN\",\"value\":500}],\"logicalShape\":\"AND\"}"
+    },
+    "llmPrompt": {
+      "expectedSnippets": [
+        "Describing an audience in words, adding / changing / excluding filters",
+        "extract_conditions"
+      ]
+    },
+    "operations": [
+      "Router evaluates multi-clause guard: if @variables.next_step != 'done' and (@variables.is_edit_canvas == True or ...)",
+      "SegmentRouter transitions to SegmentBuilder via go_to_SegmentBuilder action",
+      "SegmentBuilder triggers SelectSegmentOnEntity to ground segment target to ssot__Individual__dlm",
+      "ExtractConditions parses natural language into structured AST condition objects and LogicalComparison tree",
+      "State-machine step transition updates @variables.next_step from 'extract_conditions' to 'map_conditions'"
+    ]
+  },
+  "debugGuide": {
+    "breakpoints": [
+      {
+        "location": "example-definition-1.agent:99-105",
+        "check": "Verify router condition routes existing build in progress (is_edit_canvas==True) back to SegmentBuilder"
+      },
+      {
+        "location": "example-definition-1.agent:124-157",
+        "check": "Verify SelectSegmentOnEntity resolves DMO API name ssot__Individual__dlm and threads dataspace"
+      },
+      {
+        "location": "example-definition-1.agent:158-180",
+        "check": "Verify ExtractConditions populates conditionsJson and advances next_step cursor"
+      }
+    ],
+    "troubleshooting": "If SegmentRouter routes to SegmentManagement instead of SegmentBuilder, verify that is_edit_canvas is set to true and next_step is not 'done'."
+  },
+  "cliCommand": "bun run cli --agent ../example-agents/example-definition-1.agent"
+}

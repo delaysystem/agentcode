@@ -1,0 +1,62 @@
+// Executes the runtime-status application against actual D1 and hosted AI.
+import { mkdtemp, readFile, readdir } from 'node:fs/promises';
+import { tmpdir, userInfo } from 'node:os';
+import { join, resolve } from 'node:path';
+import { parseEnv } from 'node:util';
+import { createHmac } from 'node:crypto';
+import { strict as assert } from 'node:assert';
+import { Harness, read, write } from '../launcher.ts';
+
+export async function prepareLive() {
+  const project=resolve(import.meta.dir,'..');
+  const local=parseEnv(await readFile(join(project,'.dev.vars'),'utf8'));
+  for(const name of ['AGENTCODE_STATE_KEY','CLOUDFLARE_ACCOUNT_ID'])if(local[name]!==undefined)process.env[name]=local[name];
+  assert.match(process.env.AGENTCODE_STATE_KEY??'',/^[a-f0-9]{64}$/i);
+  const out=await mkdtemp(join(tmpdir(),'agentcode-live-')),state=join(out,'state');
+  const tenant=userInfo().username+':'+crypto.randomUUID();
+  const context={mode:'local-live',subject:userInfo().username,channel:'cli'};
+  const source=join(project,'examples/runtime-status/status.agent'),root=join(project,'examples/runtime-status');
+  const metadata=Object.fromEntries(await Promise.all((await readdir(root)).map(async name=>[join(root,name),await readFile(join(root,name),'utf8')])));
+  const policy=await read(join(root,'policy.json'));policy.resolvers['d1://runtime-status'].tenants=[tenant];
+  const harness=await new Harness().start(state,{hosted:true});
+  return {project,out,state,tenant,context,source,root,metadata,policy,harness};
+}
+
+export async function independentSession(live:Awaited<ReturnType<typeof prepareLive>>,id:string) {
+  assert.match(id,/^[a-f0-9-]{36}$/);
+  const secret=process.env.AGENTCODE_STATE_KEY!;
+  const tenantRef=createHmac('sha256',secret).update(live.tenant).digest('hex');
+  const quote=(s:string)=>"'"+s.replaceAll("'","'\\''")+"'";
+  async function sql(query:string) {
+    const args=['bun','run',join(live.project,'node_modules/.bin/wrangler'),'d1','execute','agentcode-simulation','--local','--persist-to',live.state,'--config',join(live.project,'wrangler.simulator.jsonc'),'--command',query,'--json'];
+    const child=Bun.spawn(['bash','-o','pipefail','-c',args.map(quote).join(' ')+' | jq \'map(.results) | add\''],{cwd:live.project,stdout:'pipe',stderr:'pipe'});
+    const [stdout,stderr,code]=await Promise.all([new Response(child.stdout).text(),new Response(child.stderr).text(),child.exited]);
+    assert.equal(code,0,stderr);return JSON.parse(stdout);
+  }
+  const rows=await sql(`SELECT payload FROM sessions WHERE tenant='${tenantRef}' AND id='${id}'`);assert.equal(rows.length,1);
+  const [version,subject,iv,body]=rows[0].payload.split('.');assert.equal(version,'v2');assert.match(subject,/^[a-f0-9]{64}$/);
+  const keys=await sql(`SELECT wrapped FROM content_keys WHERE tenant='${tenantRef}' AND subject='${subject}'`);assert.equal(keys.length,1);
+  async function decrypt(key:CryptoKey,text:string,aad:string) {
+    const [iv,body]=text.split('.');return JSON.parse(new TextDecoder().decode(await crypto.subtle.decrypt({name:'AES-GCM',iv:Buffer.from(iv,'base64'),additionalData:new TextEncoder().encode(aad)},key,Buffer.from(body,'base64'))));
+  }
+  const wrapping=await crypto.subtle.importKey('raw',Buffer.from(secret,'hex'),'AES-GCM',false,['decrypt']);
+  const raw=await decrypt(wrapping,keys[0].wrapped,`${live.tenant}:key:${subject}`);
+  const key=await crypto.subtle.importKey('raw',Buffer.from(raw,'base64'),'AES-GCM',false,['decrypt']);
+  return decrypt(key,`${iv}.${body}`,`${live.tenant}:${id}`);
+}
+
+async function main() {
+  const live=await prepareLive();
+  try {
+    const compiled=await live.harness.command('compile',{source:live.source,metadataRoot:live.root,metadata:live.metadata,policy:live.policy});
+    assert.ok(compiled.bundle,JSON.stringify(compiled.diagnostics));
+    const result=await live.harness.command('run',{bundle:compiled.bundle,tenant:live.tenant,context:live.context,actions:{mode:'local-live'},messages:[{id:crypto.randomUUID(),text:'Report my runtime status.',entry:{kind:'action',target:'Status',inputs:{}}}]});
+    const turn=result.turns[0];assert.equal(turn.failure,undefined);assert.ok(turn.turnOutput.conversationalText.includes('-')||turn.turnOutput.conversationalText.includes('•'));
+    assert.equal(turn.modelCalls[0].template.evidence[0].status,'SUCCESS');assert.ok(turn.modelCalls[0].usage.inputTokens>0);
+    const persisted=await independentSession(live,result.sessionId);assert.equal(persisted.variables.message_counter,1);
+    assert.equal(persisted.trace.at(-1).modelCalls[0].template.version,'published-1');
+    await write(live.out,'evidence.json',{session:result.sessionId,reply:turn.turnOutput.conversationalText,modelCalls:turn.modelCalls,persistedCounter:persisted.variables.message_counter});
+    console.log('Live D1 grounding + hosted prompt generation + independent encrypted state verification passed. '+live.out);
+  } finally {await live.harness.close();}
+}
+if(import.meta.main)await main();

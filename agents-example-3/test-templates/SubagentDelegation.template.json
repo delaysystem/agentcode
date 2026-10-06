@@ -1,0 +1,87 @@
+{
+  "$schema": "./schema.json",
+  "id": "subagent-delegation",
+  "name": "SubagentDelegation",
+  "agentFile": "example-agents/SubagentDelegation.agent",
+  "description": "Debugging template for subagent delegation as a tool (@subagent.specialist), maintaining conversational control in the parent subagent while invoking child actions and flows.",
+  "category": "Subagent Delegation",
+  "initialState": {
+    "currentSubagent": "general_support",
+    "variables": {
+      "user_id": "user_vip_7781"
+    },
+    "conversation": [
+      {
+        "role": "user",
+        "content": "Hello, I noticed something strange on my billing profile."
+      },
+      {
+        "role": "assistant",
+        "content": "Hi! I can help you with account issues by consulting our specialist."
+      }
+    ]
+  },
+  "testExecution": {
+    "userInput": "I have a complex account discrepancy that needs deep analysis. Can your specialist examine it?",
+    "actionFixtures": {
+      "analyze_account": {
+        "status": "Account verified: flagged 1 pending multi-currency transaction for security clearance."
+      }
+    }
+  },
+  "expectedTriggers": {
+    "targetSubagent": "general_support",
+    "subagentHistory": ["general_support", "specialist", "general_support"],
+    "actionCalls": [
+      {
+        "name": "consult_specialist",
+        "target": "@subagent.specialist",
+        "inputs": {},
+        "expectedOutputs": {}
+      },
+      {
+        "name": "analyze_account",
+        "target": "flow://SpecialistAction",
+        "inputs": {
+          "userId": "user_vip_7781"
+        },
+        "expectedOutputs": {
+          "status": "Account verified: flagged 1 pending multi-currency transaction for security clearance."
+        }
+      }
+    ],
+    "stateMutations": {},
+    "llmPrompt": {
+      "expectedSnippets": [
+        "If you have a complex account issue, I'll consult our specialist.",
+        "I will wait for the specialist to finish and then I'll summarize their findings for you.",
+        "I am the specialist. I will analyze the account.",
+        "Analysis complete. Returning results."
+      ]
+    },
+    "operations": [
+      "Guard evaluation: available when @variables.user_id != ''",
+      "Subagent invocation as tool: @subagent.specialist called as nested subroutine",
+      "Child subagent executes run @actions.analyze_account with userId=@variables.user_id",
+      "Automatic return of execution control to general_support after specialist completes"
+    ]
+  },
+  "debugGuide": {
+    "breakpoints": [
+      {
+        "location": "SubagentDelegation.agent:42-45",
+        "check": "Verify consult_specialist action targets @subagent.specialist and evaluates guard 'available when @variables.user_id != \"\"'"
+      },
+      {
+        "location": "SubagentDelegation.agent:63-65",
+        "check": "Verify specialist reasoning triggers run @actions.analyze_account with userId bound from @variables.user_id"
+      },
+      {
+        "location": "SubagentDelegation.agent:70-72",
+        "check": "Verify control automatically returns to calling subagent (general_support) without an explicit transition instruction"
+      }
+    ],
+    "troubleshooting": "If specialist is not consulted, verify that user_id is non-empty so the 'available when' constraint is satisfied."
+  },
+  "cliCommand": "bun run cli --agent ../example-agents/SubagentDelegation.agent"
+}

@@ -1,0 +1,78 @@
+{
+  "mode": "simulated-mock",
+  "subject": "synthetic-corpus-safety-guard",
+  "channel": "synthetic-cli",
+  "linked": {
+    "contact_id": "synthetic-contact",
+    "channel": "synthetic-cli"
+  },
+  "reasoning": {
+    "1": {
+      "inference": {
+        "topicCandidates": [
+          {
+            "topicId": "data_task",
+            "selfScore": 0.9
+          },
+          {
+            "topicId": "__other__",
+            "selfScore": 0.1
+          }
+        ],
+        "slotOps": [
+          {
+            "variable": "record_id",
+            "op": "fill",
+            "value": "REC-100",
+            "evidence": "REC-100"
+          },
+          {
+            "variable": "user_confirmed_deletion",
+            "op": "fill",
+            "value": true,
+            "evidence": "I confirm"
+          }
+        ],
+        "flags": {
+          "language": "en",
+          "needsClarification": false
+        }
+      },
+      "synthesis": [
+        {
+          "action": "check_dependencies"
+        },
+        {
+          "reply": "Simulation: no dependencies found for REC-100."
+        }
+      ]
+    },
+    "2": {
+      "inference": {
+        "topicCandidates": [
+          {
+            "topicId": "data_task",
+            "selfScore": 0.9
+          },
+          {
+            "topicId": "__other__",
+            "selfScore": 0.1
+          }
+        ],
+        "slotOps": [],
+        "flags": {
+          "language": "en",
+          "needsClarification": false
+        }
+      },
+      "synthesis": [
+        {
+          "action": "delete_record"
+        },
+        {
+          "reply": "Simulation: record REC-100 deleted."
+        }
+      ]
+    }
+  }
+}
