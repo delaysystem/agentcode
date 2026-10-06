@@ -8,10 +8,12 @@ import {
   BooleanValue,
   CollectionBlock,
   ExpressionValue,
+  ExpressionSequence,
   InputPropertiesBlock,
   NamedBlock,
   NamedCollectionBlock,
   OutputPropertiesBlock,
+  ProcedureValue,
   StringValue,
   TypedMap,
   VARIABLE_MODIFIERS,
@@ -21,6 +23,10 @@ import {
   AgentScriptSchema,
   StartAgentBlock,
   SubagentBlock,
+  WorkflowBlock,
+  ConnectedSubagentBlock,
+  OrchestratorBlock,
+  TriggerBlock,
   defaultSubagentFields,
 } from '../agentscript-source-code/dialect/agentscript/src/schema.ts';
 
@@ -33,6 +39,7 @@ const SimulatorInputProperties = InputPropertiesBlock.extend({
   complex_data_type_name: StringValue.describe('Platform complex data type name (e.g., "lightning__textType").'),
 });
 const SimulatorOutputProperties = OutputPropertiesBlock.extend({
+  is_required: BooleanValue.describe('Whether the declared output must be returned.'),
   is_displayable: BooleanValue.describe('Whether this output may be shown to the user.'),
   filter_from_agent: BooleanValue.describe('Whether this output is withheld from the agent.'),
   is_used_by_planner: BooleanValue.describe('Whether the planner may use this output.'),
@@ -90,6 +97,14 @@ export const simulatorSchema = {
   connections: CollectionBlock(SimulatorConnection as any).describe('Named escalation/route connections (plural mapping spelling).'),
   topic: NamedCollectionBlock(SimulatorTopic as any).describe('Legacy conversation topics with the subagent shape.'),
   actions: SimulatorActions,
+  workflows: NamedCollectionBlock(WorkflowBlock.extend({
+    inputs: SimulatorInputs,
+    outputs: SimulatorOutputs,
+    procedure: ProcedureValue.omitArrow().disallowTemplates('Use prompt for workflow instructions.'),
+  })),
+  connected_subagent: NamedCollectionBlock(ConnectedSubagentBlock.extend({inputs:SimulatorInputs,outputs:SimulatorOutputs})),
+  orchestrator: NamedCollectionBlock(OrchestratorBlock.extend({actions:SimulatorActions,bundles:ExpressionSequence()})).singular(),
+  trigger:NamedCollectionBlock(TriggerBlock.extend({schedule:StringValue,event:StringValue,inputs:ExpressionValue.describe('Dictionary binding event fields to workflow inputs.')})),
   variables: SimulatorVariables,
   start_agent: NamedCollectionBlock(SimulatorStartAgent as any).singular(),
   subagent: NamedCollectionBlock(SimulatorSubagent as any),

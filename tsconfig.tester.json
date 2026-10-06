@@ -1,0 +1,12 @@
+{
+  "compilerOptions": {},
+  "include": [
+    "cli/*.ts",
+    "tester.ts",
+    "launcher.ts"
+  ],
+  "exclude": [
+    "rpc-worker.ts"
+  ],
+  "extends": "./cli/tsconfig.json"
+}

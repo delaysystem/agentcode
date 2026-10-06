@@ -8,6 +8,7 @@ export interface Session {
   turn: number; pending: any; confirmed: boolean; degraded: boolean; pendingIntents: string[]; pendingIdentity?:any; pendingOperations?:Record<string,any[]>;
   history: any[]; trace: any[]; genesis: Record<string,any>; transferTimes: number[];
   working: any|null; promptContext?:Record<string,any>;
+  goal?:{objective:string;status:string;tasks:any[]};
   reasoning?: {provider:string;model:string};
   traceCount?:number; ended?:boolean;
 }
@@ -62,7 +63,7 @@ export class Store {
     const statements=[this.db.prepare('DELETE FROM content_keys WHERE tenant=? AND subject=?').bind(tenantRef,subjectRef)];
     for(const row of sessions.results){
       held.push({id:row.session,owner:await this.acquire(tenant,row.session)});
-      for(const table of ['messages','intents','leases','session_turns'])statements.push(this.db.prepare('DELETE FROM '+table+' WHERE tenant=? AND session=?').bind(tenantRef,row.session));
+      for(const table of ['messages','intents','leases','session_turns','invocation_sessions'])statements.push(this.db.prepare('DELETE FROM '+table+' WHERE tenant=? AND session=?').bind(tenantRef,row.session));
       statements.push(this.db.prepare('DELETE FROM sessions WHERE tenant=? AND id=?').bind(tenantRef,row.session));
     }
     statements.push(this.db.prepare('DELETE FROM subject_sessions WHERE tenant=? AND subject=?').bind(tenantRef,subjectRef));
@@ -115,7 +116,7 @@ export class Store {
   async acquire(tenant: string,id: string): Promise<string> {
     const owner=crypto.randomUUID(),now=Date.now();
     const result=await this.db.prepare('INSERT INTO leases(tenant,session,owner,expires) VALUES(?,?,?,?) ON CONFLICT(tenant,session) DO UPDATE SET owner=excluded.owner,expires=excluded.expires WHERE leases.expires<?')
-      .bind(this.token(tenant),id,owner,now+120000,now).run();
+      .bind(this.token(tenant),id,owner,now+240000,now).run();
     assert(result.meta.changes===1,'SESSION_BUSY'); return owner;
   }
   async release(tenant: string,id: string,owner: string) {
@@ -148,7 +149,7 @@ export class Store {
       commands.push(this.db.prepare(`INSERT INTO decisions(tenant,session,sequence,payload,hash) SELECT ?,?,?,?,? WHERE EXISTS(${guard})`)
         .bind(tenant,session.id,sequence,canonical(decision),digest,...params));
     }
-    commands.push(this.db.prepare('UPDATE leases SET expires=? WHERE tenant=? AND session=? AND owner=?').bind(Date.now()+120000,tenant,session.id,owner));
+    commands.push(this.db.prepare('UPDATE leases SET expires=? WHERE tenant=? AND session=? AND owner=?').bind(Date.now()+240000,tenant,session.id,owner));
     const result=await this.db.batch(commands);
     assert(result[0].meta.changes===1,'STATE_VERSION_CONFLICT');
     session.version=next;session.updated=updated;

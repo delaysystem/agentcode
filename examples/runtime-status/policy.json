@@ -13,6 +13,26 @@
         "worker"
       ],
       "operations": []
+    },
+    "procedure_counter": {
+      "type": "integer",
+      "kind": "mutable",
+      "default": 0,
+      "tier": 2,
+      "writers": [
+        "source:workflows.status_report"
+      ],
+      "operations": []
+    },
+    "status_text": {
+      "type": "string",
+      "kind": "mutable",
+      "default": "",
+      "tier": 2,
+      "writers": [
+        "Status"
+      ],
+      "operations": []
     }
   },
   "actions": {
@@ -79,7 +99,9 @@
       "yes"
     ],
     "privacy": {
-      "variables": {}
+      "variables": {
+        "status_text": false
+      }
     }
   },
   "resolvers": {

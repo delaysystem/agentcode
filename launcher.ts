@@ -10,14 +10,29 @@ import { parseEnv } from 'node:util';
 import YAML from 'yaml';
 
 const project=fileURLToPath(new URL('.',import.meta.url)),root=resolve(project,'..');
-const secret=randomBytes(32).toString('hex');
+const secret=Buffer.from(randomBytes(32)).toString('hex');
 export async function read(path:string) {const text=await readFile(path,'utf8');return path.endsWith('.json')?JSON.parse(text):YAML.parse(text,{uniqueKeys:true,maxAliasCount:0});}
 export async function write(dir:string,name:string,value:any) {await mkdir(dir,{recursive:true,mode:0o700});const path=join(dir,name);await writeFile(path,name.endsWith('.yaml')?YAML.stringify(value):JSON.stringify(value,null,2)+'\n',{mode:0o600});return path;}
-async function walk(root:string):Promise<string[]> {const result:string[]=[];for(const e of await readdir(root,{withFileTypes:true})){if(['node_modules','.git','.wrangler'].includes(e.name))continue;const path=join(root,e.name);if(e.isDirectory())result.push(...await walk(path));else if(e.isFile())result.push(path);}return result.sort();}
+async function walk(root:string):Promise<string[]> {const result:string[]=[];for(const e of await readdir(root,{withFileTypes:true})){if(['node_modules','.git','.wrangler','.agentcode-tests'].includes(e.name))continue;const path=join(root,e.name);if(e.isDirectory())result.push(...await walk(path));else if(e.isFile())result.push(path);}return result.sort();}
+export async function metadataFiles(metadataRoot:string,source:string) {
+  const paths=(await walk(metadataRoot)).filter(p=>/\.(agent|xml|json|legacyagent|genAiPlugin|genAiFunction|botVersion|genAiPlannerBundle|genAiPromptTemplate|plugin)$/.test(p));
+  const metadata=Object.fromEntries(await Promise.all(paths.map(async p=>[p,await readFile(p,'utf8')])));
+  metadata[source]??=await readFile(source,'utf8');return metadata;
+}
+export async function loadSettings() {
+  let settings:Record<string,string>={};
+  try {settings=Object.fromEntries(Object.entries(parseEnv(await readFile(join(project,'.dev.vars'),'utf8'))).filter((entry):entry is [string,string]=>typeof entry[1]==='string'));}
+  catch(e){if((e as NodeJS.ErrnoException).code!=='ENOENT')throw e;}
+  for(const name of ['AGENTCODE_STATE_KEY','CLOUDFLARE_ACCOUNT_ID'])if(settings[name]!==undefined)process.env[name]=settings[name];
+  return settings;
+}
 export class Harness {
   private child:ReturnType<typeof spawn>|null=null;
   private endpoint='';
-  async start(stateDir:string,options:{hosted?:boolean}={}) {
+  private workerName='';
+  get url(){return this.endpoint;}
+  get name(){return this.workerName;}
+  async start(stateDir:string,options:{hosted?:boolean;connection?:any;connectionSecret?:string;services?:{binding:string;service:string}[]}={}) {
     stateDir=resolve(stateDir);await mkdir(stateDir,{recursive:true,mode:0o700});
     // Wrangler creates the local SQLite database and applies the supplied schema.
     const migration=await new Promise<number|null>((done,reject)=>{
@@ -27,18 +42,18 @@ export class Harness {
     const wasm=await readFile(join(root,'n-cel/src/cel_engine.wasm'));
     const version='n-cel-wasm:'+createHash('sha256').update(wasm).digest('hex');
     try {
-      this.child=spawn('bun',['run','simulator:harness'],{cwd:project,detached:process.platform!=='win32',stdio:['ignore','pipe','pipe'],env:{...process.env,WRANGLER_SEND_METRICS:'false',AGENTCODE_HOSTED_AI:String(options.hosted===true),AGENTCODE_PERSIST_PATH:stateDir,AGENTCODE_HARNESS_SECRET:secret,AGENTCODE_CEL_VERSION:version}});
+      this.child=spawn('bun',['run','simulator:harness'],{cwd:project,detached:process.platform!=='win32',stdio:['ignore','pipe','pipe'],env:{...process.env,WRANGLER_SEND_METRICS:'false',AGENTCODE_HOSTED_AI:String(options.hosted===true),AGENTCODE_PERSIST_PATH:stateDir,AGENTCODE_HARNESS_SECRET:secret,AGENTCODE_CEL_VERSION:version,AGENTCODE_CONNECTION:JSON.stringify(options.connection??null),AGENTCODE_CONNECTION_SECRET:options.connectionSecret??process.env.AGENTCODE_CONNECTION_SECRET??'',AGENTCODE_SERVICES:JSON.stringify(options.services??[])}});
       const child=this.child;
       await new Promise<void>((done,reject)=>{
         let logs='',errors='';const timeout=setTimeout(()=>reject(new Error('WRANGLER_START_TIMEOUT:'+errors.slice(-500))),45000);
-        child.stdout!.on('data',data=>{logs+=data;const match=logs.match(/AGENTCODE_READY (.+)\n/);if(match){const ready=JSON.parse(match[1]);this.endpoint='http://127.0.0.1:'+ready.port;clearTimeout(timeout);done();}});
+        child.stdout!.on('data',data=>{logs+=data;const match=logs.match(/AGENTCODE_READY (.+)\n/);if(match){const ready=JSON.parse(match[1]);this.endpoint='http://127.0.0.1:'+ready.port;this.workerName=ready.name;clearTimeout(timeout);done();}});
         child.stderr!.on('data',data=>errors+=data);child.on('error',reject);child.on('exit',()=>{clearTimeout(timeout);reject(new Error('WRANGLER_EXITED:'+errors.slice(-1000)));});
       });
       return this;
     } catch(e) {await this.close();throw e;}
   }
   async command(name:string,input:any):Promise<any> {
-    const response=await fetch(this.endpoint+'/'+name,{method:'POST',headers:{'Content-Type':'application/json','X-Harness-Secret':secret},body:JSON.stringify(input),signal:AbortSignal.timeout(120000)});
+    const response=await fetch(this.endpoint+'/'+name,{method:'POST',headers:{'Content-Type':'application/json','X-Harness-Secret':secret},body:JSON.stringify(input),signal:AbortSignal.timeout(240000)});
     const result=await response.json() as any;
     if(!response.ok)throw new Error(result.error??'WORKER_COMMAND_FAILED');return result;
   }
@@ -47,21 +62,22 @@ export class Harness {
 async function main() {
   // Read launcher settings from the same local file Wrangler uses for bindings.
   // Local file values take precedence, matching Wrangler's binding resolution.
-  try {
-    const local=parseEnv(await readFile(join(project,'.dev.vars'),'utf8'));
-    for(const name of ['AGENTCODE_STATE_KEY','CLOUDFLARE_ACCOUNT_ID']) {
-      if(local[name]!==undefined)process.env[name]=local[name];
-    }
-  } catch(error) {if((error as NodeJS.ErrnoException).code!=='ENOENT')throw error;}
+  const localSettings=await loadSettings();
   const argv=process.argv.slice(2).filter(a=>a!=='--'),command=argv.shift();const args:Record<string,string>={};
   while(argv.length){const name=argv.shift()!;if(!name.startsWith('--')||!argv.length)throw new Error('EXPECTED_NAMED_ARGUMENT');args[name.slice(2)]=argv.shift()!;}
   const required=(name:string)=>{if(!args[name])throw new Error('MISSING --'+name);return args[name];};
-  if(!command||command==='help') {console.log('Commands: compile, run, replay, corpus, validate-trace, compare-traces, erase-subject. See agentcode/README.simulator.md for exact arguments.');return;}
+  if(!command||command==='help') {console.log('Commands: compile, run, action, workflow, event, cron, serve, replay, corpus, validate-trace, compare-traces, erase-subject. See agentcode/README.simulator.md for exact arguments.');return;}
   const out=resolve(required('out')),stateDir=resolve(args['state-dir']??join(out,'local-state'));
-  const runBundle=command==='run'?await read(required('bundle')):undefined;
+  const runBundle=['run','action','workflow','event','cron','serve'].includes(command)?await read(required('bundle')):undefined;
   const replayFixture=command==='replay'?await read(required('fixture')):undefined;
   const hosted=(runBundle??replayFixture?.bundle)?.policy?.provider?.kind==='workers-ai';
-  const harness=await new Harness().start(stateDir,{hosted});
+  let serving:any,connectionSecret:string|undefined;
+  if(command==='serve') {
+    const secretName=required('secret-env');connectionSecret=localSettings[secretName]??process.env[secretName];
+    if(!connectionSecret || connectionSecret.length<32)throw new Error('LIVE_CREDENTIAL_REQUIRED');
+    serving={target:required('connection-target'),tenant:required('tenant'),bundle:runBundle,context:await read(required('context')),entry:{kind:'workflow',target:required('workflow')}};
+  }
+  const harness=await new Harness().start(stateDir,{hosted,connection:serving,connectionSecret});
   let bundle:any,tenant:string|undefined,sessionId:string|undefined;
   const inputAbort=new AbortController();
   let interrupted=false;const abort=()=>{interrupted=true;inputAbort.abort();};process.on('SIGINT',abort);process.on('SIGTERM',abort);
@@ -81,9 +97,29 @@ async function main() {
         const sources=paths.filter(p=>p.endsWith('.agent')||p.endsWith('.legacyagent')||/genAiPlannerBundle.*\.xml$|botVersion.*\.xml$/.test(p));
         const result=await harness.command('corpus',{metadataRoot,metadata,sources,policy});console.log(await write(out,'corpus-report.json',result));
       }
-    } else if(command==='run') {
+    } else if(command==='serve') {
+      const duration=Number(args['duration-ms']??60000);if(!Number.isInteger(duration)||duration<1||duration>3600000)throw new Error('INVALID_DURATION');
+      console.log('Connected endpoint: '+harness.url+'/invoke');console.log('Service binding: '+harness.name);
+      const deadline=Date.now()+duration;while(!interrupted && Date.now()<deadline)await new Promise(r=>setTimeout(r,Math.min(1000,deadline-Date.now())));
+    } else if(command==='event'||command==='cron') {
+      bundle=runBundle;tenant=required('tenant');const context=await read(required('context'));
+      const duration=command==='event'?1:Number(args['duration-ms']??60000);if(!Number.isInteger(duration)||duration<1||duration>3600000)throw new Error('INVALID_DURATION');
+      const deadline=Date.now()+duration;let lastMinute=-1;
+      do {
+        const minute=Math.floor(Date.now()/60000);
+        if(command==='event'||minute!==lastMinute){
+          const result=await harness.command(command,{bundle,tenant,context,...(args.trigger?{trigger:args.trigger}:{}),...(command==='event'?{event:await read(required('event'))}:{inputs:args.inputs?await read(args.inputs):{}})});
+          console.log(await write(out,command==='event'?'event-results.json':'cron-'+minute+'.json',result));
+          if(result.deliveries.some((d:any)=>d.turn.failure))process.exitCode=1;lastMinute=minute;
+        }
+        if(command==='event')break;
+        if(Date.now()<deadline)await new Promise(r=>setTimeout(r,Math.min(1000,deadline-Date.now())));
+      } while(!interrupted && Date.now()<deadline);
+    } else if(['run','action','workflow'].includes(command)) {
       if(!/^[0-9a-f]{64}$/i.test(process.env.AGENTCODE_STATE_KEY??''))throw new Error('AGENTCODE_STATE_KEY_REQUIRED_32_BYTE_HEX');
-      bundle=runBundle;tenant=required('tenant');const context=await read(required('context')),actions=await read(required('actions'));
+      bundle=runBundle;tenant=required('tenant');const context=await read(required('context'));
+      if(bundle.policy.executionMode==='local-live' && args.actions)throw new Error('LIVE_FIXTURES_FORBIDDEN');
+      const actions=bundle.policy.executionMode==='local-live'?{mode:'local-live'}:await read(required('actions'));
       const reasoning=args.reasoning?await read(args.reasoning):context.reasoning??{};
       let result=await harness.command('run',{bundle,tenant,context,actions,reasoning,resume:args.resume,messages:[]});sessionId=result.sessionId;
       // Resume must survive failed user turns; only a failed session-init refuses to continue.
@@ -95,7 +131,8 @@ async function main() {
         }
         const turn=result.turns.at(-1);console.log(turn.turnOutput.conversationalText??'[no outbound message]');
       };
-      if(args.messages)for(const message of await read(args.messages)){if(interrupted || result.summary.sessionStatus==='ENDED')break;await send(typeof message==='string'?{id:crypto.randomUUID(),text:message}:message);}
+      if(command==='action'||command==='workflow')await send({id:args['event-id']??crypto.randomUUID(),text:args.text??'Execute '+required(command),entry:{kind:command,target:required(command),inputs:args.inputs?await read(args.inputs):{}}});
+      else if(args.messages)for(const message of await read(args.messages)){if(interrupted || result.summary.sessionStatus==='ENDED')break;await send(typeof message==='string'?{id:crypto.randomUUID(),text:message}:message);}
       else {
         const terminal=createInterface({input:process.stdin,output:process.stdout});
         try {while(!interrupted && result.summary.sessionStatus!=='ENDED'){const text=await terminal.question('You: ',{signal:inputAbort.signal});if(text==='/exit')break;await send({id:crypto.randomUUID(),text, ...(text==='/handoff'?{control:'handoff'}:{})});}}

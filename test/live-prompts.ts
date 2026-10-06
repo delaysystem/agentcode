@@ -42,7 +42,14 @@ export async function independentSession(live:Awaited<ReturnType<typeof prepareL
   const wrapping=await crypto.subtle.importKey('raw',Buffer.from(secret,'hex'),'AES-GCM',false,['decrypt']);
   const raw=await decrypt(wrapping,keys[0].wrapped,`${live.tenant}:key:${subject}`);
   const key=await crypto.subtle.importKey('raw',Buffer.from(raw,'base64'),'AES-GCM',false,['decrypt']);
-  return decrypt(key,`${iv}.${body}`,`${live.tenant}:${id}`);
+  const session=await decrypt(key,`${iv}.${body}`,`${live.tenant}:${id}`);
+  const turns=await sql(`SELECT turn,payload FROM session_turns WHERE tenant='${tenantRef}' AND session='${id}' ORDER BY turn`);
+  session.trace=await Promise.all(turns.map(async(row:any)=>{
+    const [,ref,...parts]=row.payload.split('.');assert.equal(ref,subject);
+    return decrypt(key,parts.join('.'),`${live.tenant}:${id}:turn:${row.turn}`);
+  }));
+  assert.equal(session.trace.length,session.traceCount);
+  return session;
 }
 
 async function main() {
@@ -55,6 +62,19 @@ async function main() {
     assert.equal(turn.modelCalls[0].template.evidence[0].status,'SUCCESS');assert.ok(turn.modelCalls[0].usage.inputTokens>0);
     const persisted=await independentSession(live,result.sessionId);assert.equal(persisted.variables.message_counter,1);
     assert.equal(persisted.trace.at(-1).modelCalls[0].template.version,'published-1');
+    const duplicate=await live.harness.command('run',{bundle:compiled.bundle,tenant:live.tenant,context:live.context,actions:{mode:'local-live'},resume:result.sessionId,messages:[{id:persisted.working?.messageId??turn.messageId??'invalid-input',text:'Reject undeclared inputs.',entry:{kind:'action',target:'Status',inputs:{unknown:true}}}]});
+    assert.equal(duplicate.turns[0].failure,'ENTRY_INPUT_SCHEMA_INVALID');
+    const rejected=await independentSession(live,result.sessionId);assert.equal(rejected.variables.message_counter,2);assert.equal(rejected.trace.at(-1).llmCallsThisTurn,0);
+    delete live.policy.resolvers['d1://runtime-status'];
+    const partialBundle=await live.harness.command('compile',{source:live.source,metadataRoot:live.root,metadata:live.metadata,policy:live.policy});assert.ok(partialBundle.bundle);
+    const partial=await live.harness.command('run',{bundle:partialBundle.bundle,tenant:live.tenant,context:live.context,actions:{mode:'local-live'},messages:[{id:crypto.randomUUID(),text:'Report available runtime facts.',entry:{kind:'action',target:'Status',inputs:{}}}]});
+    assert.equal(partial.turns[0].failure,undefined);assert.ok(partial.turns[0].turnOutput.conversationalText.includes('LIVE_TARGET_NOT_FOUND'));
+    assert.equal((await independentSession(live,partial.sessionId)).trace.at(-1).warnings.length,2);
+    live.policy.failOnGroundingError=true;
+    const strictBundle=await live.harness.command('compile',{source:live.source,metadataRoot:live.root,metadata:live.metadata,policy:live.policy});assert.ok(strictBundle.bundle);
+    const strict=await live.harness.command('run',{bundle:strictBundle.bundle,tenant:live.tenant,context:live.context,actions:{mode:'local-live'},messages:[{id:crypto.randomUUID(),text:'Report runtime facts strictly.',entry:{kind:'action',target:'Status',inputs:{}}}]});
+    assert.ok(strict.turns[0].failure.startsWith('PROMPT_GROUNDING_FAILED:'));assert.equal(strict.turns[0].llmCallsThisTurn,0);
+    assert.ok((await independentSession(live,strict.sessionId)).trace.at(-1).failure.startsWith('PROMPT_GROUNDING_FAILED:'));
     await write(live.out,'evidence.json',{session:result.sessionId,reply:turn.turnOutput.conversationalText,modelCalls:turn.modelCalls,persistedCounter:persisted.variables.message_counter});
     console.log('Live D1 grounding + hosted prompt generation + independent encrypted state verification passed. '+live.out);
   } finally {await live.harness.close();}

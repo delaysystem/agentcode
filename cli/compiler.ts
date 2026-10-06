@@ -8,6 +8,8 @@ import type { Cel } from './cel.ts';
 import { validateSchemaSubset } from './schema.ts';
 import { NativeCompiler, type NativeProgram } from './native.ts';
 import { parsePrompt, type PromptTemplate } from './prompts.ts';
+import { describeSource } from './source-setup.ts';
+export interface ParseOptions {sourcePreference?:'auto'|'requested';decodeBase64?:boolean;warningsAsErrors?:boolean}
 
 const xml = new XMLParser({ ignoreAttributes: false, parseTagValue: false, trimValues: true });
 const tryBase64=(text:string):string|null=>{
@@ -26,6 +28,7 @@ function cst(node: any, file: string): any {
   return { type: node.type, text: node.text, span: { file, line: node.startPosition.row + 1, column: node.startPosition.column + 1, endLine: node.endPosition.row + 1 }, children: node.namedChildren.map((n: any) => cst(n,file)) };
 }
 export class Compiler {
+  description:any=null;
   diagnostics: Diagnostic[] = [];
   lossReport: Diagnostic[] = [];
   private contents = new Map<string,string>();
@@ -41,7 +44,39 @@ export class Compiler {
     assert(XMLValidator.validate(text) === true && !/<!DOCTYPE|<!ENTITY/i.test(text), 'INVALID_XML');
     return xml.parse(text);
   }
-  async compile(source: string, metadataRoot: string, policy?: Policy): Promise<Bundle|null> {
+  private async bundles(document:any,corpus:string[],root:string,policy?:Policy) {
+    const declarations=(v:any):[string,any][]=>!v?[]:isNamedMap(v)?[...v]:Object.entries(v).filter(([key])=>!key.startsWith('__'));
+    const scopes:string[]=[],assets:any[]=[],instructions:Record<string,string>={};
+    const fields=['actions','workflows','subagent','connected_subagent'] as const;
+    const merged=Object.fromEntries(fields.map(field=>[field,Object.fromEntries(declarations(document[field]))]));
+    const load=async(owner:any,prefix:string,stack:string[])=>{
+      for(const [alias,definition] of declarations(owner.bundles)) {
+        const uri=definition.target?.value;assert(typeof uri==='string' && uri.startsWith('bundle://'),'BUNDLE_TARGET_REQUIRED');
+        const namespace=prefix?prefix+'.bundles.'+alias:'bundles.'+alias;
+        const explicit=policy?.bundleRegistry?.[uri];
+        const matches=explicit?[resolve(root,explicit)].filter(p=>corpus.includes(p)):corpus.filter(p=>p.endsWith('.plugin') && basename(p).slice(0,-7)===uri.slice(9));
+        assert(matches.length===1,'BUNDLE_NOT_FOUND_OR_AMBIGUOUS:'+uri);
+        const file=matches[0];assert(!stack.includes(file),'BUNDLE_DEPENDENCY_CYCLE:'+uri);
+        const text=await this.read(file),parsed=new Dialect().parse(parse(text).rootNode,simulatorSchema);
+        assert(!parsed.diagnostics.length,'BUNDLE_PARSE_ERROR:'+file);
+        const imported:any=parsed.value;
+        for(const key of Object.keys(imported).filter(k=>!k.startsWith('__')))assert(['system','actions','workflows','subagent','connected_subagent','bundles'].includes(key),'BUNDLE_EXPORT_UNSUPPORTED:'+key);
+        scopes.push(namespace);assets.push({namespace,uri,source:file,hash:hash(text)});
+        if(imported.system?.instructions?.value)instructions[namespace]=imported.system.instructions.value;
+        for(const field of fields)for(const [name,value] of declarations(imported[field])) {
+          const qualified=namespace+'.'+field+'.'+name;
+          assert(!Object.hasOwn(merged[field],qualified),'BUNDLE_EXPORT_COLLISION:'+qualified);
+          Object.defineProperty(value,'__sourceFile',{value:file,configurable:true});merged[field][qualified]=value;
+        }
+        await load(imported,namespace,[...stack,file]);
+      }
+    };
+    await load(document,'',[]);
+    return Object.assign(document,merged,{__bundleScopes:scopes,__bundleInstructions:instructions,__bundleAssets:assets});
+  }
+  async compile(source: string, metadataRoot: string, policy?: Policy, options:ParseOptions={}): Promise<Bundle|null> {
+    assert(options && typeof options==='object' && !Array.isArray(options) && Object.keys(options).every(k=>['sourcePreference','decodeBase64','warningsAsErrors'].includes(k)) && ['auto','requested'].includes(options.sourcePreference??'auto') && [options.decodeBase64,options.warningsAsErrors].every(v=>v===undefined||typeof v==='boolean'),'PARSE_OPTIONS_INVALID');
+    this.description=null;
     this.diagnostics = []; this.lossReport = []; this.contents.clear();
     source = resolve(source); metadataRoot = resolve(metadataRoot);
     const corpus = Object.keys(this.metadata).filter(p=>p.startsWith(metadataRoot+'/')).sort();
@@ -70,8 +105,8 @@ export class Compiler {
         const stem = basename(source).split('.')[0];
         const linked = siblings.filter(p => { const b = basename(p).split('.')[0]; return b === stem || b.startsWith(stem + '_'); });
         const scoped = siblings.filter(p => p.startsWith(dir + 'agentScript/'));
-        const authoritative = linked.length ? linked : scoped.length ? scoped : (siblings.length === 1 ? siblings : []);
-        if (!authoritative.length && siblings.length > 1) this.diagnostic('UNLINKED_SIBLING_AGENTS',source,siblings.length + ' sibling .agent files share the folder but none link to this planner; proceeding with the planner XML.','Choose the .agent source explicitly when one is authoritative.',null,'warning');
+        const authoritative = options.sourcePreference==='requested'?[]:linked.length ? linked : scoped.length ? scoped : (siblings.length === 1 ? siblings : []);
+        if (options.sourcePreference!=='requested' && !authoritative.length && siblings.length > 1) this.diagnostic('UNLINKED_SIBLING_AGENTS',source,siblings.length + ' sibling .agent files share the folder but none link to this planner; proceeding with the planner XML.','Choose the .agent source explicitly when one is authoritative.',null,'warning');
         if (authoritative.length > 1) this.diagnostic('AMBIGUOUS_AGENT_SOURCE',source,'Multiple authoritative Agent Script sources.','Choose the .agent source explicitly.');
         else if (authoritative.length === 1) { source = authoritative[0]; text = await this.read(source); }
         else {
@@ -86,7 +121,7 @@ export class Compiler {
       const unmapped=!rootNode.namedChildren.some((c:any)=>c.type==='mapping');
       if (broken(rootNode)||unmapped) {
         const decoded = tryBase64(text);
-        if (decoded) {
+        if (decoded && options.decodeBase64!==false) {
           const again = parse(decoded);
           if (!broken(again.rootNode) && again.rootNode.namedChildren.some((c:any)=>c.type==='mapping')) {
             text = decoded; rootNode = again.rootNode; this.contents.set(source,text);
@@ -95,8 +130,9 @@ export class Compiler {
         }
       }
       const document = new Dialect().parse(rootNode,simulatorSchema);
-      nativeDocument=document.value;
-      parsedSource = { language: clean(document.value), orderedSyntax: cst(rootNode,source) };
+      try {nativeDocument=await this.bundles(document.value,corpus,metadataRoot,policy);}
+      catch(e){const message=(e as Error).message;this.diagnostic(message.split(':')[0],source,message,'Supply valid, unambiguous bundle assets.');return null;}
+      parsedSource = { language: clean(nativeDocument), orderedSyntax: cst(rootNode,source),bundleAssets:nativeDocument.__bundleAssets };
       const inspect = (node: any) => {
         if (node.isError || node.isMissing) this.diagnostic('PARSE_ERROR', source, 'Invalid Agent Script syntax.', 'Correct the syntax at this location.', node.text, 'error', node.startPosition.row + 1);
         for (const child of node.namedChildren) inspect(child);
@@ -114,10 +150,12 @@ export class Compiler {
         }
       };
       collect('',nativeDocument.actions);
-      const subagents=[...declarations(nativeDocument.start_agent),...declarations(nativeDocument.subagent)],topics=declarations(nativeDocument.topic);
+      const subagents=[...declarations(nativeDocument.orchestrator),...declarations(nativeDocument.start_agent),...declarations(nativeDocument.subagent)],topics=declarations(nativeDocument.topic);
       for(const [name] of topics)if(subagents.some(([n])=>n===name))this.diagnostic('DUPLICATE_SUBAGENT',source,'Topic name collides with a subagent: '+name,'Rename the topic or subagent.');
       for(const [name,a] of [...subagents,...topics])collect(name,a.actions);
     }
+    this.description=describeSource(source,nativeDocument,sourceActions,parsedSource);
+    if(parsedSource && Object.keys(options).length)parsedSource.parseOptions=options;
     if (engine === 'einstein') {
       this.diagnostic('EINSTEIN_ENGINE_NOT_IMPLEMENTED',source,'Einstein dialog execution is deferred.','Use an Agentforce-linked definition for simulation.',null,'warning');
       const minimal = policy ?? { simulationOnly:true,synthetic:false,salesforceApiVersion:'65.0' } as Policy;
@@ -144,7 +182,7 @@ export class Compiler {
       }
       catch (e) { const error=e as Error&{span?:any;original?:string};const message=error.message;this.diagnostic(message.split(':')[0],error.span?.file??this.policyFile??source,message,'Supply the source-declared contract and explicit security metadata.',error.original??null,'error',error.span?.line??1); }
     }
-    if (this.diagnostics.some(d => d.severity === 'error')) return null;
+    if (this.diagnostics.some(d => d.severity === 'error' || options.warningsAsErrors && d.severity==='warning')) return null;
     for(const [path,content] of this.contents) {
       const api=content.match(/<apiVersion>\s*([^<]+)\s*<\/apiVersion>/)?.[1];
       if(api && api!==policy!.salesforceApiVersion)this.diagnostic('SOURCE_API_VERSION_MISMATCH',path,'Source API version differs from the explicit policy.','Use a policy matching the source API version.');
@@ -200,7 +238,7 @@ export class Compiler {
       assert(policy.provider.privacy?.variables,'PRIVACY_VARIABLE_POLICY_REQUIRED');
       for(const [name,v] of Object.entries(policy.variables))if(v.type==='string' || v.type==='object' || v.type.startsWith('list'))assert(typeof policy.provider.privacy.variables[name]==='boolean','PRIVACY_CLASSIFICATION_REQUIRED:'+name);
     }
-    for(const [name,cap] of Object.entries({maxLlmCalls:5,maxToolRounds:2,maxMessageBytes:16384,maxEvaluations:200,phaseTimeoutMs:60000,maxTurns:200}))if((policy.budgets as any)?.[name]!==undefined)assert(Number.isInteger((policy.budgets as any)[name]) && (policy.budgets as any)[name]>0 && (policy.budgets as any)[name]<=cap,'INVALID_HARD_BUDGET:'+name);
+    for(const [name,cap] of Object.entries({maxLlmCalls:24,maxToolRounds:12,maxMessageBytes:16384,maxEvaluations:200,phaseTimeoutMs:180000,maxTurns:200}))if((policy.budgets as any)?.[name]!==undefined)assert(Number.isInteger((policy.budgets as any)[name]) && (policy.budgets as any)[name]>0 && (policy.budgets as any)[name]<=cap,'INVALID_HARD_BUDGET:'+name);
     for(const [name,cap] of Object.entries({idleHours:24,absoluteDays:7,contentDays:30}))if((policy.retention as any)?.[name]!==undefined)assert(typeof (policy.retention as any)[name]==='number' && (policy.retention as any)[name]>0 && (policy.retention as any)[name]<=cap,'INVALID_RETENTION:'+name);
     assert(['64.0','65.0','66.0'].includes(policy.salesforceApiVersion),'UNSUPPORTED_SALESFORCE_API_VERSION');
     assert(policy.topics.some(t=>t.id === policy.initialTopic && t.kind === 'system'),'SYSTEM_WELCOME_TOPIC_REQUIRED');

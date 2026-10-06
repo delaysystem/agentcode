@@ -8,3 +8,25 @@ start_agent status:
   reasoning:
     instructions: ->
       | Answer using observed database facts.
+variables:
+  procedure_counter: mutable number = 0
+  status_text: mutable string = ""
+actions:
+  Status:
+    target: "prompt://Runtime_Status"
+    outputs:
+      text: string
+workflows:
+  status_report:
+    inputs:
+      question: string
+        is_required: True
+    outputs:
+      summary: string
+        is_required: True
+    procedure:
+      if @inputs.question != "":
+        run @actions.Status
+          set @variables.status_text = @outputs.text
+        set @variables.procedure_counter = @variables.procedure_counter + 1
+        set @outputs.summary = @variables.status_text

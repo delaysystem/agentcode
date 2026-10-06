@@ -1,0 +1,15 @@
+bundles:
+  library:
+    target: "bundle://database"
+workflows:
+  inspect:
+    inputs:
+      question: string
+        is_required: True
+    outputs:
+      summary: string
+        is_required: True
+    procedure:
+      run @bundles.library.workflows.inspect
+        with question=@inputs.question
+        set @outputs.summary = @outputs.summary

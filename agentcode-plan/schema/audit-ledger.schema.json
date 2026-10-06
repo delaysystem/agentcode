@@ -1,8 +1,8 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "https://tubot.lat/schemas/audit-ledger/2.0/schema.json",
-  "title": "Salesforce Agent Runtime \u2014 Worker Conversation Audit Ledger",
-  "description": "JSON Schema for the audit-ledger YAML produced by the Worker (trace schema version 2.0). YAML documents are validated by parsing them as YAML 1.2 (a superset of JSON) and validating the resulting structure against this schema. Cross-field invariants that JSON Schema cannot express \u2014 the terminal message_counter equals the number of user turns, terminalState equals the last turn's stateAfter composed over all turns, every action invocation is preceded by an EXPOSED gating evaluation and a passing pre-dispatch recheck, and no CEL string references raw user text \u2014 are enforced by the trace validator specified in the plan's verification layer, not by this schema. Versioning: this schema is published per trace-schema major version at a versioned $id; traceSchemaVersion is matched by major within the 2.x line, and additive changes (new optional properties, new enum members) ship as a new minor schema that older consumers may ignore and newer consumers must accept for older ledgers of the same major.",
+  "title": "Salesforce Agent Runtime — Worker Conversation Audit Ledger",
+  "description": "JSON Schema for the audit-ledger YAML produced by the Worker (trace schema version 2.0). YAML documents are validated by parsing them as YAML 1.2 (a superset of JSON) and validating the resulting structure against this schema. Cross-field invariants that JSON Schema cannot express — the terminal message_counter equals the number of user turns, terminalState equals the last turn's stateAfter composed over all turns, every action invocation is preceded by an EXPOSED gating evaluation and a passing pre-dispatch recheck, and no CEL string references raw user text — are enforced by the trace validator specified in the plan's verification layer, not by this schema. Versioning: this schema is published per trace-schema major version at a versioned $id; traceSchemaVersion is matched by major within the 2.x line, and additive changes (new optional properties, new enum members) ship as a new minor schema that older consumers may ignore and newer consumers must accept for older ledgers of the same major.",
   "type": "object",
   "additionalProperties": false,
   "required": [
@@ -56,7 +56,8 @@
     "executionMode": {
       "enum": [
         "simulated-mock",
-        "live"
+        "live",
+        "local-live"
       ]
     },
     "genesisState": {
@@ -165,7 +166,8 @@
     "provenance": {
       "enum": [
         "mock",
-        "real"
+        "real",
+        "live"
       ]
     },
     "transferStatus": {
@@ -2090,7 +2092,7 @@
       "type": "string",
       "minLength": 3,
       "pattern": "^[a-z0-9][a-z0-9./-]*$",
-      "description": "The exact resolved model identifier. Registry membership \u2014 whether the id names a real model \u2014 is a trace-validator check; this def stops empty and malformed attributions."
+      "description": "The exact resolved model identifier. Registry membership — whether the id names a real model — is a trace-validator check; this def stops empty and malformed attributions."
     },
     "workerCheck": {
       "type": "object",

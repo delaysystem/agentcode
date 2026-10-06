@@ -2,14 +2,14 @@ import Ajv from 'ajv';
 import { assert, canonical, clone, hash, type Bundle, type Action, type Variable } from './common.ts';
 import { Cel } from './cel.ts';
 import { Store, type Session } from './store.ts';
-import { inferenceSchema, synthesisSchema, type ReasoningProvider } from './providers.ts';
+import { inferenceSchema, synthesisSchema, planSchema, type ModelOperation, type ReasoningProvider } from './providers.ts';
 import { schemaMatches } from './schema.ts';
 import type { NativeExpression, NativeStep, NativeTool } from './native.ts';
 import { PrivacyProjection } from './privacy.ts';
 import { LiveServices, renderPrompt } from './prompts.ts';
 
 const ajv=new Ajv({strict:false,allErrors:true});
-const inferValid=ajv.compile(inferenceSchema),synthesisValid=ajv.compile(synthesisSchema);
+const inferValid=ajv.compile(inferenceSchema),synthesisValid=ajv.compile(synthesisSchema),planValid=ajv.compile(planSchema);
 export const phases=['phase1_intercept','phase2_joint_inference','phase3_state_transition','phase4_action_gating','phase5_execution_synthesis'];
 const skip=(reason:string)=>({executed:false,reason});
 const properties=(fields:Record<string,any>)=>Object.fromEntries(Object.entries(fields).map(([name,field])=>{const {required,visible,...schema}=field;return [name,schema];}));
@@ -33,7 +33,9 @@ export class Runtime {
   private financialDispatches=0;
   private warnings:string[]=[];
   private activeState:Session|null=null;
-  constructor(private bundle:Bundle,private cel:Cel,private store:Store,private provider:ReasoningProvider,private fixtures:any,private services?:LiveServices) {
+  private get modelLimit(){const maximum=this.bundle.nativeProgram?.orchestrator?24:5;return Math.min(maximum,this.bundle.policy.budgets?.maxLlmCalls??maximum,this.externalLimits?.maxCalls??24);}
+  private get timeLimit(){const maximum=this.bundle.nativeProgram?.orchestrator?180000:60000;return Math.min(maximum,this.bundle.policy.budgets?.phaseTimeoutMs??maximum);}
+  constructor(private bundle:Bundle,private cel:Cel,private store:Store,private provider:ReasoningProvider,private fixtures:any,private services?:LiveServices,private externalLimits?:{maxCalls:number;depth:number}) {
     assert(bundle.engine==='agentforce','EINSTEIN_ENGINE_NOT_IMPLEMENTED');
     assert(bundle.policy.simulationOnly===true,'LIVE_EXECUTION_FORBIDDEN');
     assert(bundle.irVersion==='2','BUNDLE_RECOMPILE_REQUIRED');
@@ -45,7 +47,7 @@ export class Runtime {
   private action(id:string):Action { const a=this.bundle.policy.actions[id]; assert(a,'ACTION_NOT_FOUND'); return { ...a,id } as Action; }
   private async eval(source:string,s:Session,outputs:any={}) {
     if(++this.evaluations>(this.bundle.policy.budgets?.maxEvaluations ?? 200)) throw new Error('CEL_BUDGET_EXHAUSTED');
-    assert(Date.now()-this.started<(this.bundle.policy.budgets?.phaseTimeoutMs ?? 60000),'TURN_TIME_BUDGET_EXHAUSTED');
+    assert(Date.now()-this.started<this.timeLimit,'TURN_TIME_BUDGET_EXHAUSTED');
     const result=await this.cel.evaluate(source,clone(s.variables),s.version,outputs);
     if(result.durationUs>5000)return {...result,celOutcome:'ERROR',errorCode:'CEL_EVALUATION_TIME_BUDGET',failingConjuncts:['CEL_EVALUATION_TIME_BUDGET:'+result.durationUs]};
     return result;
@@ -55,7 +57,7 @@ export class Runtime {
     assert(v && v.kind==='mutable' && v.writers.includes(writer),'PROVENANCE_WRITER_DENIED:'+name);
     assert(validValue(v,value),'INVALID_STATE_VALUE:'+name);
     s.variables[name]=clone(value);
-    s.provenance[name]={tier:v.tier,writer,mode:'simulated-mock',turn:s.turn};
+    s.provenance[name]={tier:v.tier,writer,mode:this.bundle.policy.executionMode??'simulated-mock',turn:s.turn};
     mutations.push({variable:name,newValue:clone(value),writer});
   }
   private template(id:string,slots:Record<string,any>={}) {
@@ -82,23 +84,101 @@ export class Runtime {
     }
     return values;
   }
+  private scope(frame:any) {return {...frame.outputs,...frame.returned,__inputs:frame.inputs??{},__event:frame.event??{}};}
+  private async contract(fields:Record<string,any>,value:any,code:string) {
+    const schema={type:'object',additionalProperties:false,properties:properties(fields),required:Object.entries(fields).filter(([,v])=>v.required).map(([name])=>name)};
+    assert(await schemaMatches(schema,value,async()=>false),code);
+  }
+  private async workflow(target:string,s:Session,owner:string,values:any,record:any,parent:any,depth:number) {
+    assert(depth<8,'WORKFLOW_DEPTH_BUDGET');
+    const workflow=this.bundle.nativeProgram?.workflows[target];assert(workflow,'WORKFLOW_NOT_FOUND:'+target);
+    await this.contract(workflow.inputs,values,'WORKFLOW_INPUT_SCHEMA_INVALID');
+    const caller={subagent:s.activeSubagent,topic:s.activeTopic};
+    const frame={inputs:clone(values),outputs:{},returned:{} as Record<string,any>,fragments:[],results:[],message:parent.message,event:parent.event,reply:undefined as any,control:undefined as any};
+    record.workflow={target,inputs:clone(values),status:'RUNNING'};
+    try {
+      const control=await this.nativeSteps(workflow.steps,s,owner,record.workflow,frame,depth+1);
+      if(control)frame.control=control;
+      if(!frame.control && workflow.agent) {
+        if(workflow.agent.startsWith('connected_subagent.') || this.bundle.nativeProgram!.connected[workflow.agent]) {
+          const result=await this.connectedCall(workflow.agent.startsWith('connected_subagent.')?workflow.agent.slice(19):workflow.agent,s,owner,values,record.workflow,frame,depth+1);
+          if(result)frame.control=result;
+          frame.reply=record.workflow.connection?.reply;
+          for(const name of Object.keys(workflow.outputs))if(Object.hasOwn(frame.outputs,name))frame.returned[name]=(frame.outputs as any)[name];
+        } else {
+          await this.nativeTransition(workflow.agent.startsWith('subagent.')?workflow.agent.slice(9):workflow.agent,s,owner,record.workflow);
+          await this.nativeSynthesis(s,owner,{...parent.message,text:workflow.prompt??parent.message.text},record.workflow,frame,depth+1);
+        }
+      } else if(!frame.control && workflow.prompt) {
+        const response=await this.synthesis({instructions:[workflow.prompt],facts:{inputs:values},results:[],tools:[],simulation:false},s,0,async value=>{assert(typeof value.reply==='string','WORKFLOW_REPLY_REQUIRED');});
+        frame.reply=response.reply;
+      }
+      if(frame.reply!==undefined && Object.hasOwn(workflow.outputs,'reply') && !Object.hasOwn(frame.returned,'reply'))frame.returned.reply=frame.reply;
+      if(frame.control && ['escalate','end','confirmation'].includes(frame.control.kind)) {
+        Object.assign(record.workflow,{status:'INTERRUPTED',control:clone(frame.control),outputs:clone(frame.returned),reply:frame.reply??null});
+        parent.outputs=frame.returned;parent.results.push({workflow:target,status:'INTERRUPTED',control:frame.control});
+        return frame.control;
+      }
+      await this.contract(workflow.outputs,frame.returned,'WORKFLOW_OUTPUT_SCHEMA_INVALID');
+      Object.assign(record.workflow,{status:'SUCCESS',outputs:clone(frame.returned),reply:frame.reply??null});
+      parent.outputs=frame.returned;parent.results.push({workflow:target,status:'SUCCESS',outputs:frame.returned,reply:frame.reply??null});
+      if(frame.control)return frame.control;
+      return null;
+    } catch(e) {
+      const code=(e as Error).message;Object.assign(record.workflow,{status:'FAILURE',code});
+      this.warnings.push('workflow '+target+': '+code);parent.outputs={};parent.results.push({workflow:target,status:'FAILURE',code});
+      return {kind:'failed-call'};
+    } finally {s.activeSubagent=caller.subagent;s.activeTopic=caller.topic;await this.store.save(s,owner);}
+  }
+  private async connectedCall(target:string,s:Session,owner:string,values:any,record:any,frame:any,depth:number):Promise<any> {
+    assert(depth+(this.externalLimits?.depth??0)<8,'DELEGATION_DEPTH_BUDGET');
+    const connection=this.bundle.nativeProgram?.connected[target];assert(connection,'CONNECTED_SUBAGENT_NOT_FOUND');
+    await this.contract(connection.inputs,values,'CONNECTED_INPUT_SCHEMA_INVALID');
+    const key=hash([s.id,s.turn,'connected:'+target,values]);
+    const existing=await this.store.intent(s.tenant,s.id,key);
+    if(existing){assert(existing.status==='complete','CONNECTED_INTENT_RECOVERY_REQUIRED');record.connection=existing.connection;frame.outputs=clone(existing.connection.outputs??{});frame.results.push(existing.connection);return existing.control??null;}
+    assert(!(await this.store.pendingActions(s.tenant,s.id)).includes('connected:'+target),'CONNECTED_INTENT_RECOVERY_REQUIRED');
+    assert(this.services && this.bundle.policy.executionMode==='local-live','LIVE_CONNECTION_REQUIRED');
+    assert(++this.dispatched<=(this.bundle.nativeProgram?.orchestrator?12:8),'ACTION_BUDGET_EXHAUSTED');
+    const remaining=this.modelLimit-this.calls;assert(remaining>0,'MODEL_BUDGET_EXHAUSTED');
+    await this.store.save(s,owner,{intent:{key,payload:{status:'pending',action:'connected:'+target,argsHash:hash(values),mode:'local-live'}}});
+    const response=await this.services.invoke(this.bundle.policy.connections?.[connection.target],s.tenant,values,key,connection.target,{calls:remaining,depth:(this.externalLimits?.depth??0)+1});
+    assert(Number.isInteger(response.modelCalls) && response.modelCalls>=0 && response.modelCalls<=remaining,'CONNECTED_MODEL_BUDGET_INVALID');
+    this.calls+=response.modelCalls;
+    this.modelRecords.push({operation:'connected',provider:'connected-worker',model:null,calls:response.modelCalls,status:response.status});
+    if(response.status==='FAILURE') {
+      const code=typeof response.errorCode==='string'?response.errorCode:'CONNECTED_CALL_FAILED';
+      record.connection={target,uri:connection.target,status:'FAILURE',code,idempotencyKey:key,provenance:'live',receipt:response.sessionId??null};
+      await this.store.save(s,owner,{intent:{key,payload:{status:'complete',action:'connected:'+target,connection:record.connection,control:{kind:'failed-call'}}}});
+      this.warnings.push('connected '+target+': '+code);frame.outputs={};frame.results.push(record.connection);return {kind:'failed-call'};
+    }
+    assert(response.status==='SUCCESS' && response.outputs && typeof response.outputs==='object' && typeof response.reply==='string','CONNECTED_RESPONSE_INVALID');
+    if(!response.escalation)await this.contract(connection.outputs,response.outputs,'CONNECTED_OUTPUT_SCHEMA_INVALID');
+    record.connection={target,uri:connection.target,status:'SUCCESS',outputs:clone(response.outputs),reply:response.reply,receipt:response.sessionId??null,idempotencyKey:key,provenance:'live'};
+    frame.outputs=clone(response.outputs);frame.results.push(record.connection);
+    const control=response.escalation ? {kind:'escalate',delegateEscalation:connection.delegateEscalation,owner:connection.delegateEscalation?'connected':'caller',target:connection.target,receipt:response.sessionId??null} : await this.nativeSteps(connection.after,s,owner,record.connection,frame,depth+1);
+    await this.store.save(s,owner,{intent:{key,payload:{status:'complete',action:'connected:'+target,connection:record.connection,control}}});
+    return control;
+  }
   private async nativeSteps(steps:NativeStep[],s:Session,owner:string,record:any,frame:any={outputs:{},fragments:[],results:[]},depth=0):Promise<any> {
     assert(depth<16,'DIRECTIVE_DEPTH_BUDGET');record.directives??=[];
     for(const step of steps) {
       const item:any={kind:step.kind,source:step.span,executed:true};record.directives.push(item);(record.execution??=[]).push(item);
       if(step.kind==='if') {
-        item.evaluation=await this.eval(step.condition.cel,s,frame.outputs);
-        if(item.evaluation.celOutcome==='ERROR'){item.executed=false;item.reason='condition-error';continue;}
+        item.evaluation=await this.eval(step.condition.cel,s,this.scope(frame));
+        if(item.evaluation.celOutcome==='ERROR'){item.executed=false;item.reason='condition-error';throw new Error('SOURCE_CONDITION_EVALUATION_FAILED:'+(item.evaluation.errorCode??'CEL_ERROR'));}
         const control=await this.nativeSteps(item.evaluation.celOutcome==='TRUE'?step.steps:step.otherwise,s,owner,item,frame,depth+1);if(control)return control;
       } else if(step.kind==='text') {
         let text='';
-        for(const part of step.parts)text+=part.text??(part.action?'[action:'+part.action+']':String(await this.nativeValue(part.expression,s,frame.outputs)));
+        for(const part of step.parts)text+=part.text??(part.action?'[action:'+part.action+']':String(await this.nativeValue(part.expression,s,this.scope(frame))));
         frame.fragments.push(text);item.promptFragment=text;
       } else if(step.kind==='set') {
-        item.mutations=[];item.expression=step.expression;const value=await this.nativeValue(step.expression,s,frame.outputs);
+        item.mutations=[];item.expression=step.expression;const value=await this.nativeValue(step.expression,s,this.scope(frame));
         this.write(s,step.target,value,step.writer,item.mutations);await this.store.save(s,owner);
+      } else if(step.kind==='output') {
+        frame.returned[step.target]=await this.nativeValue(step.expression,s,this.scope(frame));item.output=step.target;
       } else if(step.kind==='invoke') {
-        const control=await this.nativeInvoke(step.tool,s,owner,{},item,frame,depth+1);if(control)return control;
+        const control=await this.nativeInvoke(step.tool,s,owner,{},item,frame,depth+1);if(control?.kind==='failed-call')continue;if(control)return control;
       } else if(step.kind==='transition') {
         await this.nativeTransition(step.target,s,owner,item);return {kind:'transition'};
       } else if(step.kind==='escalate')return {kind:'escalate'};
@@ -114,7 +194,21 @@ export class Runtime {
   private async nativeInvoke(tool:NativeTool,s:Session,owner:string,model:any,record:any,frame:any,depth=0):Promise<any> {
     assert(depth<16,'DELEGATION_DEPTH_BUDGET');
     if(tool.condition){record.availability=await this.eval(tool.condition.cel,s);assert(record.availability.celOutcome==='TRUE','SOURCE_TOOL_NOT_AVAILABLE');}
-    const values=await this.nativeBindings(tool.bindings,s,model,frame.outputs);
+    const values=await this.nativeBindings(tool.bindings,s,model,this.scope(frame));
+    const fields=tool.kind==='workflow'?this.bundle.nativeProgram!.workflows[tool.target!].inputs:tool.kind==='connected'?this.bundle.nativeProgram!.connected[tool.target!].inputs:null;
+    if(fields)assert(Object.keys(model).every(name=>Object.hasOwn(fields,name)),'SOURCE_TOOL_ARGUMENT_UNDECLARED');
+    if(fields)for(const name of Object.keys(fields))if(!Object.hasOwn(tool.bindings,name) && Object.hasOwn(model,name))values[name]=model[name];
+    if(tool.kind==='connected') {
+      const control=await this.connectedCall(tool.target!,s,owner,values,record,frame,depth);
+      if(control)return control;
+      if(tool.transfer){frame.reply=record.connection.reply;return {kind:'connected-reply'};}
+      return this.nativeSteps(tool.steps,s,owner,record,frame,depth+1);
+    }
+    if(tool.kind==='workflow') {
+      const control=await this.workflow(tool.target!,s,owner,values,record,frame,depth);
+      if(control)return control;
+      return this.nativeSteps(tool.steps,s,owner,record,frame,depth+1);
+    }
     if(tool.kind==='action') {
       const gating=await this.gating(s);record.gating=gating;
       if(!gating.availableActions.includes(tool.action!)) {
@@ -145,16 +239,20 @@ export class Runtime {
     if(tool.kind==='escalate'||tool.kind==='end'){record.termination={kind:tool.kind,source:'agent-script'};return {kind:tool.kind};}
     const parent={subagent:s.activeSubagent,topic:s.activeTopic};record.delegation={target:tool.target,returnTo:parent};
     await this.nativeTransition(tool.target!,s,owner,record.delegation);
-    try {await this.nativeSynthesis(s,owner,frame.message,record.delegation,frame,depth+1);}
+    const child:any={message:frame.message,inputs:values,outputs:{},results:[],fragments:[],event:frame.event};
+    try {await this.nativeSynthesis(s,owner,frame.message,record.delegation,child,depth+1);}
     finally {s.activeSubagent=parent.subagent;s.activeTopic=parent.topic;await this.store.save(s,owner);}
-    if(frame.control)return frame.control;
+    frame.outputs={reply:child.reply??''};frame.results.push({subagent:tool.target,status:'SUCCESS',outputs:frame.outputs});
+    record.delegation.outputs=clone(frame.outputs);
+    if(child.control)return child.control;
     return this.nativeSteps(tool.steps,s,owner,record,frame,depth+1);
   }
   private async nativeSynthesis(s:Session,owner:string,message:any,record:any,frame:any,depth=0):Promise<void> {
     assert(depth<16,'DELEGATION_DEPTH_BUDGET');record.executed=true;record.synthesisMode='LLM';record.modelId=this.provider.model;
-    frame.message=message;frame.fragments=[];
+      frame.message=message;frame.fragments=[];
     for(let moves=0;moves<16;moves++) {
       const native=this.nativeAgent(s);assert(native,'NATIVE_AGENT_REQUIRED:'+s.activeSubagent);
+      frame.fragments.push(...(native.bundleInstructions??[]));
       const before=frame.preparedAgent===native.id ? null : await this.nativeSteps(native.before,s,owner,record,frame,depth);
       frame.preparedAgent=null;
       const control=before??await this.nativeSteps(native.instructions,s,owner,record,frame,depth);
@@ -168,11 +266,11 @@ export class Runtime {
         const tools:any[]=[];
         for(const tool of native.tools) {
           const allowed=!tool.condition || (await this.eval(tool.condition.cel,s)).celOutcome==='TRUE';
-          if(allowed && (tool.kind!=='action' || gate.availableActions.includes(tool.action!)))tools.push({id:tool.id,sourceAction:tool.action??null,description:tool.description,kind:tool.kind,inputs:tool.action?this.action(tool.action).inputs:{},bindings:tool.bindings});
+          if(allowed && (tool.kind!=='action' || gate.availableActions.includes(tool.action!)))tools.push({id:tool.id,sourceAction:tool.action??null,description:tool.description,kind:tool.kind,inputs:tool.action?this.action(tool.action).inputs:tool.kind==='workflow'?this.bundle.nativeProgram!.workflows[tool.target!].inputs:tool.kind==='connected'?this.bundle.nativeProgram!.connected[tool.target!].inputs:{},bindings:tool.bindings});
         }
         const topic=this.bundle.policy.topics.find(t=>t.id===s.activeTopic)!;
         const facts=Object.fromEntries(topic.visible.filter(name=>this.bundle.policy.variables[name]?.tier>0).map(name=>[name,{value:s.variables[name],source:s.provenance[name]}]));
-        const reply=await this.synthesis({utterance:message.text,activeSubagent:s.activeSubagent,sourcePolicies:this.sourcePolicies(s),instructions:frame.fragments,facts,results:frame.results,tools,history:s.history,simulation:true},s,round,async reply=>{
+        const reply=await this.synthesis({utterance:message.text,activeSubagent:s.activeSubagent,sourcePolicies:this.sourcePolicies(s),instructions:frame.fragments,facts,results:frame.results,tools,history:s.history,simulation:this.bundle.policy.executionMode!=='local-live'},s,round,async reply=>{
           if(reply.reply!==undefined){assert(this.grounded(reply.reply,facts,frame.results),'UNGROUNDED_REPLY');return;}
           assert(tools.some(t=>t.id===reply.action),'ACTION_NOT_EXPOSED');
           const tool=native.tools.find(t=>t.id===reply.action)!;
@@ -187,6 +285,7 @@ export class Runtime {
         const tool=native.tools.find(t=>t.id===reply.action)!;const invocation:any={tool:tool.id,source:tool.span};record.calls.at(-1).invocation=invocation;
         const control=await this.nativeInvoke(tool,s,owner,reply.arguments??{},invocation,frame,depth);
         if(control?.kind==='transition')break;
+        if(control?.kind==='failed-call')continue;
         if(control){frame.control=control;return;}
       }
       if(s.activeSubagent!==native.id)continue;
@@ -198,6 +297,9 @@ export class Runtime {
     throw new Error('TRANSITION_BUDGET_EXHAUSTED');
   }
   private async prepareFormats() {
+    // A receiver may load a bundle compiled by another CEL Worker. Prepare
+    // those expressions locally before enforcing measured execution limits.
+    for(const expression of this.bundle.nativeProgram?.expressions??[])assert((await this.cel.compile(expression.cel)).valid,'SOURCE_EXPRESSION_COMPILE_FAILED');
     // n-cel's timing includes cold WASM/regex initialization. Prepare format
     // programs before the measured lifecycle, including after a local restart.
     for(const v of Object.values(this.bundle.policy.variables))if(v.pattern) {
@@ -217,10 +319,13 @@ export class Runtime {
     await this.prepareFormats();this.reset(); assert(tenant && context.mode===(this.bundle.policy.executionMode??'simulated-mock') && context.subject && context.channel,'SIMULATION_CONTEXT_REQUIRED');
     const variables:Record<string,any>={},provenance:Record<string,any>={};
     for(const [name,v] of Object.entries(this.bundle.policy.variables)) {
-      const value=v.kind==='linked'?context.linked?.[v.linkedTo??name]:v.default;
+      const override=Object.hasOwn(context.initialVariables??{},name);
+      assert(!override || v.kind==='mutable' && v.tier>=2 && name!=='message_counter','INITIAL_VARIABLE_OVERRIDE_DENIED:'+name);
+      const value=v.kind==='linked'?context.linked?.[v.linkedTo??name]:override?context.initialVariables[name]:v.default;
       assert(value!==undefined && validValue(v,value),'LINKED_BINDING_OR_DEFAULT_INVALID:'+name);
-      variables[name]=clone(value);provenance[name]={tier:v.tier,writer:v.kind==='linked'?'context':'default',mode:'simulated-mock',turn:0};
+      variables[name]=clone(value);provenance[name]={tier:v.tier,writer:v.kind==='linked'||override?'context':'default',mode:this.bundle.policy.executionMode??'simulated-mock',turn:0};
     }
+    assert(Object.keys(context.initialVariables??{}).every(n=>Object.hasOwn(this.bundle.policy.variables,n)),'INITIAL_VARIABLE_UNKNOWN');
     const now=Date.now();
     const s:Session={schemaVersion:1,id:crypto.randomUUID(),tenant,subject:this.store.token(context.subject),channel:context.channel,bundleHash:this.bundle.bundleHash,version:0,created:now,updated:now,contentExpires:now+Math.min(30,this.bundle.policy.retention?.contentDays??30)*86400000,variables,provenance,activeSubagent:this.bundle.policy.subagents.find(a=>a.entryCondition==='true')!.id,activeTopic:this.bundle.policy.initialTopic,turn:0,pending:null,confirmed:false,degraded:false,pendingIntents:[],history:[],trace:[],genesis:clone(variables),transferTimes:[],working:null};
     s.promptContext=clone(context.promptContext??{});
@@ -340,9 +445,9 @@ export class Runtime {
     const existing=await this.store.intent(s.tenant,s.id,key);
     if(existing) { assert(existing.status==='complete','ACTION_INTENT_RECOVERY_REQUIRED');return existing.invocation; }
     assert(!(await this.store.pendingActions(s.tenant,s.id)).includes(a.id),'ACTION_INTENT_RECOVERY_REQUIRED');
-    assert(++this.dispatched<=8,'ACTION_BUDGET_EXHAUSTED');
+    assert(++this.dispatched<=(this.bundle.nativeProgram?.orchestrator?12:8),'ACTION_BUDGET_EXHAUSTED');
     if(a.class==='A')assert(++this.financialDispatches<=1,'CLASS_A_BUDGET_EXHAUSTED');
-    const intent={status:'pending',action:a.id,argsHash:hash(args),mode:'simulated-mock'};
+    const intent={status:'pending',action:a.id,argsHash:hash(args),mode:this.bundle.policy.executionMode??'simulated-mock'};
     // The persisted intent and committed successor snapshot are one D1 transaction.
     await this.store.save(s,owner,{intent:{key,payload:intent}});
     const result=await this.result(a,args,s),setBindingsApplied:any[]=[];
@@ -368,21 +473,21 @@ export class Runtime {
     await this.store.save(s,owner,{intent:{key,payload:{status:'complete',invocation}}});
     return invocation;
   }
-  private async call(operation:'infer'|'synthesize',input:any,turn:number,round:number) {
+  private async call(operation:ModelOperation,input:any,turn:number,round:number) {
     let error:Error|null=null;
     for(let attempt=0;attempt<2;attempt++) {
-      assert(this.calls<Math.min(5,this.bundle.policy.budgets?.maxLlmCalls??5),'MODEL_BUDGET_EXHAUSTED');
+      assert(this.calls<this.modelLimit,'MODEL_BUDGET_EXHAUSTED');
       this.calls++;
       try {
-        assert(Date.now()-this.started<(this.bundle.policy.budgets?.phaseTimeoutMs??60000),'TURN_TIME_BUDGET_EXHAUSTED');
+        assert(Date.now()-this.started<this.timeLimit,'TURN_TIME_BUDGET_EXHAUSTED');
         const visible=this.bundle.policy.topics.find(t=>t.id===this.activeState?.activeTopic)?.visible??[];
         const projection=this.bundle.policy.provider.privacy ? new PrivacyProjection(this.bundle.policy,this.activeState?.variables??{},visible):null;
         const request={...input,repair:error?.message??null};
         const callStarted=Date.now();
         const raw=await this.provider.call(operation,projection?projection.project(request):request,turn,round);
         const value=projection?projection.restore(raw):raw;
-        assert(Date.now()-this.started<(this.bundle.policy.budgets?.phaseTimeoutMs??60000),'TURN_TIME_BUDGET_EXHAUSTED');
-        const valid:boolean=(operation==='infer'?inferValid:synthesisValid)(value);assert(valid,'REASONING_SCHEMA_INVALID');
+        assert(Date.now()-this.started<this.timeLimit,'TURN_TIME_BUDGET_EXHAUSTED');
+        const valid:boolean=(operation==='plan'?planValid:operation==='infer'?inferValid:synthesisValid)(value);assert(valid,'REASONING_SCHEMA_INVALID');
         this.modelRecords.push({operation,provider:this.provider.provider,model:this.provider.model,promptTemplateVersion:operation+'-v1',requestHash:hash(input),responseHash:hash(value),status:'SUCCESS',durationMs:Date.now()-callStarted,usage:this.provider.lastUsage??null});
         return value;
       } catch(e) {
@@ -473,6 +578,13 @@ export class Runtime {
       s=await this.store.load(tenant,id);assert(s.bundleHash===this.bundle.bundleHash,'SESSION_BUNDLE_PIN_MISMATCH');
       this.activeState=s;
       const previous=await this.store.message(tenant,id,message.id);if(previous)return {...previous,duplicate:true};assert(!s.ended,'SESSION_ENDED');
+      // Warm the actual read-only programs with this session and entry data.
+      // WASM/JIT startup is preparation; authoritative evaluations below still
+      // enforce the five-millisecond limit and never reuse these results.
+      const expressions=this.bundle.nativeProgram?.expressions??[];
+      assert(expressions.length<=200,'SOURCE_EXPRESSION_BUDGET');
+      for(const expression of expressions)await this.cel.value(expression.cel,clone(s.variables),{__inputs:message.entry?.inputs??{},__event:message.entry?.event??{}});
+      this.reset();
       const now=Date.now(),ret=this.bundle.policy.retention;
       assert(now-s.updated<Math.min(24,ret?.idleHours??24)*3600000 && now-s.created<Math.min(7,ret?.absoluteDays??7)*86400000,'SESSION_EXPIRED');
       if(s.working) {
@@ -522,20 +634,51 @@ export class Runtime {
           if(intercept) {turn.phases.phase1_intercept.interceptKind=intercept;await this.intercept(s,owner,intercept,turn);}
           else if(message.entry) {
             assert(this.bundle.policy.executionMode==='local-live','LIVE_ENTRY_REQUIRED');
+            if(message.entry.kind==='workflow' || message.entry.kind==='trigger') {
+              const frame:any={message,outputs:{},results:[],fragments:[],event:message.entry.event};
+              const execution:any={executed:true,synthesisMode:'LLM',toolRounds:[],workerStateWrites:[]};
+              turn.phases.phase5_execution_synthesis=execution;
+              let target=message.entry.target,inputs=message.entry.inputs??{};
+              if(message.entry.kind==='trigger'){
+                const trigger=this.bundle.nativeProgram?.triggers[target];assert(trigger,'TRIGGER_NOT_FOUND');
+                const event=message.entry.event;assert(event && (trigger.event?event.type===trigger.event:event.type==='cron'),'TRIGGER_EVENT_MISMATCH');
+                target=trigger.target;inputs=trigger.inputs?await this.nativeValue(trigger.inputs,s,{__event:event}):event.payload;
+                execution.trigger={id:trigger.id,eventId:event.id,kind:trigger.event?'event':'cron',occurredAt:event.occurredAt,source:trigger.span};
+              }
+              const control=await this.workflow(target,s,owner,inputs,execution,frame,0);
+              turn.entryOutputs=frame.outputs;
+              if(control?.kind==='failed-call')turn.failure=execution.workflow.code;
+              if(control?.kind==='end')s.ended=true;
+              if(control?.kind==='escalate')turn.escalation=control;
+              if(control?.kind==='confirmation')turn.turnOutput=control.reply;
+              else turn.turnOutput={conversationalText:execution.workflow.reply??JSON.stringify(frame.outputs),conversationalTextGenerator:'workflow:'+message.entry.target};
+            } else if(message.entry.kind==='connected') {
+              const frame:any={message,outputs:{},results:[],fragments:[]},execution:any={executed:true,synthesisMode:'LLM',toolRounds:[],workerStateWrites:[]};
+              turn.phases.phase5_execution_synthesis=execution;
+              const control=await this.connectedCall(message.entry.target,s,owner,message.entry.inputs??{},execution,frame,0);
+              turn.entryOutputs=frame.outputs;
+              turn.turnOutput={conversationalText:execution.connection.reply,conversationalTextGenerator:'connected:'+message.entry.target};
+              if(control?.kind==='failed-call')turn.failure=execution.connection.code;
+              if(control?.kind==='end')s.ended=true;
+              if(control?.kind==='escalate')turn.escalation=control;
+            } else {
             assert(message.entry.kind==='action','ENTRY_KIND_UNSUPPORTED');
             const action=this.action(message.entry.target),gating=await this.gating(s);
             assert(gating.availableActions.includes(action.id),'ACTION_NOT_EXPOSED');
+            assert(await schemaMatches((action as any).inputSchema??{type:'object',additionalProperties:false,properties:properties(action.inputs),required:Object.entries(action.inputs).filter(([,v])=>v.required).map(([name])=>name)},message.entry.inputs??{},async()=>false),'ENTRY_INPUT_SCHEMA_INVALID');
             turn.phases.phase4_action_gating=gating;
             const invocation=await this.dispatch(s,owner,action,message.entry.inputs??{});
             turn.phases.phase5_execution_synthesis={executed:true,synthesisMode:'LLM',toolRounds:[{round:1,selectedAction:action.id,argumentsBuiltBy:'worker-from-state',arguments:invocation.arguments,preDispatchGateRecheck:invocation.preDispatchGateRecheck,idempotencyKey:invocation.idempotencyKey,invocation:{function:action.target,result:invocation.result},setBindingsApplied:invocation.setBindingsApplied}],workerStateWrites:[]};
             turn.turnOutput={conversationalText:Object.values(invocation.result.outputs).map(String).join('\n'),conversationalTextGenerator:'model:'+this.provider.provider+':'+this.provider.model};
+            }
           } else await this.normalTurn(s,owner,message,turn);
         }
       } catch(e) {
         const code=(e as Error).message;turn.failure=code;
         turn.turnOutput=this.template(code.includes('BUDGET')?'budget':'failure');
+        if(this.bundle.policy.executionMode==='local-live')turn.turnOutput.conversationalText+=' Failure: '+code;
       }
-      if(this.warnings.length){turn.warnings=[...new Set(this.warnings)];turn.turnOutput.conversationalText=(turn.turnOutput.conversationalText??'')+'\nPartial result — unavailable grounding: '+turn.warnings.join('; ');}
+      if(this.warnings.length){turn.warnings=[...new Set(this.warnings)];turn.turnOutput.conversationalText=(turn.turnOutput.conversationalText??'')+'\nPartial result — failures: '+turn.warnings.join('; ');}
       turn.llmCallsThisTurn=this.calls;turn.modelCalls=this.modelRecords;turn.provider=this.provider.provider;turn.modelId=this.calls?this.provider.model:null;
       if(this.calls) {
         turn.phases.phase2_joint_inference.callRecords=this.modelRecords.filter(r=>r.operation==='infer');
@@ -565,7 +708,59 @@ export class Runtime {
     record.workerStateWrites.push(...mutations);(record.execution??=[]).push({kind:'confirmation-presentation',mutations,action:id,parametersHash:s.pending.argumentsHash});
     await this.store.save(s,owner);return this.template('confirmation',{action:id,parameters:canonical(args)});
   }
+  private async supervisor(s:Session,owner:string,message:any,turn:any) {
+    assert(this.bundle.policy.executionMode==='local-live','LIVE_PLANNING_REQUIRED');
+    const id=this.bundle.nativeProgram!.orchestrator!,native=this.bundle.nativeProgram!.agents[id];
+    await this.nativeTransition(id,s,owner,{});
+    const frame:any={message,outputs:{},results:[],fragments:[...(native.bundleInstructions??[])]};
+    const preparation=await this.nativeSteps(native.instructions,s,owner,turn.phases.phase2_joint_inference,frame);
+    assert(!preparation,'SUPERVISOR_PREPARATION_CONTROL_UNSUPPORTED');
+    const gate=await this.gating(s),tools:NativeTool[]=[];
+    for(const tool of native.tools)if((!tool.condition || (await this.eval(tool.condition.cel,s)).celOutcome==='TRUE') && (tool.kind!=='action' || gate.availableActions.includes(tool.action!)))tools.push(tool);
+    const catalogue=tools.map(tool=>({id:tool.id,description:tool.description,kind:tool.kind,inputs:tool.action?this.action(tool.action).inputs:tool.kind==='workflow'?this.bundle.nativeProgram!.workflows[tool.target!].inputs:tool.kind==='connected'?this.bundle.nativeProgram!.connected[tool.target!].inputs:{},bindings:tool.bindings}));
+    const objective=s.goal?.status==='RUNNING'?s.goal.objective:message.text;
+    const plan=await this.call('plan',{objective,latestRequest:message.text,instructions:frame.fragments,tools:catalogue,simulation:false},s.turn,0);
+    const tasks:any[]=plan.tasks.map((task:any)=>({...task,status:'PENDING'}));
+    assert(tasks.length<=Math.min(12,this.bundle.policy.budgets?.maxToolRounds??12),'TOOL_BUDGET_EXHAUSTED');
+    assert(new Set(tasks.map(t=>t.id)).size===tasks.length,'PLAN_DUPLICATE_TASK');
+    for(const task of tasks){assert(tools.some(tool=>tool.id===task.tool),'PLAN_TOOL_NOT_EXPOSED');assert(task.dependsOn.every((dependency:string)=>dependency!==task.id && tasks.some(t=>t.id===dependency)),'PLAN_DEPENDENCY_NOT_FOUND');}
+    const ordered:any[]=[];
+    while(ordered.length<tasks.length){const next=tasks.find(task=>!ordered.includes(task) && task.dependsOn.every((dependency:string)=>ordered.some(t=>t.id===dependency)));assert(next,'PLAN_DEPENDENCY_CYCLE');ordered.push(next);}
+    s.goal={objective,status:'RUNNING',tasks};await this.store.save(s,owner);
+    turn.phases.phase2_joint_inference={executed:true,operation:'plan',modelId:this.provider.model,plan};
+    turn.phases.phase3_state_transition={executed:true,goal:objective};turn.phases.phase4_action_gating=gate;
+    const execution:any={executed:true,synthesisMode:'LLM',toolRounds:[],workerStateWrites:[],tasks:[]};turn.phases.phase5_execution_synthesis=execution;
+    const resolveInput=(value:any,task:any):any=>{
+      if(value && typeof value==='object' && !Array.isArray(value) && Object.hasOwn(value,'fromTask')){
+        assert(Object.keys(value).every(k=>['fromTask','output'].includes(k)) && task.dependsOn.includes(value.fromTask),'PLAN_UNDECLARED_DEPENDENCY');
+        const dependency=tasks.find(t=>t.id===value.fromTask);assert(dependency?.status==='COMPLETED' && Object.hasOwn(dependency.outputs??{},value.output),'PLAN_OUTPUT_UNAVAILABLE');return clone(dependency.outputs[value.output]);
+      }
+      return Array.isArray(value)?value.map(v=>resolveInput(v,task)):value && typeof value==='object'?Object.fromEntries(Object.entries(value).map(([k,v])=>[k,resolveInput(v,task)])):value;
+    };
+    for(const task of ordered) {
+      const evidence:any={id:task.id,tool:task.tool,dependsOn:task.dependsOn};execution.tasks.push(evidence);
+      if(task.dependsOn.some((dependency:string)=>tasks.find(t=>t.id===dependency).status!=='COMPLETED')){task.status='BLOCKED';evidence.status='BLOCKED';this.warnings.push('task '+task.id+': dependency failed');await this.store.save(s,owner);continue;}
+      try {
+        task.status='RUNNING';await this.store.save(s,owner);
+        const tool=tools.find(tool=>tool.id===task.tool)!,args=resolveInput(task.inputs,task);
+        const child:any={message:{...message,text:task.instruction},outputs:{},results:[],fragments:[]};
+        const control=await this.nativeInvoke(tool,s,owner,args,evidence,child,0);
+        if(control?.kind==='failed-call')throw new Error(evidence.workflow?.code??evidence.connection?.code??'TASK_EXECUTION_FAILED');
+        if(control?.kind==='confirmation'){s.goal.status='AWAITING_CONFIRMATION';turn.turnOutput=control.reply;await this.store.save(s,owner);return;}
+        if(control?.kind==='end'){s.ended=true;s.goal.status='ENDED';turn.turnOutput=this.template('end-session');await this.store.save(s,owner);return;}
+        if(control?.kind==='escalate'){s.goal.status='ESCALATED';turn.escalation=control;turn.turnOutput={conversationalText:'Escalation requested.',conversationalTextGenerator:'supervisor:escalation'};await this.store.save(s,owner);return;}
+        task.status='COMPLETED';task.outputs=clone(child.outputs);evidence.status='COMPLETED';evidence.outputs=clone(child.outputs);
+      } catch(e) {task.status='FAILED';task.code=(e as Error).message;evidence.status='FAILED';evidence.code=task.code;this.warnings.push('task '+task.id+': '+task.code);}
+      await this.store.save(s,owner);
+    }
+    s.goal.status=tasks.every(t=>t.status==='COMPLETED')?'COMPLETED':'PARTIAL';
+    const results=tasks.map(({id,status,outputs,code})=>({id,status,outputs:outputs??{},code:code??null,provenance:'live'}));
+    const response=await this.synthesis({utterance:message.text,objective,instructions:frame.fragments,results,facts:{},tools:[],simulation:false},s,0,async value=>{assert(typeof value.reply==='string' && this.grounded(value.reply,{},results),'UNGROUNDED_REPLY');});
+    turn.turnOutput={conversationalText:response.reply,conversationalTextGenerator:'model:'+this.provider.provider+':'+this.provider.model};
+    await this.store.save(s,owner);
+  }
   private async normalTurn(s:Session,owner:string,message:any,turn:any) {
+    if(this.bundle.nativeProgram?.orchestrator)return this.supervisor(s,owner,message,turn);
     let agent=this.bundle.policy.subagents.find(a=>a.id===s.activeSubagent)!;
     await this.steps(agent.before,s,owner,turn.phases.phase1_intercept);
     const nativeFrame:any={outputs:{},fragments:[],results:[],message};
@@ -694,7 +889,7 @@ export class Runtime {
       if(frame.control?.kind==='escalate'){const completed=clone(turn.phases);await this.intercept(s,owner,'handoff',turn);for(const key of phases)turn.phases[key]=completed[key];p5.semanticEscalation=turn.phases.intercept_procedure;delete turn.phases.intercept_procedure;}
       else if(frame.control?.kind==='confirmation')turn.turnOutput=frame.control.reply;
       else if(frame.control?.kind==='end'){assert(this.bundle.policy.templates['end-session'],'END_SESSION_TEMPLATE_REQUIRED');s.ended=true;turn.turnOutput=this.template('end-session');}
-      else turn.turnOutput={conversationalText:frame.reply??'',conversationalTextGenerator:'model:'+this.provider.provider+':'+this.provider.model,reasoning:'Native Agent Script synthesis',conversationalTextProvenance:'mock'};
+      else turn.turnOutput={conversationalText:frame.reply??'',conversationalTextGenerator:'model:'+this.provider.provider+':'+this.provider.model,reasoning:'Native Agent Script synthesis',conversationalTextProvenance:this.bundle.policy.executionMode==='local-live'?'live':'mock'};
       return;
     }
     await this.steps(agent.instructions,s,owner,p5);
@@ -704,14 +899,14 @@ export class Runtime {
       const activeTopic=this.bundle.policy.topics.find(t=>t.id===s.activeTopic)!;
       const facts=Object.fromEntries(activeTopic.visible.filter(name=>this.bundle.policy.variables[name]?.tier>0).map(name=>[name,{value:s.variables[name],source:s.provenance[name]}]));
       const tools=gating.availableActions.map(id=>{const a=this.action(id);return {id,inputs:a.inputs,bindings:a.bindings};});
-      const reply=await this.synthesis({utterance:message.text,sourcePolicies:this.sourcePolicies(s),instructions:activeTopic.instructions,facts,results:groundedResults,tools,history:s.history,language:inference.flags.language,simulation:true},s,round,async reply=>{
+      const reply=await this.synthesis({utterance:message.text,sourcePolicies:this.sourcePolicies(s),instructions:activeTopic.instructions,facts,results:groundedResults,tools,history:s.history,language:inference.flags.language,simulation:this.bundle.policy.executionMode!=='local-live'},s,round,async reply=>{
         if(reply.reply!==undefined){assert(this.grounded(reply.reply,facts,groundedResults),'UNGROUNDED_REPLY');return;}
         assert(gating.availableActions.includes(reply.action),'ACTION_NOT_EXPOSED');
         await this.validateArguments(this.action(reply.action),s,reply.arguments??{});
       });
       if(reply.reply!==undefined) {
         assert(this.grounded(reply.reply,facts,groundedResults),'UNGROUNDED_REPLY');
-        turn.turnOutput={conversationalText:reply.reply,conversationalTextGenerator:'model:'+this.provider.provider+':'+this.provider.model,reasoning:'Grounded synthesis',conversationalTextProvenance:'mock'};break;
+        turn.turnOutput={conversationalText:reply.reply,conversationalTextGenerator:'model:'+this.provider.provider+':'+this.provider.model,reasoning:'Grounded synthesis',conversationalTextProvenance:this.bundle.policy.executionMode==='local-live'?'live':'mock'};break;
       }
       assert(round<Math.min(2,this.bundle.policy.budgets?.maxToolRounds??2),'TOOL_BUDGET_EXHAUSTED');
       assert(gating.availableActions.includes(reply.action),'ACTION_NOT_EXPOSED');
@@ -762,7 +957,7 @@ export class Runtime {
     const stateWrite=Object.values<any>(facts).some(f=>f.source?.writer==='model');
     if(/\b(refunded|issued|completed|created|updated)\b/i.test(text) && !results.length && !stateWrite)return false;
     if(/\b(refunded|refund issued)\b/i.test(text) && !results.some(r=>r.actionClass==='A'))return false;
-    if(results.length && !/simulat/i.test(text))return false;
+    if(results.length && this.bundle.policy.executionMode!=='local-live' && !/simulat/i.test(text))return false;
     return text.length<=8000;
   }
   private decision(turn:any,s:Session) {
@@ -772,7 +967,7 @@ export class Runtime {
     const scan=(v:any)=>{
       if(Array.isArray(v)){v.forEach(scan);return;}if(!v||typeof v!=='object')return;
       if(v.celRule && v.celOutcome)evaluations.push({ruleHash:this.store.token(v.celRule),outcome:v.celOutcome,snapshotVersion:v.snapshotVersion??null,errorCode:v.errorCode??null,durationUs:v.durationUs??null,action:v.action??null,status:v.status??null,workerChecks:v.workerChecks??[]});
-      if(v.idempotencyKey)invocations.push({action:v.action??v.selectedAction??null,key:v.idempotencyKey,status:v.result?.status??v.invocation?.result?.status??v.result?.transferStatus??null,provenance:'simulated-mock'});
+      if(v.idempotencyKey)invocations.push({action:v.action??v.selectedAction??null,key:v.idempotencyKey,status:v.result?.status??v.invocation?.result?.status??v.result?.transferStatus??null,provenance:this.bundle.policy.executionMode??'simulated-mock'});
       if((v.variable||v.target)&&Object.hasOwn(v,'newValue')) {const name=v.variable??v.target;mutations.push({variable:name,tier:this.bundle.policy.variables[name]?.tier??null,writer:v.writer??v.logicUsed??null});}
       for(const [key,child] of Object.entries(v))if(!['clientInput','conversationalText','newValue','outputs','arguments','evidence','value'].includes(key))scan(child);
     };scan(turn.phases);

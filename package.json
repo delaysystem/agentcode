@@ -1,6 +1,6 @@
 {
   "name": "agentcode",
-  "version": "0.2.3",
+  "version": "0.4.0",
   "private": true,
   "scripts": {
     "deploy": "wrangler deploy",
@@ -12,7 +12,11 @@
     "simulator:harness": "./start-harness.mjs",
     "test:hosted": "bun test/hosted.ts",
     "test:simulator": "bun test test/simulator.test.ts test/providers.test.ts test/corpus-conversations.test.ts",
-    "typecheck:simulator": "tsc --project cli/tsconfig.json"
+    "typecheck:simulator": "tsc --project cli/tsconfig.json",
+    "test:live": "bun test/live-prompts.ts && bun test/live-workflows.ts && bun test/live-connections.ts && bun test/live-bundles.ts && bun test/live-supervisor.ts && bun test/live-triggers.ts && bun test/live-cli.ts && bun test/live-contracts.ts && bun test/live-escalation.ts && bun test/live-prompt-versions.ts",
+    "agentcode:test": "bun tester.ts",
+    "typecheck:tester": "tsc --project tsconfig.tester.json",
+    "test:tester": "bun test/live-source-setup.ts && bun test/live-tester.ts && bun test/live-tester-terminal.ts"
   },
   "devDependencies": {
     "@cloudflare/vitest-plugin": "^1.0.0",

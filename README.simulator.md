@@ -1,5 +1,9 @@
 # Local Workers simulator
 
+For a setup wizard, saved profiles, JSON conversations and terminal chat starting from an agent file, use [the agent file tester](README.tester.md).
+
+Compiler 0.3.0 also supports live prompt templates, workflows, orchestration, bundles, connected Workers and event/cron entry points. See [Live execution](README.live.md) for contracts, commands and real-environment verification. Recompile earlier bundles for IR version 2.
+
 Run commands from the repository root. Bun is terminal/file transport and launches Wrangler. Compilation, interpretation, reasoning, CEL RPC, ledger validation, encryption, and SQLite persistence execute in local Workers. Wrangler uses its supported Node host to start workerd; the launcher has no HTTP server or database implementation. Nothing here deploys a Worker or invokes Salesforce mutations.
 
 ## Install and run
@@ -43,7 +47,7 @@ The simulator starts both Workers on `127.0.0.1`, with an ephemeral harness secr
 
 `policy.json` is explicit simulation metadata, not inferred permission. It declares variable types, defaults, tiers and writers; topic extraction/visibility; subagent/action intersection; action schemas/bindings/assurance; source confirmation policy; interrupts, templates, budgets and retention. Class A source-silent confirmation defaults to required. Explicit legacy confirmation flags are preserved. Confirmation affirmations must be declared as normalized phrases in `provider.confirmationAffirmations`; a model flag alone cannot authorize dispatch.
 
-The fixtures are explicitly synthetic. Action registries require `mode: simulated-mock`, a seed, exact target URIs and declared output/fault fixtures. Missing targets, schemas or fixtures reject. There is no real action dispatcher. Model extraction cannot write verified/authentication variables. Action outputs undergo schema and writer checks before committing; ownership checks precede disclosure. Money uses integer minor units.
+The fixtures are explicitly synthetic. Simulation action registries require `mode: simulated-mock`, a seed, exact target URIs and declared output/fault fixtures. Missing targets, schemas or fixtures reject. Live prompt execution uses the separate `local-live` mode. Model extraction cannot write verified/authentication variables. Action outputs undergo schema and writer checks before committing; ownership checks precede disclosure. Money uses integer minor units.
 
 Persistence uses local D1 SQLite, tenant/subject/message HMAC identifiers, per-session leases, transactional version checks, encrypted dedup responses and action intents. Live state is bounded at 256 KB; encrypted completed turns are stored separately and checked for sequence and closure when loaded. Content uses tenant-scoped subject keys wrapped with the environment key. Exports and inspection write content-free access logs. Subject erasure removes active content and its subject key while preserving the decision chain; exported files and external backups have their own retention scope. Uncertain interrupted intents never redispatch automatically. Idle expiry defaults to 24 hours, absolute expiry to seven days, content retention to 30 days (configurable downward), and content-free traces to 13 calendar months. Cleanup runs on local state access; there is no background cloud schedule.
 
@@ -119,10 +123,10 @@ Use the actual context subject when erasing; tenant and subject are always expli
 
 ## Departures and verification limits
 
-Legacy planners resolve BotVersion links, topics, functions and schemas, including source-format metadata extensions. Natural-language policy stays in reasoning inputs; only explicit expressions compile to CEL. Unknown API versions, missing security metadata and unsupported connected-agent constructs fail with diagnostics. Einstein returns `EINSTEIN_ENGINE_NOT_IMPLEMENTED` as requested.
+Legacy planners resolve BotVersion links, topics, functions and schemas, including source-format metadata extensions. Natural-language policy stays in reasoning inputs; only explicit expressions compile to CEL. Unknown API versions, missing security metadata and unsupported constructs fail with diagnostics. Einstein returns `EINSTEIN_ENGINE_NOT_IMPLEMENTED` as requested.
 
 n-cel WASM/RPC replaces the original CEL JavaScript proposal. Regex programs warm before the measured lifecycle because n-cel includes cold WASM initialization in evaluation timing; measured evaluations still fail closed above five milliseconds. Hosted model selection is explicit configuration. Grounding checks structured amount/date/reference evidence and consequential success claims; it does not certify arbitrary factual prose.
 
-The original ledger schema remains unchanged. New native execution and held-operation evidence use the schema's extensible phase records; held operations appear as dropped from the canonical commit stream and retain their held lifecycle in phase evidence and the summary. Completed encrypted turns stay separate from bounded live state. Old root-key payloads remain readable for local migration; their pre-migration copies do not gain subject-key erasure retroactively.
+The ledger schema accepts additive local-live execution and provenance values. New native execution and held-operation evidence use the schema's extensible phase records; held operations appear as dropped from the canonical commit stream and retain their held lifecycle in phase evidence and the summary. Completed encrypted turns stay separate from bounded live state. Old root-key payloads remain readable for local migration; their pre-migration copies do not gain subject-key erasure retroactively.
 
 A real hosted Nemotron greeting test passed, including extraction, grounded synthesis and an independent encrypted SQLite state check. This narrow acceptance check does not establish general model quality. No recorded Salesforce session was supplied; verified Salesforce runtime parity remains unclaimed. No public API, panel integration or cloud deployment is included. Repository sync requires a configured Git remote.

@@ -1,0 +1,18 @@
+system:
+  instructions: "Only describe observed database facts."
+actions:
+  Status:
+    target: "prompt://Runtime_Status"
+    outputs:
+      text: string
+workflows:
+  inspect:
+    inputs:
+      question: string
+        is_required: True
+    outputs:
+      summary: string
+        is_required: True
+    procedure:
+      run @actions.Status
+        set @outputs.summary = @outputs.text
