@@ -21,7 +21,9 @@ const bundleResult=await api('/api/sessions/'+sessionId+'/bundle');
 assert.equal(bundleResult.response.status,200);
 const target=bundleResult.data.policy.subagents.find((agent:any)=>agent.topics.includes(selected));
 assert.ok(target&&target.id!==active,'The real model must have selected a topic owned by another subagent.');
-assert.ok(bundleResult.data.nativeProgram.agents[active]?.tools.some((tool:any)=>tool.kind==='transition'&&tool.target===target.id),'The source must declare a transition to the selected subagent.');
+const activeRoute=bundleResult.data.nativeProgram.agents[active]?.tools.some((tool:any)=>tool.kind==='transition'&&tool.target===target.id);
+const entryId=bundleResult.data.nativeProgram.start,entryRoute=bundleResult.data.nativeProgram.agents[entryId]?.tools.some((tool:any)=>tool.kind==='transition'&&tool.target===target.id);
+assert.ok(activeRoute||entryRoute,'The active agent or source entry agent must declare a transition to the selected subagent.');
 const session=await api('/api/sessions/'+sessionId);
 assert.equal(session.data.mockWait,true,'The live session must pause before action output.');
 assert.equal(session.data.bundle.actionMode,'console','The test must not execute an action result.');
@@ -34,6 +36,7 @@ assert.equal(turn.failure,undefined,turn.failure);
 assert.equal(turn.phases.phase4_action_gating.executed,true,'A clear cross-agent topic must proceed past ambiguity handling.');
 assert.equal(turn.phases.phase5_execution_synthesis.executed,true,'The selected agent must receive the request.');
 assert.ok(turn.executionTrace.steps.some((step:any)=>step.kind==='tool'&&step.name==='transition '+target.id&&step.status==='SUCCESS'),'The declared source transition must run.');
+if(!activeRoute)assert.equal(turn.phases.phase3_state_transition.routedThrough?.via,entryId,'The source entry agent must route topics that the active agent cannot reach.');
 
 const saved=await api('/api/sessions/'+sessionId);
 assert.match(saved.data.workerSession,/^[a-f0-9-]{36}$/i);

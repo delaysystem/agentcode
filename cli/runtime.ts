@@ -1156,7 +1156,20 @@ export class Runtime {
     if(!topic)ambiguous=true;
     if(topic && !agent.topics.includes(topic.id)) {
       const destination=this.bundle.policy.subagents.find(candidate=>candidate.topics.includes(topic.id));
-      if(!destination || !this.nativeAgent(s)?.tools.some(tool=>tool.kind==='transition'&&tool.target===destination.id))ambiguous=true;
+      const canTransition=async(native:any,target?:string)=>{
+        for(const tool of native?.tools??[])if(tool.kind==='transition'&&(!target||tool.target===target)&&(!tool.condition||(await this.eval(tool.condition.cel,s)).celOutcome==='TRUE'))return true;
+        return false;
+      };
+      if(!destination)ambiguous=true;
+      else if(!(await canTransition(this.nativeAgent(s),destination.id))) {
+        const entryId=this.bundle.nativeProgram?.start,entry=this.bundle.nativeProgram?.agents[entryId??''];
+        if(!entry || !(await canTransition(entry)))ambiguous=true;
+        else {
+          const router=this.bundle.policy.subagents.find(candidate=>candidate.id===entryId),routerTopic=this.bundle.policy.topics.find(candidate=>router?.topics.includes(candidate.id));
+          if(!router||!routerTopic)ambiguous=true;
+          else {phase3.routedThrough={from:agent.id,via:router.id,to:destination.id};s.activeSubagent=router.id;s.activeTopic=routerTopic.id;}
+        }
+      }
     }
     let changed=false;
     const allow=!ambiguous && topic ? topic : this.bundle.policy.topics.find(t=>t.id===s.activeTopic)!;
