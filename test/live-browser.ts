@@ -172,10 +172,15 @@ async function verifyTracePanels(evaluate:(expression:string)=>Promise<any>,unti
   await evaluate(`[...${article}.querySelectorAll('summary')].find(s=>s.querySelector('.sectiontitle')?.textContent==='Execution trace').click()`);
   await until(article+".querySelectorAll('.trace-row').length>1");
   const count=await evaluate(article+".querySelectorAll('.trace-row').length");
+  assert.ok(await evaluate(`[...${article}.querySelectorAll('.trace-row .trace-select')].some(button=>button.textContent.trim()==='Agent reasoning')`),'Agent steps must be visible by default.');
+  assert.ok(await evaluate(`[...${article}.querySelectorAll('.trace-row .trace-select')].some(button=>button.textContent.trim()==='Model infer')`),'Children of Agent steps must be visible by default.');
+  assert.equal(await evaluate(article+".querySelectorAll('[data-kind=\"model-attempt\"]').length"),0,'Non-Agent descendants must start collapsed.');
   await evaluate(article+".querySelector('.trace-toggle').click()");
   assert.equal(await evaluate(article+".querySelectorAll('.trace-row').length"),1,'Collapsing the root must hide its descendants.');
   await evaluate(article+".querySelector('.trace-toggle').click()");
   assert.equal(await evaluate(article+".querySelectorAll('.trace-row').length"),count);
+  await evaluate(article+".querySelector('[data-kind=\"model\"] .trace-toggle').click()");
+  await until(article+".querySelectorAll('[data-kind=\"model-attempt\"]').length>0");
   await evaluate(article+".querySelector('[data-kind=\"model-attempt\"] .trace-select').click()");
   assert.equal(await evaluate(panel+".querySelectorAll('details[open]').length"),0,'A newly selected step starts with hidden payloads.');
   await evaluate(`[...${panel}.querySelectorAll('summary')].find(s=>s.querySelector('.sectiontitle')?.textContent==='Input').click()`);

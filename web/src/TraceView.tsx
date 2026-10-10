@@ -7,7 +7,11 @@ const ms=(value:number)=>value>=1000?(value/1000).toFixed(2)+'s':value.toFixed(v
 /** The core supplies spans, hierarchy, timing and payload references; this component only renders. */
 export function TraceView(props:{turn:any}) {
   const trace=():ExecutionTrace|undefined=>props.turn.executionTrace;
-  const [selected,setSelected]=createSignal(0),[hidden,setHidden]=createSignal<Set<number>>(new Set());
+  const initiallyCollapsed=()=>{
+    const steps=trace()?.steps??[],agents=new Set(steps.filter(item=>item.name.startsWith('Agent')).map(item=>item.id));
+    return new Set(steps.flatMap(item=>item.parentId!==null&&!agents.has(item.parentId)?[item.parentId]:[]));
+  };
+  const [selected,setSelected]=createSignal(0),[hidden,setHidden]=createSignal<Set<number>>(initiallyCollapsed());
   const step=createMemo(()=>trace()?.steps.find(item=>item.id===selected())??trace()?.steps[0]);
   const parents=createMemo(()=>new Set(trace()?.steps.map(item=>item.parentId)));
   const payload=(id:number|undefined)=>trace()?traceValue(trace()!,props.turn,id):null;
