@@ -1,4 +1,4 @@
-import { assert, clone, hash } from './common.ts';
+import { assert, canonical, clone, hash } from './common.ts';
 import type { Session } from './store.ts';
 
 export interface PendingAction {
@@ -36,6 +36,7 @@ export interface ExecutionRecord {
 export class Execution {
   private cursor = 0;
   private depth = 0;
+  private lastReplayModel?:{value:any;state:ReturnType<typeof executionState>};
   replaying: boolean;
   constructor(readonly record: ExecutionRecord, private s: Session, private meter: { read(): any; restore(value: any): void }, private pending?: PendingAction) {
     this.replaying = !!pending;
@@ -48,11 +49,23 @@ export class Execution {
   async run<T>(operation: string, input: unknown, execute: () => Promise<T>): Promise<T> {
     if (this.depth) return execute();
     const key = operation + ':' + hash(input);
+    if(this.replaying&&this.pending?.operation===key) {
+      while(this.record.entries[this.cursor]&&this.record.entries[this.cursor].key!==key) {
+        const skipped=this.record.entries[this.cursor];
+        const repeated=skipped?.key.startsWith('model:')&&skipped.error===undefined&&this.lastReplayModel!==undefined
+          &&canonical(skipped.value)===canonical(this.lastReplayModel.value)
+          &&canonical(skipped.state)===canonical(this.lastReplayModel.state)
+          &&canonical(executionState(this.s))===canonical(this.lastReplayModel.state);
+        assert(repeated,'CONTINUATION_EXECUTION_MISMATCH');
+        this.cursor++;this.meter.restore(clone(skipped.meter));
+      }
+    }
     const entry = this.record.entries[this.cursor++];
     if (entry) {
       assert(this.replaying && entry.key === key, 'CONTINUATION_EXECUTION_MISMATCH');
       this.restore(entry.state); this.meter.restore(clone(entry.meter));
       if (entry.error) throw new Error(entry.error);
+      if(entry.key.startsWith('model:'))this.lastReplayModel={value:clone(entry.value),state:clone(entry.state)};
       return clone(entry.value);
     }
     if (this.replaying) {

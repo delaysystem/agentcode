@@ -28,6 +28,7 @@
     "test:dates": "bun test/live-date-grounding.ts",
     "test:agentforce-input": "bun test/live-agentforce-input.ts",
     "test:web": "bun test/live-web-session.ts --browser",
+    "test:web-corpus": "bun test/live-web-agent-corpus.ts",
     "test:reasoning-schema-live": "bun test/reasoning-schema-live.ts",
     "test:output-schema-toggle-live": "bun test/output-schema-toggle-live.ts",
     "test:continuations": "bun test/live-continuations.ts",

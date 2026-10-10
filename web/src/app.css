@@ -12,6 +12,11 @@ h1 { font-size: 20px; margin: 0 0 4px; font-weight: 650; }
 /* setup */
 .setup { max-width: 640px; margin: 48px auto; padding: 24px; background: var(--panel); border: 1px solid var(--line); border-radius: 6px; }
 .setup label { display: block; margin: 10px 0; font-size: 13px; color: var(--dim); }
+.linked-setup { margin: 16px 0; padding: 12px; border: 1px solid var(--line); border-radius: 4px; }
+.linked-setup h2 { margin: 0 0 4px; font-size: 15px; }
+.linked-field { display: block; margin: 12px 0 !important; }
+.linked-field small { display: block; color: var(--dim); font-size: 11px; overflow-wrap: anywhere; }
+.linked-empty { display: flex; align-items: center; gap: 6px; margin-top: 6px; font-size: 12px; }
 .grid { display: grid; grid-template-columns: 1fr 1fr; gap: 0 12px; }
 .textin, select { width: 100%; margin-top: 4px; padding: 8px 10px; background: var(--bg); color: var(--ink); border: 1px solid var(--line); border-radius: 4px; font: inherit; }
 .btn { padding: 8px 14px; background: var(--panel); color: var(--ink); border: 1px solid var(--line); border-radius: 4px; cursor: pointer; font: inherit; }

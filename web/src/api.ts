@@ -1,4 +1,4 @@
-import type { CreateSessionInput, SessionPatch, SessionSnapshot, SessionUpdate, TurnsPage } from '../contracts';
+import type { CreateSessionInput, SessionPatch, SessionSnapshot, SessionUpdate, SourceSetup, TurnsPage } from '../contracts';
 export const isTransportError = (message:string) => message.startsWith('BACKEND_UNREACHABLE') || message.startsWith('BACKEND_TRUNCATED');
 export async function api<T>(path: string, init?: RequestInit):Promise<T> {
   let response: Response;
@@ -14,6 +14,7 @@ export async function api<T>(path: string, init?: RequestInit):Promise<T> {
   return body as T;
 }
 export const listSources = (): Promise<{ sources: string[] }> => api('/api/sources');
+export const getSourceSetup = (source:string): Promise<SourceSetup> => api('/api/source-setup?source='+encodeURIComponent(source));
 export const createSession = (input: CreateSessionInput): Promise<SessionUpdate> => api('/api/sessions', { method: 'POST', body: JSON.stringify(input) });
 export const sendMessage = (id: string, message: {id:string;text:string;retryOf?:string}): Promise<SessionUpdate> => api('/api/sessions/' + id + '/messages', { method: 'POST', body: JSON.stringify(message) });
 export const closeSession = (id: string): Promise<any> => api('/api/sessions/' + id, { method: 'DELETE' });

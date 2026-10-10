@@ -43,21 +43,58 @@ async function cmd(env: WebEnv, name: string, input: any) {
   return executeCommand('/' + name, input, simEnv(env));
 }
 
+function sourceMetadata(found:(typeof SOURCES)[number]) {
+  const metadata=Object.fromEntries(Object.entries(FILES).filter(([path])=>path===found.file||path.startsWith(found.root+'/')));
+  const localNames=new Set(Object.keys(metadata).map(path=>path.split('/').at(-1)));
+  for(const [path,content] of Object.entries(PROMPT_FILES[found.id.split('/')[0]]??{}))if(!localNames.has(path.split('/').at(-1)))metadata[found.root+'/_promptTemplates/'+path]=content;
+  return metadata;
+}
+const parseOptions={sourcePreference:'auto',decodeBase64:true,warningsAsErrors:false};
+async function describeSource(env:WebEnv,found:(typeof SOURCES)[number],policy:any,actionMode?:string) {
+  return cmd(env,'describe-source',{source:found.file,metadataRoot:found.root,metadata:sourceMetadata(found),policy,parseOptions,...(actionMode?{actionMode}:{})});
+}
+function linkedContext(variables:Record<string,any>,supplied:unknown) {
+  assert(supplied===undefined||supplied!==null&&typeof supplied==='object'&&!Array.isArray(supplied),'LINKED_CONTEXT_INVALID');
+  const definitions=Object.entries(variables).filter(([,variable])=>variable.kind==='linked');
+  const sources=new Set(definitions.map(([name,variable])=>variable.linkedTo||name));
+  const values=(supplied??{}) as Record<string,unknown>;
+  assert(Object.keys(values).every(name=>sources.has(name)),'LINKED_CONTEXT_UNKNOWN');
+  const parsed:Record<string,unknown>={};
+  for(const [name,variable] of definitions) {
+    const source=variable.linkedTo||name;
+    if(!Object.hasOwn(values,source)) {
+      if(variable.default!==undefined)parsed[source]=variable.default;
+      else throw new Error('LINKED_BINDING_OR_DEFAULT_INVALID:'+name);
+      continue;
+    }
+    const value=values[source];
+    if(value===null){parsed[source]=null;continue;}
+    if(typeof value!=='string'){parsed[source]=value;continue;}
+    if(variable.type==='boolean') {
+      assert(value==='true'||value==='false','LINKED_CONTEXT_INVALID:'+name);
+      parsed[source]=value==='true';
+    } else if(['number','integer','money','basis-points'].includes(variable.type)) {
+      const number=Number(value);assert(Number.isFinite(number),'LINKED_CONTEXT_INVALID:'+name);parsed[source]=number;
+    } else if(variable.type==='object'||variable.type.startsWith('list')) {
+      try{parsed[source]=JSON.parse(value);}catch{throw new Error('LINKED_CONTEXT_INVALID:'+name);}
+    } else parsed[source]=value;
+  }
+  return parsed;
+}
+
 async function createSession(env: WebEnv, input: any) {
   const t0 = Date.now(), id = crypto.randomUUID();
   const found = SOURCES.find(s => s.id === String(input?.source ?? ''));
   if (!found) throw new Error('SOURCE_NOT_BUNDLED: ' + String(input?.source ?? '') + ' (run web:corpora to refresh)');
   if (!/^[a-f0-9]{64}$/i.test(env.AGENTCODE_STATE_KEY ?? '')) throw new Error('AGENTCODE_STATE_KEY_REQUIRED_32_BYTE_HEX: configure agentcode/.dev.vars');
-  const metadata = Object.fromEntries(Object.entries(FILES).filter(([p]) => p === found.file || p.startsWith(found.root + '/')));
-  const localNames=new Set(Object.keys(metadata).map(path=>path.split('/').at(-1)));
-  for(const [path,content] of Object.entries(PROMPT_FILES[found.id.split('/')[0]]??{}))if(!localNames.has(path.split('/').at(-1)))metadata[found.root+'/_promptTemplates/'+path]=content;
+  const metadata=sourceMetadata(found);
   let policy = found.policy ? structuredClone(found.policy) : undefined;
   const actionMode = input?.actionMode ?? (policy ? (policy.actionMode === 'console' ? 'console' : 'live') : 'auto');
   if (!['auto', 'console', 'live'].includes(actionMode)) throw new Error('ACTION_MODE_INVALID');
   if (policy && (policy.executionMode !== 'local-live' || !['workers-ai', 'google'].includes(policy.provider?.kind) || policy.synthetic !== (policy.actionMode === 'console'))) throw new Error('LIVE_POLICY_REQUIRED');
   if (policy && (actionMode === 'console') !== (policy.actionMode === 'console')) throw new Error('ACTION_MODE_POLICY_MISMATCH');
   try {
-    const description = await cmd(env, 'describe-source', { source: found.file, metadataRoot: found.root, metadata, policy, parseOptions: { sourcePreference: 'auto', decodeBase64: true, warningsAsErrors: false }, actionMode });
+    const description = await describeSource(env,found,policy,actionMode);
     if (!description.description) throw new Error('SOURCE_PARSE_REJECTED');
     console.log('[web] ' + id + ' describe-source ok ' + (Date.now() - t0) + 'ms');
     policy ??= description.policy;
@@ -71,7 +108,7 @@ async function createSession(env: WebEnv, input: any) {
       subject: String(input?.subject ?? 'web-tester'),
       channel: String(input?.channel ?? 'web'),
       timeZone: validateTimeZone(String(input?.timeZone ?? 'UTC')),
-      initialVariables: {} as Record<string, any>, linked: {} as Record<string, any>, promptContext: {} as Record<string, any>,
+      initialVariables: {} as Record<string, any>, linked: linkedContext(description.description.variables,input?.linked), promptContext: {} as Record<string, any>,
     };
     if (!context.subject || !context.channel) throw new Error('SUBJECT_AND_CHANNEL_REQUIRED');
     const compiled = await cmd(env, 'compile', { source: found.file, metadataRoot: found.root, metadata, policy, parseOptions: { sourcePreference: 'auto', decodeBase64: true, warningsAsErrors: false } });
@@ -114,6 +151,16 @@ export default {
     if(origin && origin!==url.origin)return failure(new Error('FORBIDDEN_ORIGIN'),403);
     try {
       if(path==='/api/sources' && request.method==='GET')return json({sources:SOURCES.map(s=>s.id)});
+      if(path==='/api/source-setup' && request.method==='GET') {
+        const id=url.searchParams.get('source')??'',found=SOURCES.find(s=>s.id===id);
+        if(!found)return failure(new Error('SOURCE_NOT_BUNDLED:'+id),404);
+        const actionMode=url.searchParams.get('actionMode')??'auto';
+        assert(['auto','console','live'].includes(actionMode),'ACTION_MODE_INVALID');
+        const result=await describeSource(env,found,found.policy?structuredClone(found.policy):undefined,actionMode);
+        if(!result.description)throw new Error('SOURCE_PARSE_REJECTED');
+        const linkedVariables=Object.entries<any>(result.description.variables).filter(([,variable])=>variable.kind==='linked').map(([name,variable])=>({name,linkedTo:variable.linkedTo||name,type:variable.type,description:variable.description??'',hasDefault:variable.default!==undefined}));
+        return json({source:id,format:result.description.format,policyError:result.policyError,hasBundledPolicy:!!found.policy,preferredActionMode:found.policy?.actionMode??(result.description.format==='legacyxml'?'console':'auto'),linkedVariables,actionNames:Object.keys(result.description.actions)});
+      }
       if(path==='/api/sessions' && request.method==='POST')return json(await createSession(env,await body(request)));
       const match=path.match(/^\/api\/sessions\/([0-9a-f-]{36})(?:\/(messages|turns|inspect|report|bundle|continuations))?$/);
       if(match) {

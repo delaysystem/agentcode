@@ -29,7 +29,7 @@ const inferValid=ajv.compile(inferenceSchema),synthesisValid=ajv.compile(synthes
 export const phases=['phase1_intercept','phase2_joint_inference','phase3_state_transition','phase4_action_gating','phase5_execution_synthesis'];
 const skip=(reason:string)=>({executed:false,reason});
 export function validValue(v: Variable,value: any): boolean {
-  if(value===null && v.kind==='mutable' && v.default===undefined)return true;
+  if(value===null)return v.kind==='linked'||v.kind==='mutable' && v.default===undefined;
   if (v.type==='string' && (typeof value!=='string' || value.length>4000)) return false;
   if (v.type==='boolean' && typeof value!=='boolean') return false;
   if (['number','integer','money','basis-points'].includes(v.type) && (!Number.isSafeInteger(value) || (v.min!==undefined && value<v.min) || (v.max!==undefined && value>v.max))) return false;
@@ -446,7 +446,8 @@ export class Runtime {
     for(const [name,v] of Object.entries(this.bundle.policy.variables)) {
       const override=Object.hasOwn(context.initialVariables??{},name);
       assert(!override || v.kind==='mutable' && v.tier>=2 && name!=='message_counter','INITIAL_VARIABLE_OVERRIDE_DENIED:'+name);
-      const value=v.kind==='linked'?context.linked?.[v.linkedTo??name]:override?context.initialVariables[name]:v.default;
+      const binding=v.kind==='linked'?context.linked?.[v.linkedTo??name]:undefined;
+      const value=v.kind==='linked'?(binding===undefined?v.default:binding):override?context.initialVariables[name]:v.default;
       const uninitialized=!override && v.kind==='mutable' && value===undefined;
       assert(uninitialized || value!==undefined && validValue(v,value),'LINKED_BINDING_OR_DEFAULT_INVALID:'+name);
       variables[name]=clone(uninitialized?null:value);provenance[name]={tier:v.tier,writer:uninitialized?'unset':v.kind==='linked'||override?'context':'default',mode:this.bundle.policy.executionMode,turn:0};

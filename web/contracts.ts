@@ -2,8 +2,10 @@ import type { PendingAction } from '../cli/execution';
 
 export interface CreateSessionInput {
   source: string; tenant: string; subject: string; channel: string; timeZone: string;
-  actionMode: 'auto'|'console'|'live'; mockWait: boolean;
+  actionMode: 'auto'|'console'|'live'; mockWait: boolean; linked?: Record<string, unknown>;
 }
+export interface LinkedVariable { name:string; linkedTo:string; type:string; description:string; hasDefault:boolean }
+export interface SourceSetup { source:string; format?:string; policyError?:string|null; hasBundledPolicy?:boolean; preferredActionMode?:'auto'|'console'|'live'; linkedVariables:LinkedVariable[]; actionNames?:string[] }
 export interface TurnEntry { turn: any; thinking: string[] }
 export interface SessionSnapshot {
   id: string; workerSession: string; revision: number;
