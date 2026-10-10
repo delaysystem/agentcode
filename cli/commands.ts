@@ -51,7 +51,7 @@ export async function executeCommand(operation:string,input:any,env:RuntimeEnv):
       await store.cleanup();
       const compact=async(sessionId:string,turns:any[],initTurn?:any)=>{
         const s=await store.load(input.tenant,sessionId);
-        return {sessionId,turns,...(initTurn?{initTurn}:{}),...sessionView(s)};
+        return {sessionId,turns,...(initTurn?{initTurn}:{}),...sessionView(s,input.bundle)};
       };
       if(operation==='/continue') {
         assert(input.tenant && input.resume && typeof input.pendingId==='string','CONTINUATION_REQUIRED');
@@ -111,7 +111,7 @@ export async function executeCommand(operation:string,input:any,env:RuntimeEnv):
           assert(!s.ended,'SESSION_ENDED');
           if(hasWait){assert(!s.working?.awaiting || input.mockWait===true,'SESSION_AWAITING_STUB');s.mockWait=input.mockWait;}
           if(hasExtraOutputKeys)s.allowExtraOutputKeys=input.allowExtraOutputKeys;
-          await store.save(s,owner);return sessionView(s);
+          await store.save(s,owner);return sessionView(s,input.bundle);
         } finally {await store.release(input.tenant,input.resume,owner);}
       }
       if(operation==='/run') {

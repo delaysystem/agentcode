@@ -1,6 +1,6 @@
 import { isNamedMap } from '@agentscript/language';
 import { assert, type Policy } from './common.ts';
-import { normalizeActionSchema, suppliedAgentforceProfile } from './agentforce-input.ts';
+import { normalizeActionSchema, normalizedLightningType, suppliedAgentforceProfile } from './agentforce-input.ts';
 const entries=(v:any):[string,any][]=>!v?[]:isNamedMap(v)?[...v]:Object.entries(v).filter(([k])=>!k.startsWith('__'));
 const emit=(v:any)=>v?.__emit?.({indent:0})??v?.name??'';
 function literal(v:any):any {
@@ -12,7 +12,7 @@ function literal(v:any):any {
   return undefined;
 }
 const fields=(v:any,outputs=false)=>Object.fromEntries(entries(v).map(([name,f])=>{
-  const source=emit(f.type),type=source==='id'?'string':source.startsWith('list[')?'array':source;
+  const source=normalizedLightningType(f.properties?.complex_data_type_name?.value)??emit(f.type),type=source==='id'?'string':source.startsWith('list[')?'array':source;
   const item=source.match(/^list\[(string|number|boolean|object)\]$/)?.[1];
   return [name,{type,...(item?{items:{type:item}}:{}),required:f.properties?.is_required?.value===true,...(outputs&&f.properties?.is_displayable?.value===true&&f.properties?.filter_from_agent?.value!==true?{visible:true}:{})}];
 }));

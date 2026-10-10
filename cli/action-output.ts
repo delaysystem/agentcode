@@ -1,12 +1,16 @@
 import { assert } from './common.ts';
 import { schemaMatches } from './schema.ts';
+import { normalizedLightningType } from './agentforce-input.ts';
 import type { Action } from './common.ts';
 import type { Cel } from './cel.ts';
 
 export function outputSchema(action: Partial<Action>) {
   return (action as any).outputSchema ?? {
     type: 'object', additionalProperties: false,
-    properties: Object.fromEntries(Object.entries(action.outputs ?? {}).map(([name, { required, visible, ...field }]) => [name, field])),
+    properties: Object.fromEntries(Object.entries(action.outputs ?? {}).map(([name, { required, visible, ...field }]) => {
+      const type=normalizedLightningType((action as any).sourceContract?.outputs?.[name]?.properties?.complex_data_type_name?.value);
+      return [name,{...field,...(type?{type}:{})}];
+    })),
     required: Object.entries(action.outputs ?? {}).filter(([, field]) => field.required).map(([name]) => name),
   };
 }

@@ -15,6 +15,8 @@ try {
   const described=await harness.command('describe-source',{source,metadataRoot:root,metadata,actionMode:'console'});
   assert.equal(described.policyError,null,described.policyError);
   assert.ok(described.policy);
+  assert.equal(described.description.actions.AnswerQuestionsWithKnowledge.outputs.knowledgeSummary.type,'string');
+  assert.equal(described.policy.actions.AnswerQuestionsWithKnowledge.outputs.knowledgeSummary.type,'string');
   assert.equal(described.policy.variables.authenticationKey.kind,'mutable');
   assert.equal(Object.hasOwn(described.policy.variables.authenticationKey,'default'),false);
   const compiled=await harness.command('compile',{source,metadataRoot:root,metadata,policy:described.policy});

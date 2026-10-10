@@ -23,7 +23,7 @@ async function getSession(env:WebEnv,id:string):Promise<Session> {
 }
 async function snapshot(env:WebEnv,session:Session):Promise<SessionSnapshot> {
   const s=await state(env).load(session.tenant,session.workerSession);
-  return {id:session.id,workerSession:session.workerSession,bundle:describeBundle(session.bundle),...sessionView(s)};
+  return {id:session.id,workerSession:session.workerSession,bundle:describeBundle(session.bundle),...sessionView(s,session.bundle)};
 }
 const localCel = {
   precompile: (source: string, id?: string) => Promise.resolve(precompileCel(source, id)),

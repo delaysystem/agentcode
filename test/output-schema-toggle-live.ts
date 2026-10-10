@@ -10,6 +10,7 @@ const request=async(path:string,body?:any)=>{
 };
 const snapshot=await request(''),pending=snapshot.value.pendingAction;
 if(!snapshot.ok||snapshot.value.bundle?.actionMode!=='console'||snapshot.value.mockWait!==true||!pending)throw new Error('SESSION_MUST_BE_PAUSED_AT_A_CONSOLE_ACTION');
+if(pending.action==='AnswerQuestionsWithKnowledge'&&pending.outputSchema?.properties?.knowledgeSummary?.type!=='string')throw new Error('RICH_TEXT_OUTPUT_TYPE_NOT_RESOLVED');
 const outputs=await Bun.file(outputFile).json() as Record<string,unknown>;
 if(!outputs||typeof outputs!=='object'||Array.isArray(outputs))throw new Error('REAL_ACTION_OUTPUT_MUST_BE_AN_OBJECT');
 const declared=new Set(Object.keys(pending.outputSchema?.properties??{}));

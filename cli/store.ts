@@ -1,5 +1,6 @@
 import { createHmac, randomBytes } from 'node:crypto';
-import { assert, canonical, hash } from './common.ts';
+import { assert, canonical, hash, type Bundle } from './common.ts';
+import { outputSchema } from './action-output.ts';
 
 async function gzip(value:unknown) {
   const stream=new Blob([canonical(value)]).stream().pipeThrough(new CompressionStream('gzip'));
@@ -26,10 +27,13 @@ export interface Session {
   traceCount?:number; ended?:boolean;
   traceOffset?:number;
 }
-export function sessionView(s:Session) {
+export function sessionView(s:Session,bundle?:Bundle) {
   const sessionStatus=s.working?.awaiting?'AWAITING_STUB' as const:s.ended?'ENDED' as const:'OPEN' as const;
   const last=s.trace.at(-1);
-  return {revision:s.version,sessionStatus,pendingAction:s.working?.awaiting??null,turnCount:s.traceCount??s.trace.length,mockWait:s.mockWait===true,allowExtraOutputKeys:s.allowExtraOutputKeys===true,summary:{sessionStatus,outcome:s.working?.awaiting?'AWAITING_STUB':last?.failure?'FAILED':last?.warnings?.length?'COMPLETED_WITH_WARNINGS':'COMPLETED',provider:s.reasoning?.provider,model:s.reasoning?.model}};
+  const pending=s.working?.awaiting;
+  const action=pending?.kind==='action'?bundle?.policy.actions[pending.action]:undefined;
+  const pendingAction=pending&&action?{...pending,outputSchema:outputSchema(action)}:pending??null;
+  return {revision:s.version,sessionStatus,pendingAction,turnCount:s.traceCount??s.trace.length,mockWait:s.mockWait===true,allowExtraOutputKeys:s.allowExtraOutputKeys===true,summary:{sessionStatus,outcome:s.working?.awaiting?'AWAITING_STUB':last?.failure?'FAILED':last?.warnings?.length?'COMPLETED_WITH_WARNINGS':'COMPLETED',provider:s.reasoning?.provider,model:s.reasoning?.model}};
 }
 export class Store {
   private key: CryptoKey|null = null;

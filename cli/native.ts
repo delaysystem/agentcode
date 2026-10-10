@@ -1,5 +1,6 @@
 import { isNamedMap } from '@agentscript/language';
 import { assert, canonical, type Policy, type Span } from './common.ts';
+import { normalizedLightningType } from './agentforce-input.ts';
 import { parseCron } from './triggers.ts';
 
 export interface NativeExpression { cel:string; original:string; span:Span }
@@ -132,7 +133,7 @@ export class NativeCompiler {
     const policy=this.policy.actions[id];
     for(const direction of ['inputs','outputs'] as const)for(const [name,field] of entries(declaration[direction])) {
       const contract=policy[direction]?.[name];assert(contract,'SOURCE_ACTION_FIELD_POLICY_REQUIRED:'+id+'.'+name);
-      const type=emit(field.type);
+      const type=normalizedLightningType(field.properties?.complex_data_type_name?.value)??emit(field.type);
       const mapped=type==='id'?'string':type==='number'?'number':type.startsWith('list[')?'array':type;
       assert(contract.type===mapped || mapped==='number' && contract.type==='integer','SOURCE_ACTION_FIELD_TYPE_MISMATCH:'+id+'.'+name);
       if(direction==='inputs' && field.properties?.is_required?.value===true)assert(contract.required===true,'SOURCE_ACTION_REQUIRED_INPUT_MISMATCH:'+id+'.'+name);

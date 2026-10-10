@@ -40,6 +40,11 @@ export function normalizeActionSchema(schema:any,definitions:Record<string,any>=
   if(result.$defs)for(const value of Object.values(result.$defs))walk(value);
   return result;
 }
+export function normalizedLightningType(name:unknown,definitions:Record<string,any>={}):string|undefined {
+  if(typeof name!=='string')return undefined;
+  const type=normalizeActionSchema({'lightning:type':name},definitions).type;
+  return typeof type==='string'?type:undefined;
+}
 export function actionFunction(bundle:Bundle,id:string) {
   const a:any=bundle.policy.actions[id];assert(a,'ACTION_NOT_FOUND');
   const schema=(fields:any)=>({type:'object',additionalProperties:false,properties:Object.fromEntries(Object.entries<any>(fields).map(([n,{required,visible,...f}])=>[n,f])),required:Object.entries<any>(fields).filter(([,f])=>f.required).map(([n])=>n)});
