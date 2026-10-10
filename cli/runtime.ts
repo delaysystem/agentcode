@@ -213,10 +213,13 @@ export class Runtime {
     assert(result.success && (result.execution_time_us??0)<=5000,'SOURCE_EXPRESSION_EVALUATION_FAILED');
     return result.value;
   }
-  private async nativeBindings(bindings:any,s:Session,model:any,outputs:any={}) {
+  private async nativeBindings(bindings:any,s:Session,model:any,outputs:any={},fields:Record<string,any>={}) {
     const values:any={};
     for(const [name,b] of Object.entries<any>(bindings)) {
-      if(b.model) {assert(Object.hasOwn(model,name),'ARGUMENT_REQUIRED:'+name);values[name]=model[name];}
+      if(b.model) {
+        if(!Object.hasOwn(model,name) && (b.optional===true || fields[name]?.required===false))continue;
+        assert(Object.hasOwn(model,name),'ARGUMENT_REQUIRED:'+name);values[name]=model[name];
+      }
       else if(b.variable)values[name]=s.variables[b.variable];
       else if(Object.hasOwn(b,'literal'))values[name]=b.literal;
       else values[name]=await this.nativeValue(b.expression,s,outputs);
@@ -341,8 +344,8 @@ export class Runtime {
   private async nativeInvoke(tool:NativeTool,s:Session,owner:string,model:any,record:any,frame:any,depth=0):Promise<any> {
     assert(depth<16,'DELEGATION_DEPTH_BUDGET');
     if(tool.condition){record.availability=await this.eval(tool.condition.cel,s);assert(record.availability.celOutcome==='TRUE','SOURCE_TOOL_NOT_AVAILABLE');}
-    const values=await this.nativeBindings(tool.bindings,s,model,this.scope(frame));
-    const fields=tool.kind==='workflow'?this.bundle.nativeProgram!.workflows[tool.target!].inputs:tool.kind==='connected'?this.bundle.nativeProgram!.connected[tool.target!].inputs:null;
+    const fields=tool.kind==='action'?this.action(tool.action!).inputs:tool.kind==='workflow'?this.bundle.nativeProgram!.workflows[tool.target!].inputs:tool.kind==='connected'?this.bundle.nativeProgram!.connected[tool.target!].inputs:null;
+    const values=await this.nativeBindings(tool.bindings,s,model,this.scope(frame),fields??undefined);
     if(fields)assert(Object.keys(model).every(name=>Object.hasOwn(fields,name)),'SOURCE_TOOL_ARGUMENT_UNDECLARED');
     if(fields)for(const name of Object.keys(fields))if(!Object.hasOwn(tool.bindings,name) && Object.hasOwn(model,name))values[name]=model[name];
     if(tool.kind==='connected') {
@@ -427,7 +430,7 @@ export class Runtime {
             assert(tools.some(t=>t.id===reply.action),'ACTION_NOT_EXPOSED');
             const tool=native.tools.find(t=>t.id===reply.action)!;
             if(tool.kind==='action'){
-              const base=this.action(tool.action!);const values=await this.nativeBindings(tool.bindings,s,reply.arguments??{},frame.outputs);
+              const base=this.action(tool.action!);const values=await this.nativeBindings(tool.bindings,s,reply.arguments??{},frame.outputs,base.inputs);
               await this.validateArguments({...base,bindings:{...base.bindings,...Object.fromEntries(Object.entries(values).map(([name,value])=>[name,{literal:value}]))}},s,{});
             }
           } catch(e) {(record.synthesisDecisions??=[]).push({round,kind:'rejected',action:reply.action??'(reply)',arguments:clone(reply.arguments??(reply.reply!==undefined?{reply:reply.reply}:{})),rejectionCode:(e as Error).message});throw e;}
