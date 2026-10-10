@@ -7,7 +7,6 @@ import { assert } from '../cli/common.ts';
 import { readBounded } from '../cli/prompts.ts';
 import type { SessionSnapshot, SessionUpdate } from './contracts.ts';
 import { executeCommand } from '../cli/commands.ts';
-import { formatThinking } from '../cli/thinking.ts';
 import { GEMINI_3_5_FLASH_LITE_MODEL } from '../cli/providers.ts';
 import { validateTimeZone } from '../cli/time-context.ts';
 import { evaluateCel, precompileCel } from '../../n-cel/src/index.ts';
@@ -137,17 +136,17 @@ async function createSession(env: WebEnv, input: any) {
     const result = await cmd(env, 'run', { ...request, resume: undefined, messages: [], ...(input?.mockWait === true ? { mockWait: true } : {}) });
     if (result.summary.outcome === 'FAILED') throw new Error('SESSION_INIT_FAILED');
     console.log('[web] ' + id + ' session-init ok ' + (Date.now() - t0) + 'ms');
-    const turn = result.initTurn, thinking = formatThinking(turn, bundle.policy, { verbose: true });
+    const turn = result.initTurn;
     const session:Session={id,bundle,tenant,context,request,workerSession:result.sessionId};
     await state(env).register(id,tenant,result.sessionId,{request});
-    return {...await snapshot(env,session),turn,thinking};
+    return {...await snapshot(env,session),turn};
   } catch (e) { console.log('[web] ' + id + ' create FAILED ' + (e instanceof Error ? e.message : String(e))); throw e; }
 }
 const describeBundle = (bundle: any) => ({ source: bundle.source, actions: Object.keys(bundle.policy.actions), subagents: (bundle.policy.subagents ?? []).map((s: any) => s.id), topics: (bundle.policy.topics ?? []).map((t: any) => t.id), actionMode: bundle.policy.actionMode, provider: bundle.policy.provider });
 async function update(env:WebEnv,session:Session,result:any):Promise<SessionUpdate> {
   const turn=result.turns?.at(-1)??result.initTurn;
   const {turns,initTurn,sessionId,...view}=result;
-  return {id:session.id,workerSession:session.workerSession,bundle:describeBundle(session.bundle),...view,...(turn?{turn,thinking:formatThinking(turn,session.bundle.policy,{verbose:true})}:{})};
+  return {id:session.id,workerSession:session.workerSession,bundle:describeBundle(session.bundle),...view,...(turn?{turn}:{})};
 }
 async function body(request:Request) {
   assert(request.headers.get('content-type')?.includes('application/json'),'CONTENT_TYPE_INVALID');
@@ -184,7 +183,7 @@ export default {
           const after=action==='report'?-1:Number(url.searchParams.get('after')??-1);
           const result=await cmd(env,'turns',{tenant:session.tenant,resume:session.workerSession,after});
           if(action==='report')return download('full-turns.json',result.turns);
-          return json({...await snapshot(env,session),...result,turns:result.turns.map((turn:any)=>({turn,thinking:formatThinking(turn,session.bundle.policy,{verbose:true})}))});
+          return json({...await snapshot(env,session),...result,turns:result.turns.map((turn:any)=>({turn}))});
         }
         if(request.method==='GET' && action==='bundle')return download('bundle.json',session.bundle);
         if(request.method==='GET' && action==='inspect')return json(await cmd(env,'inspect',{tenant:session.tenant,sessionId:session.workerSession}));

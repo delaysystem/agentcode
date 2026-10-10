@@ -7,6 +7,7 @@ import { createHmac } from 'node:crypto';
 import { gunzipSync } from 'node:zlib';
 import { strict as assert } from 'node:assert';
 import { Harness, read, write } from '../launcher.ts';
+import { assertTrace } from './trace-check.ts';
 
 export async function prepareLive() {
   const project=resolve(import.meta.dir,'..');
@@ -68,20 +69,21 @@ async function main() {
     const result=await live.harness.command('run',{bundle:compiled.bundle,tenant:live.tenant,context:live.context,actions:{mode:'local-live'},messages:[{id:crypto.randomUUID(),text:'Report my runtime status.',entry:{kind:'action',target:'Status',inputs:{}}}]});
     const turn=result.turns[0];assert.equal(turn.failure,undefined);assert.ok(turn.turnOutput.conversationalText.includes('-')||turn.turnOutput.conversationalText.includes('•'));
     assert.equal(turn.modelCalls[0].template.evidence[0].status,'SUCCESS');assert.ok(turn.modelCalls[0].usage.inputTokens>0);
-    const persisted=await independentSession(live,result.sessionId);assert.equal(persisted.variables.message_counter,1);
+    assertTrace(turn);
+    const persisted=await independentSession(live,result.sessionId);assert.equal(persisted.variables.message_counter,1);assertTrace(persisted.trace.at(-1));
     assert.equal(persisted.trace.at(-1).modelCalls[0].template.version,'published-1');
     const duplicate=await live.harness.command('run',{bundle:compiled.bundle,tenant:live.tenant,context:live.context,actions:{mode:'local-live'},resume:result.sessionId,messages:[{id:crypto.randomUUID(),text:'Reject undeclared inputs.',entry:{kind:'action',target:'Status',inputs:{unknown:true}}}]});
     assert.equal(duplicate.turns[0].failure,'ENTRY_INPUT_SCHEMA_INVALID');
-    const rejected=await independentSession(live,result.sessionId);assert.equal(rejected.variables.message_counter,2);assert.equal(rejected.trace.at(-1).llmCallsThisTurn,0);
+    const rejected=await independentSession(live,result.sessionId);assert.equal(rejected.variables.message_counter,2);assert.equal(rejected.trace.at(-1).llmCallsThisTurn,0);assertTrace(rejected.trace.at(-1));
     delete live.policy.resolvers['d1://runtime-status'];
     const partialBundle=await live.harness.command('compile',{source:live.source,metadataRoot:live.root,metadata:live.metadata,policy:live.policy});assert.ok(partialBundle.bundle);
     const partial=await live.harness.command('run',{bundle:partialBundle.bundle,tenant:live.tenant,context:live.context,actions:{mode:'local-live'},messages:[{id:crypto.randomUUID(),text:'Report available runtime facts.',entry:{kind:'action',target:'Status',inputs:{}}}]});
-    assert.equal(partial.turns[0].failure,undefined);assert.ok(partial.turns[0].turnOutput.conversationalText.includes('LIVE_TARGET_NOT_FOUND'));
+    assert.equal(partial.turns[0].failure,undefined);assert.ok(partial.turns[0].warnings.some((warning:string)=>warning.includes('LIVE_TARGET_NOT_FOUND')));assertTrace(partial.turns[0]);
     assert.equal((await independentSession(live,partial.sessionId)).trace.at(-1).warnings.length,2);
     live.policy.failOnGroundingError=true;
     const strictBundle=await live.harness.command('compile',{source:live.source,metadataRoot:live.root,metadata:live.metadata,policy:live.policy});assert.ok(strictBundle.bundle);
     const strict=await live.harness.command('run',{bundle:strictBundle.bundle,tenant:live.tenant,context:live.context,actions:{mode:'local-live'},messages:[{id:crypto.randomUUID(),text:'Report runtime facts strictly.',entry:{kind:'action',target:'Status',inputs:{}}}]});
-    assert.ok(strict.turns[0].failure.startsWith('PROMPT_GROUNDING_FAILED:'));assert.equal(strict.turns[0].llmCallsThisTurn,0);
+    assert.ok(strict.turns[0].failure.startsWith('PROMPT_GROUNDING_FAILED:'));assert.equal(strict.turns[0].llmCallsThisTurn,0);assertTrace(strict.turns[0]);
     assert.ok((await independentSession(live,strict.sessionId)).trace.at(-1).failure.startsWith('PROMPT_GROUNDING_FAILED:'));
     await write(live.out,'evidence.json',{session:result.sessionId,reply:turn.turnOutput.conversationalText,modelCalls:turn.modelCalls,persistedCounter:persisted.variables.message_counter});
     console.log('Live D1 grounding + hosted prompt generation + independent encrypted state verification passed. '+live.out);

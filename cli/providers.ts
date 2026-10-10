@@ -1,13 +1,14 @@
 import { assert } from './common.ts';
 export type ModelOperation='infer'|'synthesize'|'plan';
-export interface ReasoningProvider { provider: string; model: string; call(operation: ModelOperation,input: any, turn: number,round: number): Promise<any>; lastUsage?:{inputTokens:number;outputTokens:number}|null; lastExchange?:{parameters:any;raw:any}|null }
+export interface ModelExchange {parameters:any;raw:any;transport?:{request:any;response:any;status:number|null}}
+export interface ReasoningProvider { provider: string; model: string; call(operation: ModelOperation,input: any, turn: number,round: number): Promise<any>; lastUsage?:{inputTokens:number;outputTokens:number}|null; lastExchange?:ModelExchange|null }
 export const WORKERS_AI_MODEL='@cf/nvidia/nemotron-3-120b-a12b';
 abstract class JsonReasoningProvider implements ReasoningProvider {
   abstract provider:string;
   abstract readonly model:string;
   protected abstract request(parameters:any):Promise<any>;
   lastUsage:{inputTokens:number;outputTokens:number}|null=null;
-  lastExchange:{parameters:any;raw:any}|null=null;
+  lastExchange:ModelExchange|null=null;
   async call(operation: ModelOperation,input: any) {
     const toolChoice=operation==='synthesize' && (input.tools?.length??0)>0;
     const schema=operation==='plan'?hostedPlanSchema:operation==='infer' ? hostedInferenceSchema : toolChoice ? hostedToolChoiceSchema : hostedReplySchema;
@@ -38,8 +39,9 @@ abstract class JsonReasoningProvider implements ReasoningProvider {
     };
     let timer:ReturnType<typeof setTimeout>|undefined;
     const timeout=new Promise<never>((_,reject)=>{timer=setTimeout(()=>reject(new Error('PROVIDER_TIMEOUT')),60000);});
+    this.lastExchange={parameters,raw:null};
     try {data=await Promise.race([this.request(parameters),timeout]);}catch(e){
-      this.lastExchange={parameters,raw:null};
+      this.lastExchange={...this.lastExchange,parameters,raw:null};
       if(e instanceof Error && /^GOOGLE_[A-Z_0-9]+$/.test(e.message))throw e;
       const error=e as {name?:string;status?:number;code?:string|number;message?:string};
       if(error.message==='PROVIDER_TIMEOUT' || error.name==="TimeoutError" || /^(3007|3008):/.test(error.message??""))throw new Error("PROVIDER_TIMEOUT");
@@ -58,7 +60,7 @@ abstract class JsonReasoningProvider implements ReasoningProvider {
       throw new Error(`WORKERS_AI_CALL_FAILED_${kind}${category?'_'+category.toUpperCase():''}`);
     }
     finally{clearTimeout(timer);}
-    this.lastExchange={parameters,raw:data};
+    this.lastExchange={...this.lastExchange,parameters,raw:data};
     assert(data && typeof data==="object","WORKERS_AI_RESPONSE_INVALID");
     assert(!(data instanceof Response),'WORKERS_AI_UNEXPECTED_HTTP_RESPONSE');
     const usage=data.usage;
@@ -99,10 +101,13 @@ export class GoogleProvider extends JsonReasoningProvider {
     const systemInstruction=parameters.messages.filter((m:any)=>m.role==='system').map((m:any)=>m.content).join('\n\n');
     const contents=parameters.messages.filter((m:any)=>m.role!=='system').map((m:any)=>({role:m.role==='assistant'?'model':'user',parts:[{text:m.content}]}));
     const body={systemInstruction:{parts:[{text:systemInstruction+'\nRequired JSON response schema: '+JSON.stringify(schema)}]},contents,generationConfig:{temperature:toolChoice?0:parameters.temperature,maxOutputTokens:parameters.max_completion_tokens,thinkingConfig:{thinkingLevel:'minimal'}}};
+    const transport={request:body,response:null as any,status:null as number|null};
+    if(this.lastExchange)this.lastExchange.transport=transport;
     let response:Response;
     try{response=await this.ai!.gateway(this.gatewayId).run({provider:'google-ai-studio',endpoint:'v1beta/models/'+this.model+':generateContent',headers:{'x-goog-api-key':this.apiKey!,'Content-Type':'application/json'},query:body},{gateway:{id:this.gatewayId,skipCache:true,collectLog:false},signal:AbortSignal.timeout(60000)});}catch(e){throw new Error((e as Error).name==='TimeoutError'?'GOOGLE_TIMEOUT':'GOOGLE_GATEWAY_NETWORK_ERROR');}
-    if(!response.ok){const failure=await response.json().catch(()=>null) as any;const message=String(failure?.error?.message??'');const category=/country|location|region/i.test(message)?'_LOCATION_RESTRICTED':/leaked/i.test(message)?'_KEY_REVOKED':/API.?key|referer|referrer/i.test(message)?'_KEY_RESTRICTED':/schema|responseMimeType|responseJsonSchema/i.test(message)?'_SCHEMA_REJECTED':/system.?instruction/i.test(message)?'_SYSTEM_INSTRUCTION_REJECTED':'';throw new Error('GOOGLE_HTTP_'+response.status+category);}
-    const data=await response.json() as any,candidate=data.candidates?.[0];
+    transport.status=response.status;
+    if(!response.ok){const failure=await response.json().catch(()=>null) as any;transport.response=failure;const message=String(failure?.error?.message??'');const category=/country|location|region/i.test(message)?'_LOCATION_RESTRICTED':/leaked/i.test(message)?'_KEY_REVOKED':/API.?key|referer|referrer/i.test(message)?'_KEY_RESTRICTED':/schema|responseMimeType|responseJsonSchema/i.test(message)?'_SCHEMA_REJECTED':/system.?instruction/i.test(message)?'_SYSTEM_INSTRUCTION_REJECTED':'';throw new Error('GOOGLE_HTTP_'+response.status+category);}
+    const data=await response.json() as any,candidate=data.candidates?.[0];transport.response=data;
     if(candidate?.finishReason!=='STOP') {
       const reason=candidate?.finishReason??data.promptFeedback?.blockReason??(!candidate?'NO_CANDIDATE':'MISSING_FINISH_REASON');
       throw new Error('GOOGLE_GENERATION_INCOMPLETE_'+(/^[A-Z_0-9]+$/.test(reason)?reason:'UNKNOWN'));

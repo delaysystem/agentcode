@@ -14,10 +14,10 @@ bun run web        # corpora + UI build + D1 migrate, then wrangler dev
 ```
 
 Then open http://127.0.0.1:3107/ in a browser, pick an agent source, start a
-session, chat. Each turn shows: thinking trace, action calls with the AI's
-full arguments JSON, raw AI exchange (exact prompt in, raw response out),
-model calls with full request JSON (`agentforce`/`tools` collapsed, click to
-expand), CEL gating tables, raw turn JSON.
+session, chat. Each turn has a collapsed execution trace: nested runtime
+steps, latency bars, statuses, and independently expandable inputs and outputs.
+Model attempts include the actual request and raw provider response. Raw turn
+JSON remains available separately.
 
 Individual steps (run automatically by `preweb`):
 
@@ -30,7 +30,7 @@ Individual steps (run automatically by `preweb`):
 
 - `GET /api/sources` — bundled agent sources
 - `POST /api/sessions` — `{source, tenant?, subject?, channel?, timeZone?, actionMode?}` → session + init turn
-- `POST /api/sessions/:id/messages` — `{text}` → turn + thinking
+- `POST /api/sessions/:id/messages` — `{text}` → turn with execution trace
 - `GET /api/sessions/:id/turns` — all turns so far
 - `GET /api/sessions/:id/report` — full-turns.json download
 - `GET /api/sessions/:id/bundle` — bundle.json download
@@ -39,11 +39,13 @@ Individual steps (run automatically by `preweb`):
 
 ## Limits
 
-- Local development only (`wrangler dev`, never deployed): sessions live in
-  isolate memory, so restarting dev — or any file save that triggers a reload
-  — drops open sessions (state rows remain in the local D1).
+- Local development only (`wrangler dev`, never deployed). Encrypted sessions,
+  registrations and execution traces survive restarts in local D1.
 - All web sessions share one local D1 (`agentcode-simulation`); rows are
   isolated by tenant/session keys.
 - No auth: loopback only.
-- The CLI tester (`tester.ts`) is unchanged and still backs the scripted gates.
-  `formatThinking` lives in `cli/thinking.ts`, shared by both.
+- The core records every runtime operation as nested spans with durations and
+  input/output references. Each turn's Execution trace starts collapsed, including
+  failed turns. Input and Output panels open independently. Model attempts retain
+  the exact provider exchange; credentials are redacted. Older turns without
+  recorded spans retain their Raw turn JSON. CLI text output remains available.

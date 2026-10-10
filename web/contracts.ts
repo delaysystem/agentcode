@@ -1,4 +1,5 @@
 import type { PendingAction } from '../cli/execution';
+import type { ExecutionTrace } from '../cli/trace';
 
 export interface CreateSessionInput {
   source: string; tenant: string; subject: string; channel: string; timeZone: string;
@@ -6,7 +7,8 @@ export interface CreateSessionInput {
 }
 export interface LinkedVariable { name:string; linkedTo:string; type:string; description:string; hasDefault:boolean }
 export interface SourceSetup { source:string; format?:string; policyError?:string|null; hasBundledPolicy?:boolean; preferredActionMode?:'auto'|'console'|'live'; linkedVariables:LinkedVariable[]; actionNames?:string[] }
-export interface TurnEntry { turn: any; thinking: string[] }
+export interface TracedTurn { executionTrace?:ExecutionTrace; [key:string]:any }
+export interface TurnEntry { turn: TracedTurn }
 export interface SessionSnapshot {
   id: string; workerSession: string; revision: number;
   sessionStatus: 'OPEN'|'ENDED'|'AWAITING_STUB';
@@ -16,6 +18,6 @@ export interface SessionSnapshot {
   mockWait: boolean;
   allowExtraOutputKeys: boolean;
 }
-export interface SessionUpdate extends SessionSnapshot { turn?: any; thinking?: string[] }
+export interface SessionUpdate extends SessionSnapshot { turn?: TracedTurn }
 export interface TurnsPage extends SessionSnapshot { turns: TurnEntry[]; cursor: number }
 export interface SessionPatch { mockWait?: boolean; allowExtraOutputKeys?: boolean }

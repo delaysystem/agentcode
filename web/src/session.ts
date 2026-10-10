@@ -16,7 +16,7 @@ export function useSession() {
   const apply=(data:SessionUpdate|TurnsPage)=>{
     if(session()?.id===data.id && session()!.revision>data.revision)return;
     setSession(data);
-    const updates='turns' in data?data.turns:data.turn?[{turn:data.turn,thinking:data.thinking??[]}]:[];
+    const updates='turns' in data?data.turns:data.turn?[{turn:data.turn}]:[];
     for(const entry of updates){const id=String(entry.turn.turnId);setEntries(id,reconcile(entry));}
     setOrder(Object.keys(entries).sort((a,b)=>Number(a)-Number(b)));
   };

@@ -9,6 +9,7 @@ import { schemaMatches, ungroundedValues } from './schema.ts';
 import type { NativeExpression, NativeStep, NativeTool } from './native.ts';
 import { LiveServices, mergePromptContext, missingPromptContext, promptBodyMergeReferences, promptMergeIsStructured, promptContextOutputSchema, providerOutputSchema, renderPrompt } from './prompts.ts';
 import { turnClock, validateTimeZone, relativeDate } from './time-context.ts';
+import { TraceRecorder } from './trace.ts';
 
 type VerbatimMergeRequirement={value:string;fallback:'repair'|'append';visibility:'natural'|'internal'};
 function mergeRequirements(results:any[]):VerbatimMergeRequirement[] {
@@ -51,6 +52,7 @@ export function modelRetryDelayMs(code:string,attempt:number):number|null {
   return attempt===0?250:1000;
 }
 export class Runtime {
+  private trace=new TraceRecorder();
   private evaluations=0;
   private calls=0;
   private started=0;
@@ -65,11 +67,13 @@ export class Runtime {
   private meter() { return {evaluations:this.evaluations,calls:this.calls,modelRecords:this.modelRecords,dispatched:this.dispatched,financialDispatches:this.financialDispatches,warnings:this.warnings}; }
   private restoreMeter(m:any) {this.evaluations=m.evaluations;this.calls=m.calls;this.modelRecords.push(...m.modelRecords);this.dispatched=m.dispatched;this.financialDispatches=m.financialDispatches;this.warnings=m.warnings;}
   private begin(s:Session,message:any,turn:any,pending?:PendingAction) {
+    const previous=pending?clone(turn):undefined;
+    this.trace.begin(turn);
     if(!pending && this.bundle.policy.actionMode!=='console'){this.clock=this.started;return;}
     const record=s.working.execution??={base:executionState(s),initialTurn:clone(turn),message:clone(message),clock:this.started,elapsed:0,entries:[]};
     this.clock=record.clock;
     this.execution=new Execution(record,s,{read:()=>this.meter(),restore:m=>this.restoreMeter(m)},pending);
-    if(pending){this.started=Date.now()-record.elapsed;s.working.turn=clone(record.initialTurn);}
+    if(pending){this.started=Date.now()-record.elapsed;s.working.turn=clone(record.initialTurn);this.trace.begin(s.working.turn,previous);}
   }
   private async save(s:Session,owner:string,extra?:Parameters<Store['save']>[2]) {
     if(!this.execution?.replaying)await this.store.save(s,owner,extra);
@@ -80,6 +84,7 @@ export class Runtime {
     turn.status='AWAITING_STUB';turn.pendingAction=error.pending;
     turn.llmCallsThisTurn=this.calls;turn.modelCalls=clone(this.modelRecords);turn.stateAfter=this.snapshot(s);
     turn.turnOutput={conversationalText:'The agent is waiting for an action result.',conversationalTextGenerator:'action-result'};
+    this.trace.finish(turn,'WAITING');
     await this.store.save(s,owner);
     return turn;
   }
@@ -122,6 +127,46 @@ export class Runtime {
     assert((bundle.policy.actionMode==='console')===(fixtures?.actionMode==='console'),'ACTION_MODE_MISMATCH');
     const {bundleHash,...content}=bundle; assert(hash(content)===bundleHash,'BUNDLE_INTEGRITY_FAILED');
     assert(bundle.celEngine===cel.version,'CEL_ENGINE_VERSION_MISMATCH');
+    this.traceMethods();
+  }
+  /** One instrumentation boundary for both source interpreters and all execution paths. */
+  private traceMethods() {
+    type Spec={kind:string;name:(a:any[])=>string;input:(a:any[])=>unknown;output?:(a:any[],value:any)=>unknown};
+    const state=(s:Session)=>({subagent:s.activeSubagent,topic:s.activeTopic,variables:s.variables});
+    const specs={
+      eval:{kind:'condition',name:()=> 'Evaluate CEL condition',input:([source,s,outputs])=>({expression:source,variables:s.variables,outputs})},
+      nativeValue:{kind:'expression',name:()=> 'Evaluate expression',input:([expression,s,outputs])=>({expression,variables:s.variables,outputs})},
+      write:{kind:'state',name:([,name])=>'Set '+name,input:([s,name,value,writer])=>({variable:name,previousValue:s.variables[name],value,writer}),output:([s,name])=>({variable:name,value:s.variables[name],provenance:s.provenance[name]})},
+      template:{kind:'template',name:([id])=>'Render '+id,input:([id,slots])=>({template:id,slots})},
+      route:{kind:'routing',name:()=> 'Route agent',input:([s])=>state(s)},
+      gate:{kind:'gate',name:([a])=>'Check '+a.id,input:([a,s,init])=>({action:a.id,condition:a.gate,...state(s),init})},
+      gating:{kind:'gate',name:()=> 'Discover available actions',input:([s])=>state(s)},
+      nativeBindings:{kind:'binding',name:()=> 'Resolve tool inputs',input:([bindings,s,model,outputs])=>({bindings,variables:s.variables,model,outputs})},
+      arguments:{kind:'binding',name:([a])=>'Build '+a.id+' inputs',input:([a,s,model])=>({bindings:a.bindings,variables:s.variables,model})},
+      contract:{kind:'validation',name:([,,code])=>code.replace(/_INVALID$/,'').replaceAll('_',' ').toLowerCase(),input:([fields,value])=>({fields,value}),output:()=>({valid:true})},
+      workflow:{kind:'workflow',name:([target])=>'Workflow '+target,input:([target,,,values])=>({target,inputs:values}),output:([,,,,record])=>record.workflow},
+      connectedCall:{kind:'agent',name:([target])=>'Connected agent '+target,input:([target,,,values])=>({target,inputs:values}),output:([,,,,record])=>record.connection},
+      nativeTransition:{kind:'routing',name:([target])=>'Transition to '+target,input:([target,s])=>({target,from:s.activeSubagent,topic:s.activeTopic}),output:([,,,record])=>record},
+      nativeInvoke:{kind:'tool',name:([tool])=>tool.kind+' '+(tool.target??tool.action??''),input:([tool,, ,model])=>({tool,model}),output:([,,,,record,frame],control)=>({control,outputs:frame.outputs,returned:frame.returned,invocation:record.invocation})},
+      nativeSynthesis:{kind:'agent',name:([s])=>'Agent '+s.activeSubagent,input:([s,,message])=>({message:message.text,...state(s)}),output:([,,,,frame])=>({reply:frame.reply,outputs:frame.outputs,control:frame.control})},
+      normalTurn:{kind:'reasoning',name:()=> 'Agent reasoning',input:([s,,message])=>({message:message.text,...state(s)}),output:([,,,turn])=>turn.turnOutput},
+      supervisor:{kind:'reasoning',name:()=> 'Plan and execute',input:([s,,message])=>({message:message.text,...state(s)}),output:([,,,turn])=>turn.turnOutput},
+      dispatch:{kind:'action',name:([,,a])=>'Action '+a.id,input:([s,,a,model])=>({action:a.id,target:a.target,model,variables:s.variables})},
+      result:{kind:'action',name:([a])=>'Invoke '+a.target,input:([a,args])=>({action:a.id,target:a.target,arguments:args})},
+      call:{kind:'model',name:([operation])=>'Model '+operation,input:([operation,input,,round])=>({operation,round,input})},
+      validateArguments:{kind:'validation',name:([a])=>'Validate '+a.id+' inputs',input:([a,,model])=>({action:a.id,model,schema:a.inputs})},
+      validateDependencyOutput:{kind:'validation',name:([,pending])=>'Validate '+pending.target+' output',input:([,pending,value])=>({schema:pending.outputSchema,value}),output:()=>({valid:true})},
+      dependencyOutput:{kind:'dependency',name:([,kind,,target])=>'Resolve '+kind+' '+target,input:([,kind,,target,args,schema])=>({kind,target,arguments:args,schema})},
+      confirmationRequired:{kind:'gate',name:([a])=>'Check confirmation for '+a.id,input:([a,s])=>({action:a.id,policy:a.confirmation,variables:s.variables})},
+      presentConfirmation:{kind:'confirmation',name:([,,,id])=>'Present confirmation for '+id,input:([s,,,id])=>({action:id,...state(s)})},
+      intercept:{kind:'intercept',name:([,,kind])=>'Intercept '+kind,input:([s,,kind])=>({kind,...state(s)}),output:([,,,turn])=>({procedure:turn.phases.intercept_procedure,reply:turn.turnOutput})},
+      grounded:{kind:'validation',name:()=> 'Check response grounding',input:([text,facts,results])=>({text,facts,results})},
+      inputForm:{kind:'input',name:()=> 'Request user input',input:([values,ids])=>({values,actions:ids})},
+    } satisfies Record<string,Spec>;
+    for(const name of Object.keys(specs) as Array<keyof typeof specs>) {
+      const spec:Spec=specs[name],method=this[name] as (...args:any[])=>any;
+      Object.defineProperty(this,name,{value:(...args:any[])=>this.trace.run(spec.kind,spec.name(args),spec.input(args),()=>method.apply(this,args),this.execution?.replaying,value=>spec.output?spec.output(args,value):value)});
+    }
   }
   private action(id:string):Action { const a=this.bundle.policy.actions[id]; assert(a,'ACTION_NOT_FOUND'); return { ...a,id } as Action; }
   private async validateDependencyOutput(s:Session,pending:PendingAction,value:unknown) {
@@ -160,7 +205,7 @@ export class Runtime {
     return {conversationalText:reply,conversationalTextGenerator:'template:'+id,reasoning:id};
   }
   private snapshot(s:Session) { return {activeSubagent:s.activeSubagent,activeTopic:s.activeTopic,...clone(s.variables)}; }
-  private reset() { this.execution=undefined;this.clock=0;this.started=Date.now();this.evaluations=0;this.calls=0;this.modelRecords=[];this.dispatched=0;this.financialDispatches=0;this.retryTurnId=null;this.warnings=[]; }
+  private reset() { this.trace=new TraceRecorder();this.execution=undefined;this.clock=0;this.started=Date.now();this.evaluations=0;this.calls=0;this.modelRecords=[];this.dispatched=0;this.financialDispatches=0;this.retryTurnId=null;this.warnings=[]; }
   private nativeAgent(s:Session) {return this.bundle.nativeProgram?.agents[s.activeSubagent];}
   private async nativeValue(expression:NativeExpression,s:Session,outputs:any={}) {
     assert(++this.evaluations<=(this.bundle.policy.budgets?.maxEvaluations??200),'CEL_BUDGET_EXHAUSTED');
@@ -263,6 +308,8 @@ export class Runtime {
     assert(depth<16,'DIRECTIVE_DEPTH_BUDGET');record.directives??=[];
     for(const step of steps) {
       const item:any={kind:step.kind,source:step.span,executed:true};record.directives.push(item);(record.execution??=[]).push(item);
+      const span=this.trace.start('step',step.kind+(('target' in step&&step.target)?' '+step.target:''),step,this.execution?.replaying);let fault:unknown;
+      try {
       if(step.kind==='if') {
         item.evaluation=await this.eval(step.condition.cel,s,this.scope(frame));
         if(item.evaluation.celOutcome==='ERROR'){item.executed=false;item.reason='condition-error';throw new Error('SOURCE_CONDITION_EVALUATION_FAILED:'+(item.evaluation.errorCode??'CEL_ERROR'));}
@@ -281,6 +328,7 @@ export class Runtime {
       } else if(step.kind==='transition') {
         await this.nativeTransition(step.target,s,owner,item);return {kind:'transition'};
       } else if(step.kind==='escalate')return {kind:'escalate'};
+      } catch(error){fault=error;throw error;} finally {this.trace.end(span,item,fault,item.executed===false?'SKIPPED':undefined);}
     }
     return null;
   }
@@ -443,18 +491,23 @@ export class Runtime {
   }
   async init(tenant:string,context:any,opts?:{mockWait?:boolean}):Promise<Session> {
     await this.prepareFormats();this.reset(); assert(tenant && context.mode===(this.bundle.policy.executionMode) && context.subject && context.channel,'SIMULATION_CONTEXT_REQUIRED');
-    const variables:Record<string,any>={},provenance:Record<string,any>={};
-    for(const [name,v] of Object.entries(this.bundle.policy.variables)) {
-      const override=Object.hasOwn(context.initialVariables??{},name);
-      assert(!override || v.kind==='mutable' && v.tier>=2 && name!=='message_counter','INITIAL_VARIABLE_OVERRIDE_DENIED:'+name);
-      const binding=v.kind==='linked'?context.linked?.[v.linkedTo??name]:undefined;
-      const value=v.kind==='linked'?(binding===undefined?v.default:binding):override?context.initialVariables[name]:v.default;
-      const uninitialized=!override && v.kind==='mutable' && value===undefined;
-      assert(uninitialized || value!==undefined && validValue(v,value),'LINKED_BINDING_OR_DEFAULT_INVALID:'+name);
-      variables[name]=clone(uninitialized?null:value);provenance[name]={tier:v.tier,writer:uninitialized?'unset':v.kind==='linked'||override?'context':'default',mode:this.bundle.policy.executionMode,turn:0};
-    }
-    assert(Object.keys(context.initialVariables??{}).every(n=>Object.hasOwn(this.bundle.policy.variables,n)),'INITIAL_VARIABLE_UNKNOWN');
     const now=Date.now();
+    const turn:any={turnId:0,kind:'session-init',timestamp:new Date(now).toISOString(),clientInput:null,llmCallsThisTurn:0,phases:{init_hydration:{executed:true,stateSnapshot:'genesisState'},init_gating_and_actions:{executed:true,steps:[]}},stateAfter:{},turnOutput:{reasoning:'SessionInit',conversationalText:null}};
+    this.trace.begin(turn);
+    const variables:Record<string,any>={},provenance:Record<string,any>={};
+    this.trace.run('state','Initialize session variables',{schema:this.bundle.policy.variables,linked:context.linked,initialVariables:context.initialVariables},()=>{
+      for(const [name,v] of Object.entries(this.bundle.policy.variables)) {
+        const override=Object.hasOwn(context.initialVariables??{},name);
+        assert(!override || v.kind==='mutable' && v.tier>=2 && name!=='message_counter','INITIAL_VARIABLE_OVERRIDE_DENIED:'+name);
+        const binding=v.kind==='linked'?context.linked?.[v.linkedTo??name]:undefined;
+        const value=v.kind==='linked'?(binding===undefined?v.default:binding):override?context.initialVariables[name]:v.default;
+        const uninitialized=!override && v.kind==='mutable' && value===undefined;
+        assert(uninitialized || value!==undefined && validValue(v,value),'LINKED_BINDING_OR_DEFAULT_INVALID:'+name);
+        variables[name]=clone(uninitialized?null:value);provenance[name]={tier:v.tier,writer:uninitialized?'unset':v.kind==='linked'||override?'context':'default',mode:this.bundle.policy.executionMode,turn:0};
+      }
+      assert(Object.keys(context.initialVariables??{}).every(n=>Object.hasOwn(this.bundle.policy.variables,n)),'INITIAL_VARIABLE_UNKNOWN');
+    return {variables,provenance};
+    });
     const s:Session={schemaVersion:1,id:crypto.randomUUID(),tenant,subject:this.store.token(context.subject),channel:context.channel,bundleHash:this.bundle.bundleHash,version:0,created:now,updated:now,contentExpires:now+Math.min(30,this.bundle.policy.retention?.contentDays??30)*86400000,variables,provenance,activeSubagent:this.bundle.policy.subagents.find(a=>a.entryCondition==='true')!.id,activeTopic:this.bundle.policy.initialTopic,turn:0,pending:null,confirmed:false,degraded:false,pendingIntents:[],history:[],trace:[],genesis:clone(variables),transferTimes:[],working:null,mockWait:opts?.mockWait===true,dependencyOutputs:{}};
     s.promptContext=clone(context.promptContext??{});
     s.timeZone=validateTimeZone(context.timeZone??'UTC');
@@ -462,7 +515,6 @@ export class Runtime {
     this.activeState=s;
     await this.store.create(s);
     const owner=await this.store.acquire(tenant,s.id);
-    const turn:any={turnId:0,kind:'session-init',timestamp:new Date(now).toISOString(),clientInput:null,llmCallsThisTurn:0,phases:{init_hydration:{executed:true,stateSnapshot:'genesisState'},init_gating_and_actions:{executed:true,steps:[]}},stateAfter:{},turnOutput:{reasoning:'SessionInit',conversationalText:null}};
     s.working={messageId:'__init__',turn};
     this.begin(s,{id:'__init__',text:''},turn);
     try {await this.executeInit(s,owner,turn);} finally {await this.store.release(tenant,s.id,owner);}
@@ -480,14 +532,16 @@ export class Runtime {
       turn.phases.init_routing=await this.route(s);
       turn.phases.init_routing.topicAssignment={activeTopic:s.activeTopic,source:'system-topic-at-session-start'};
       turn.continuationIds=s.working.resumedIds??[];
-      turn.stateAfter=this.snapshot(s);s.trace.push(turn);s.working=null;
+      turn.stateAfter=this.snapshot(s);this.finishTrace(turn);
+      s.trace.push(turn);s.working=null;
       await this.save(s,owner,{decision:this.decision(turn,s)});
     } catch(e) {
       if(e instanceof AwaitingStub)return this.pause(s,owner,e);
       if(s.trace.includes(turn))throw e;
       s.degraded=true;turn.failure=(e as Error).message;
       turn.phases.init_routing??=skip('session-init-failed');
-      turn.stateAfter=this.snapshot(s);s.trace.push(turn);s.working=null;
+      turn.stateAfter=this.snapshot(s);this.finishTrace(turn);
+      s.trace.push(turn);s.working=null;
       await this.save(s,owner,{decision:this.decision(turn,s)});
     }
     return turn;
@@ -553,10 +607,11 @@ export class Runtime {
           s.promptContext=mergePromptContext(s.promptContext??{},values,fields);
         }
       }
-      const invokeProvider=this.bundle.policy.actionMode==='console'
-        ? (provider:any,parameters:Record<string,any>,schema:any)=>this.dependencyOutput(s,'provider',provider.reference,provider.target,parameters,schema,operation)
-        : undefined;
-      const rendered=await renderPrompt(template,args,s.promptContext??{},s.tenant,this.bundle.policy.resolvers??{},this.services,options,hash([s.id,s.turn,a.id,args]),invokeProvider);
+      const promptId=hash([s.id,s.turn,a.id,args]);
+      const invokeProvider=(provider:any,parameters:Record<string,any>,schema:any)=>this.trace.run('provider','Prompt data '+provider.reference,{target:provider.target,parameters,schema},()=>this.bundle.policy.actionMode==='console'
+        ? this.dependencyOutput(s,'provider',provider.reference,provider.target,parameters,schema,operation)
+        : this.services!.invoke(this.bundle.policy.resolvers?.[provider.target],s.tenant,parameters,hash([promptId,provider.reference,parameters])));
+      const rendered=await this.trace.run('prompt','Render '+template.name,{template:template.name,version:version.id,arguments:args,context:s.promptContext},()=>renderPrompt(template,args,s.promptContext??{},s.tenant,this.bundle.policy.resolvers??{},this.services!,options,promptId,invokeProvider));
       this.warnings.push(...rendered.warnings);
       const verbatimMergeRequirements:VerbatimMergeRequirement[]=[...rendered.verbatimMergeValues.map(value=>({value,fallback:options.verbatimMergeFallback??('repair' as const),visibility:'natural' as const})),...rendered.internalMergeValues.map(value=>({value,fallback:'repair' as const,visibility:'internal' as const}))];
       if(options.verbatimMergeFallback==='append')assert(!rendered.version.outputSchema,'PROMPT_VERBATIM_APPEND_REQUIRES_TEXT_OUTPUT:'+a.id);
@@ -665,7 +720,9 @@ export class Runtime {
     for(let attempt=0;attempt<3;attempt++) {
       assert(this.calls<this.modelLimit,'MODEL_BUDGET_EXHAUSTED');
       this.calls++;
-      let request:any=null,projected=false;
+      let request:any=null,response:any,projected=false;
+      const span=this.trace.start('model-attempt',operation+' · attempt '+(attempt+1),{operation,input,round});
+      const callStarted=Date.now();
       try {
         assert(Date.now()-this.started<this.timeLimit,'TURN_TIME_BUDGET_EXHAUSTED');
         const clock=turnClock(this.clock||this.started,this.activeState?.timeZone??'UTC');
@@ -676,18 +733,20 @@ export class Runtime {
         const agentforce=legacy?buildAgentforceInput(this.bundle,activeState!,clock,(input.tools??[]).map((t:any)=>t.id).filter((id:string)=>id!=='userInput')):undefined;
         const modelInput={...input,...(Array.isArray(input.history)?{history}:{})};delete modelInput.simulation;
         request={...modelInput,datetime:clock,...(agentforce?{agentforce,input_form:this.activeState?.inputForm??null}:{}),repair:error?.message??null};
-        const callStarted=Date.now();
         const raw=await this.provider.call(operation,request,turn,round);
+        response=raw;
         const value=raw;
         assert(Date.now()-this.started<this.timeLimit,'TURN_TIME_BUDGET_EXHAUSTED');
         const valid:boolean=(operation==='plan'?planValid:operation==='infer'?inferValid:synthesisValid)(value);assert(valid,'REASONING_SCHEMA_INVALID');
-        this.modelRecords.push({operation,provider:this.provider.provider,model:this.provider.model,promptTemplateVersion:operation+'-v1',datetime:clock,request:clone(request),projected,requestHash:hash(request),responseHash:hash(value),status:'SUCCESS',durationMs:Date.now()-callStarted,usage:this.provider.lastUsage??null,...(this.provider.lastExchange?{exchange:clone(this.provider.lastExchange)}:{})});
+        this.modelRecords.push({operation,provider:this.provider.provider,model:this.provider.model,promptTemplateVersion:operation+'-v1',datetime:clock,request:clone(request),response:clone(value),projected,requestHash:hash(request),responseHash:hash(value),status:'SUCCESS',durationMs:Date.now()-callStarted,usage:this.provider.lastUsage??null,...(this.provider.lastExchange?{exchange:clone(this.provider.lastExchange)}:{})});
+        this.trace.exchange(span,this.provider.lastExchange);this.trace.end(span,value);
         return value;
       } catch(e) {
-        error=e as Error;this.modelRecords.push({operation,provider:this.provider.provider,model:this.provider.model,status:'FAILURE',errorCode:error.message,...(request?{request:clone(request),projected}:{}),...(this.provider.lastExchange?{exchange:clone(this.provider.lastExchange)}:{})});
+        error=e as Error;this.trace.exchange(span!,this.provider.lastExchange);this.trace.end(span!,response,error);
+        this.modelRecords.push({operation,provider:this.provider.provider,model:this.provider.model,status:'FAILURE',errorCode:error.message,durationMs:Date.now()-callStarted,...(response!==undefined?{response:clone(response)}:{}),...(request?{request:clone(request),projected}:{}),...(this.provider.lastExchange?{exchange:clone(this.provider.lastExchange)}:{})});
         const delay=modelRetryDelayMs(error.message,attempt);
         if(delay===null)throw error;
-        if(delay>0)await new Promise(resolve=>setTimeout(resolve,delay));
+        if(delay>0)await this.trace.run('retry','Automatic model retry',{error:error.message,nextAttempt:attempt+2,delayMs:delay},()=>new Promise(resolve=>setTimeout(()=>resolve({waitMs:delay}),delay)));
       }
     }
     throw error!;
@@ -696,7 +755,7 @@ export class Runtime {
     let repair:string|null=null;
     for(let attempt=0;attempt<2;attempt++) {
       const reply=await this.call('synthesize',{...input,semanticRepair:repair},s.turn,round);
-      try {await validate(reply);this.modelRecords.at(-1).validation='ACCEPTED';return reply;}
+      try {await this.trace.run('validation','Validate model decision',{reply},()=>validate(reply));this.modelRecords.at(-1).validation='ACCEPTED';return reply;}
       catch(e){
         const reason=(e as Error).message;
         this.modelRecords.at(-1).validation='REJECTED';this.modelRecords.at(-1).rejectionCode=reason;
@@ -793,9 +852,11 @@ export class Runtime {
   private async steps(steps:any[],s:Session,owner:string,record:any,depth=0) {
     assert(depth<16,'DIRECTIVE_DEPTH_BUDGET');record.directives??=[];
     for(const step of steps) {
+      const span=this.trace.start('step',step.kind+(step.target?' '+step.target:step.action?' '+step.action:''),step,this.execution?.replaying);let fault:unknown,evidence:any;
+      try {
       let passed=true,evaluation:any;
       if(step.condition) {evaluation=await this.eval(step.condition,s);passed=evaluation.celOutcome==='TRUE';}
-      const evidence:any={kind:step.kind,source:step.span??null,evaluation:evaluation??null,executed:passed};record.directives.push(evidence);
+      evidence={kind:step.kind,source:step.span??null,evaluation:evaluation??null,executed:passed};record.directives.push(evidence);
       if(!passed)continue;
       if(step.kind==='if')await this.steps(step.steps??[],s,owner,evidence,depth+1);
       else if(step.kind==='set') { evidence.mutations=[]; const value=step.variable?s.variables[step.variable]:step.value;this.write(s,step.target,value,'worker',evidence.mutations); }
@@ -815,6 +876,7 @@ export class Runtime {
       }
       else if(step.kind==='text')evidence.promptFragment=String(step.text).slice(0,8000);
       await this.save(s,owner);
+      } catch(error){fault=error;throw error;} finally {this.trace.end(span,evidence,fault,evidence?.executed===false?'SKIPPED':undefined);}
     }
   }
   async turn(tenant:string,id:string,message:any) {
@@ -857,6 +919,7 @@ export class Runtime {
       s.turn++;
       const turn:any={turnId:s.turn,kind:'user-turn',timestamp:new Date(Math.max(now,Date.parse(s.trace.at(-1)?.timestamp??'')+1||now)).toISOString(),preTurnSubagent:s.activeSubagent,preTurnTopic:s.activeTopic,clientInput:message.text,...(retryOfTurnId!==null?{retryOfTurnId}:{}),llmCallsThisTurn:0,phases:Object.fromEntries(phases.map(p=>[p,skip('not-reached')])),stateAfter:{},turnOutput:{}};
       s.working={messageId:message.id,turn,completedInvocations:[]};
+      this.trace.begin(turn);
       turn.datetime=turnClock(this.clock||this.started,s.timeZone??'UTC');
       const counter:any[]=[];this.write(s,'message_counter',s.variables.message_counter+1,'worker',counter);
       assert(!message.platformEvent,'PLATFORM_EVENT_UNSUPPORTED');
@@ -959,9 +1022,19 @@ export class Runtime {
       turn.stateAfter=this.snapshot(s);turn.durationMs=Date.now()-this.started;
       s.history.push({user:message.text,assistant:turn.turnOutput.conversationalText});s.history=s.history.slice(-6);
       turn.messageId=message.id;turn.messageHash=hash(message);turn.continuationIds=s.working.resumedIds??[];turn.status='COMPLETED';turn.sessionEnded=s.ended===true;
+      this.finishTrace(turn);
       s.trace.push(turn);s.working=null;
       await this.save(s,owner,{message:{id:message.id,result:turn},decision:this.decision(turn,s)});
       return turn;
+  }
+  private finishTrace(turn:any) {
+    for(const [name,phase] of Object.entries<any>(turn.phases??{}))if(phase.executed===false) {
+      const step=this.trace.start('phase',name.replaceAll('_',' '),{reason:phase.reason});
+      this.trace.end(step,phase,undefined,'SKIPPED');
+      if(step)step.durationMs=0;
+    }
+    this.trace.finish(turn,turn.failure?'FAILURE':'SUCCESS');
+    turn.durationMs??=this.trace.data?.durationMs;
   }
   private async presentConfirmation(s:Session,owner:string,record:any,id:string) {
     const agent=this.bundle.policy.subagents.find(a=>a.id===s.activeSubagent)!,topic=this.bundle.policy.topics.find(t=>t.id===s.activeTopic)!;

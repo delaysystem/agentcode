@@ -4,7 +4,9 @@ import { tmpdir, userInfo } from 'node:os';
 import { join, resolve } from 'node:path';
 import { loadSettings } from '../launcher.ts';
 import { independentSession } from './live-prompts.ts';
-import { verifyBrowser } from './live-browser.ts';
+import { verifyBrowser, verifySetupScenarios, type BrowserScenario } from './live-browser.ts';
+import { assertTrace } from './trace-check.ts';
+import { SOURCES } from '../web/corpora.gen.ts';
 
 await loadSettings();
 const project=resolve(import.meta.dir,'..'),out=await mkdtemp(join(tmpdir(),'agentcode-web-live-')),state=join(out,'state');
@@ -33,6 +35,7 @@ try {
   const persisted=await independentSession({project,state,tenant} as any,created.workerSession);assert.equal(persisted.trace.length,1);
   const message={id:crypto.randomUUID(),text:'Hello, what can you help me with?'};
   const sent=await api(prefix+'/messages','POST',message);assert.equal(sent.turn.failure,undefined);assert.equal(sent.turn.turnId,1);
+  assertTrace(sent.turn);
   assert.ok(sent.turn.modelCalls.some((m:any)=>m.status==='SUCCESS'));assert.equal(sent.summary.conversation,undefined);
   const duplicate=await api(prefix+'/messages','POST',message);assert.equal(duplicate.turn.duplicate,true);
   const page=await api(prefix+'/turns?after=0');assert.equal(page.turns.length,1);assert.equal(page.cursor,1);
@@ -44,6 +47,24 @@ try {
   const invalid=await fetch(base+prefix+'/messages',{method:'POST',headers:{'Content-Type':'application/json'},body:'{'});assert.equal(invalid.status,400);
   const conflict=await fetch(base+prefix+'/messages',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({...message,text:'Changed'})});assert.equal(conflict.status,409);
   if(process.argv.includes('--browser'))await verifyBrowser(base,created.id,out);
+  if(process.argv.includes('--trace')) {
+    const scenarios:BrowserScenario[]=[];
+    for(const definition of SOURCES) {
+      const source=definition.id;
+      const actionMode=!definition.policy||definition.policy.actionMode==='console'?'console':'auto';
+      let setup:any;try{setup=await api('/api/source-setup?source='+encodeURIComponent(source)+'&actionMode='+actionMode);}catch{continue;}
+      if(setup.policyError||setup.linkedVariables.some((field:any)=>!field.hasDefault))continue;
+      scenarios.push({source,actionMode,tenant:userInfo().username+':trace:'+crypto.randomUUID(),message:'Hello. Please briefly explain what you can help me with. I am not asking you to execute any action yet.'});
+    }
+    assert.ok(scenarios.length>=20,'The corpus must provide 20 real agent sources; found '+scenarios.length+'.');
+    const conversations=await verifySetupScenarios(base,out,scenarios,20,false);
+    assert.equal(conversations.reduce((count,conversation)=>count+conversation.stubCount,0),0,'Trace verification must not submit generated action outputs.');
+    for(const conversation of conversations) {
+      const persisted=await independentSession({project,state,tenant:conversation.tenant} as any,conversation.workerSession);
+      const turn=persisted.trace.find((item:any)=>item.turnId===conversation.turnId);assert.ok(turn);assertTrace(turn);
+    }
+    console.log('20 distinct real SolidJS browser conversations: live model, timeline selection, nested spans, independent input/output toggles, and CLI-verified encrypted D1 traces passed. '+out);
+  } else {
   const legacySource=sources.sources.find((s:string)=>s.endsWith('/Coral_Cloud_Employee_Agent.genAiPlannerBundle'));assert.ok(legacySource);
   const legacy=await api('/api/sessions','POST',{source:legacySource,tenant,subject:userInfo().username,channel:'web',timeZone:'UTC',actionMode:'console',mockWait:true});
   const legacyPrefix='/api/sessions/'+legacy.id;
@@ -62,6 +83,7 @@ try {
   const legacyState=await independentSession({project,state,tenant} as any,legacy.workerSession);assert.equal(legacyState.variables.message_counter,1);assert.equal(legacyState.trace.length,2);
   assert.deepEqual(legacyState.trace[1].phases.phase5_execution_synthesis.toolRounds[0].invocation.result.outputs,output);
   console.log('Live Google action selection survived pause/restart without repeating the selection call.');
+  }
   await api(prefix,'DELETE');assert.equal((await fetch(base+prefix)).status,404);
   console.log('Live web Worker: real model, compact turns, incremental reads, duplicate protection, encrypted D1, restart recovery, origin/input checks and close passed. '+out);
 } finally {await stop();}

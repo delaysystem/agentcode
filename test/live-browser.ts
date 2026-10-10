@@ -1,5 +1,6 @@
 import { strict as assert } from 'node:assert';
 import { join } from 'node:path';
+import { assertTrace } from './trace-check.ts';
 
 export interface BrowserScenario { source:string; actionMode:'auto'|'console'|'live'; tenant:string; linked?:Record<string,unknown>; subject?:string; channel?:string; message?:string; requireStub?:boolean; stubRetryMessages?:string[] }
 export interface BrowserConversation { source:string;tenant:string;sessionId:string;workerSession:string;turnId:number;stubCount:number }
@@ -33,7 +34,7 @@ function schemaAtPath(schema:any,path:string) {
 
 // Start and chat through the shipped SolidJS page in real Chromium. Action
 // results come from each paused action's declared output schema.
-export async function verifySetupScenarios(base:string,out:string,scenarios:BrowserScenario[],targetSuccesses=scenarios.length):Promise<BrowserConversation[]> {
+export async function verifySetupScenarios(base:string,out:string,scenarios:BrowserScenario[],targetSuccesses=scenarios.length,providedOutputs=true):Promise<BrowserConversation[]> {
   const chrome=Bun.spawn(['setsid','google-chrome','--headless=new','--no-sandbox','--disable-dev-shm-usage','--remote-debugging-port=0','--user-data-dir='+join(out,'chrome-setup'),'about:blank'],{stdout:'ignore',stderr:'pipe'});
   let socket:WebSocket|undefined;
   try {
@@ -73,6 +74,7 @@ export async function verifySetupScenarios(base:string,out:string,scenarios:Brow
       const snapshot=async()=>{const response=await fetch(base+'/api/sessions/'+id);const value=await response.json() as any;assert.equal(response.status,200,JSON.stringify(value));return value;};
       const resolvePending=async(initial:any,count:number)=>{
         let state=initial,stubCount=count;
+        if(state.pendingAction&&!providedOutputs)throw Error("LIVE_DEPENDENCY_REQUIRED");
         for(let pause=0;state.pendingAction&&pause<8;pause++) {
           await until("document.querySelector('.actionform .btn.primary')");
           const request=state.pendingAction,output=generatedValue(request.outputSchema,'result');
@@ -93,7 +95,9 @@ export async function verifySetupScenarios(base:string,out:string,scenarios:Brow
         assert.equal(state.pendingAction,null,scenario.source+': action stubs exceeded the continuation limit');
         return {state,stubCount};
       };
-      let {state,stubCount}=await resolvePending(await snapshot(),0),turns:any,turn:any,message='';
+      const initial=await snapshot();
+      if(initial.pendingAction&&!providedOutputs){await evaluate("document.querySelector('.topactions .btn')?.click()");await until("document.querySelector('.setup')");continue;}
+      let {state,stubCount}=await resolvePending(initial,0),turns:any,turn:any,message='';
       const latestTurn=async()=>{
         turns=await fetch(base+'/api/sessions/'+id+'/turns').then(r=>r.json());turn=turns.turns.at(-1)?.turn;
         assert.ok(turn,scenario.source+': no user turn persisted');
@@ -115,7 +119,8 @@ export async function verifySetupScenarios(base:string,out:string,scenarios:Brow
         assert.ok(await evaluate(`document.querySelectorAll('article.turn').length>${count}`),scenario.source+': SolidJS did not send the user message');
         state=await snapshot();({state,stubCount}=await resolvePending(state,stubCount));await latestTurn();
       };
-      await sendBrowserTurn(scenario.message??'Hello. What can you help me with?');
+      try {await sendBrowserTurn(scenario.message??'Hello. What can you help me with?');}
+      catch(error){if(!providedOutputs&&(error as Error).message==='LIVE_DEPENDENCY_REQUIRED'){await evaluate("document.querySelector('.topactions .btn')?.click()");await until("document.querySelector('.setup')");continue;}throw error;}
       for(const retryMessage of scenario.stubRetryMessages??[]) {
         if(!scenario.requireStub||stubCount||turn.failure)break;
         await sendBrowserTurn(retryMessage);
@@ -127,6 +132,8 @@ export async function verifySetupScenarios(base:string,out:string,scenarios:Brow
       if(scenario.requireStub)assert.ok(stubCount>0,scenario.source+': the hosted turn did not call an action requiring a generated result');
       assert.equal(turn.failure,undefined,scenario.source+': '+turn.failure);
       assert.ok((turn.modelCalls??[]).some((call:any)=>call.status==='SUCCESS'),scenario.source+': no successful hosted model call; browserError='+await evaluate("document.querySelector('.pagealert.alert.bad')?.textContent")+'; state='+JSON.stringify({turnCount:state.turnCount,revision:state.revision,pendingAction:state.pendingAction})+'; turn='+JSON.stringify({turnId:turn.turnId,kind:turn.kind,clientInput:turn.clientInput,failure:turn.failure,llmCallsThisTurn:turn.llmCallsThisTurn,calls:(turn.modelCalls??[]).map((call:any)=>({operation:call.operation,status:call.status,errorCode:call.errorCode,validation:call.validation})),reply:turn.turnOutput?.conversationalText}));
+      assertTrace(turn);
+      await verifyTracePanels(evaluate,until);
       completed.push({source:scenario.source,tenant:scenario.tenant,sessionId:id,workerSession:state.workerSession,turnId:turn.turnId,stubCount});
       await evaluate("document.querySelector('.topactions .btn')?.click()");
       await until("document.querySelector('.setup')");
@@ -135,7 +142,7 @@ export async function verifySetupScenarios(base:string,out:string,scenarios:Brow
     }
     assert.equal(completed.length,targetSuccesses,'Only '+completed.length+' of '+targetSuccesses+' requested live browser conversations completed.');
     assert.equal(new Set(completed.map(conversation=>conversation.source)).size,targetSuccesses,'The browser corpus repeated an agent source.');
-    assert.ok(completed.some(conversation=>conversation.stubCount>0),'No generated action output was submitted in the live browser corpus.');
+    if(providedOutputs)assert.ok(completed.some(conversation=>conversation.stubCount>0),'No generated action output was submitted in the live browser corpus.');
     assert.deepEqual(errors,[]);
     await call('Target.closeTarget',{targetId:target.targetId});
     return completed;
@@ -156,6 +163,28 @@ async function untilAfterPause(snapshot:()=>Promise<any>,outputError:()=>Promise
     await Bun.sleep(400);
   }
   throw Error('CONTINUATION_WAIT_TIMEOUT');
+}
+
+async function verifyTracePanels(evaluate:(expression:string)=>Promise<any>,until:(expression:string,timeout?:number)=>Promise<any>) {
+  const article="document.querySelectorAll('article.turn').item(document.querySelectorAll('article.turn').length-1)";
+  const panel=article+".querySelector('.trace-detail')";
+  assert.equal(await evaluate(article+".querySelectorAll('.trace-row').length"),0,'Closed traces must not mount their rows.');
+  await evaluate(`[...${article}.querySelectorAll('summary')].find(s=>s.querySelector('.sectiontitle')?.textContent==='Execution trace').click()`);
+  await until(article+".querySelectorAll('.trace-row').length>1");
+  const count=await evaluate(article+".querySelectorAll('.trace-row').length");
+  await evaluate(article+".querySelector('.trace-toggle').click()");
+  assert.equal(await evaluate(article+".querySelectorAll('.trace-row').length"),1,'Collapsing the root must hide its descendants.');
+  await evaluate(article+".querySelector('.trace-toggle').click()");
+  assert.equal(await evaluate(article+".querySelectorAll('.trace-row').length"),count);
+  await evaluate(article+".querySelector('[data-kind=\"model-attempt\"] .trace-select').click()");
+  assert.equal(await evaluate(panel+".querySelectorAll('details[open]').length"),0,'A newly selected step starts with hidden payloads.');
+  await evaluate(`[...${panel}.querySelectorAll('summary')].find(s=>s.querySelector('.sectiontitle')?.textContent==='Input').click()`);
+  await until(panel+".textContent.includes('Request sent to model')");
+  await evaluate(`[...${panel}.querySelectorAll('summary')].find(s=>s.querySelector('.sectiontitle')?.textContent==='Output').click()`);
+  await until(panel+".textContent.includes('Raw model response')");
+  await evaluate(`[...${panel}.querySelectorAll('summary')].find(s=>s.querySelector('.sectiontitle')?.textContent==='Input').click()`);
+  assert.equal(await evaluate(panel+".textContent.includes('Request sent to model')"),false);
+  assert.equal(await evaluate(panel+".textContent.includes('Raw model response')"),true,'Output visibility must be independent of Input.');
 }
 
 // Actual Chromium over its native DevTools socket: no browser/API substitution.
@@ -190,20 +219,12 @@ export async function verifyBrowser(base:string,id:string,out:string) {
     await until(`document.querySelectorAll('article.turn').length===${turnCount+1} && !document.querySelector('input[aria-label=Message]').disabled`,180000);
     assert.equal(await evaluate("document.querySelectorAll('.sectionbody').length"),1,'Previously opened diagnostics retain their DOM identity.');
     assert.equal(await evaluate("document.querySelectorAll('article.turn .alert.bad').length"),0);
-    // Exercise the consolidated diagnostics against the actual hosted turn.
-    await evaluate("(()=>{const a=document.querySelectorAll('article.turn').item(document.querySelectorAll('article.turn').length-1);[...a.querySelectorAll('details.section > summary')].find(s=>s.firstElementChild?.textContent==='Model calls').click()})()");
-    await until("document.querySelectorAll('article.turn').item(document.querySelectorAll('article.turn').length-1).querySelectorAll('.modelcall').length>0");
-    await evaluate("(()=>{const a=document.querySelectorAll('article.turn').item(document.querySelectorAll('article.turn').length-1);[...a.querySelectorAll('.modelcall details.section > summary')].find(s=>s.firstElementChild?.textContent==='Full request JSON').click()})()");
-    await until("[...document.querySelectorAll('article.turn').item(document.querySelectorAll('article.turn').length-1).querySelectorAll('details.section[open]')].some(d=>d.querySelector('summary')?.firstElementChild?.textContent==='Full request JSON' && d.querySelector('.jdetails'))");
-    await evaluate("(()=>{const a=document.querySelectorAll('article.turn').item(document.querySelectorAll('article.turn').length-1);[...a.querySelectorAll('.modelcall details.section > summary')].find(s=>s.firstElementChild?.textContent==='Raw AI exchange').click()})()");
-    await until("document.querySelectorAll('article.turn').item(document.querySelectorAll('article.turn').length-1).textContent.includes('Raw output returned:')");
-    assert.ok(await evaluate("document.querySelectorAll('article.turn').item(document.querySelectorAll('article.turn').length-1).textContent.includes('Input given to the AI — conversation:')"));
-    await evaluate("[...document.querySelector('article.turn').querySelectorAll('details.section > summary')].find(s=>s.firstElementChild?.textContent==='Init routing (CEL)').click()");
-    await until("document.querySelector('article.turn .gates tbody tr')");
-    assert.ok(await evaluate("document.querySelector('article.turn .gates tbody').textContent.includes('TRUE')"));
+    await verifyTracePanels(evaluate,until);
+    await call('Emulation.setDeviceMetricsOverride',{width:1440,height:1000,deviceScaleFactor:1,mobile:false},sessionId);
+    await evaluate("document.querySelector('article.turn:last-of-type .execution-trace').scrollIntoView({block:'center'})");
     const screenshot=await call('Page.captureScreenshot',{format:'png'},sessionId);await Bun.write(join(out,'browser.png'),Buffer.from(screenshot.data,'base64'));
     assert.deepEqual(errors,[]);
     await call('Target.closeTarget',{targetId:target.targetId});
-    console.log('Real Chrome: reload, final errors, no retry controls, lazy diagnostics, stable turns, unified model exchanges and CEL tables passed.');
+    console.log('Real Chrome: reload, final errors, no retry controls, lazy diagnostics, stable turns, execution timelines and independently hideable inputs/outputs passed.');
   } finally {socket?.close();try{process.kill(-chrome.pid,'SIGTERM');}catch{}await chrome.exited;}
 }

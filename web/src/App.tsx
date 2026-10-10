@@ -75,7 +75,7 @@ export default function App() {
     }>
       <div class="setup">
         <h1>Agent Web Tester</h1>
-        <p class="sub">Full thinking, routing, CEL, model calls and action JSON — printed in the browser.</p>
+        <p class="sub">Inspect execution steps, latency, model requests and action results.</p>
         <Show when={!sources.loading && (sources.error || isTransportError(error()))}>
           <div class="alert bad">
             <strong>Backend unreachable.</strong> The page cannot fetch {location.origin}/api.<br />

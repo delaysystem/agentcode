@@ -1,8 +1,8 @@
 import { For, Show, createEffect, createSignal } from 'solid-js';
-import { Json, JsonSection, Section } from './Json';
-import { ExchangeView } from './Exchange';
+import { JsonSection } from './Json';
+import { TraceView } from './TraceView';
+import type { TurnEntry } from '../contracts';
 
-const pretty = (value: any): string => { try { const out = JSON.stringify(value); return out === undefined ? 'undefined' : out; } catch { return '[unserializable]'; } };
 const retryReply="I couldn't complete that after automatic retries.";
 function contextOutput(fields:string[], values:Record<string,string>) {
   const output:Record<string,any>={};
@@ -22,7 +22,7 @@ function contextOutput(fields:string[], values:Record<string,string>) {
   return output;
 }
 
-export function TurnView(props: { entry: { turn: any; thinking: string[] }; index: number; isLatest: boolean; busy: boolean; onContinueOutput: (output:unknown) => Promise<boolean>; onContinueSession: () => void }) {
+export function TurnView(props: { entry: TurnEntry; index: number; isLatest: boolean; busy: boolean; onContinueOutput: (output:unknown) => Promise<boolean>; onContinueSession: () => void }) {
   const turn = () => props.entry.turn ?? {};
   const pending = () => turn().pendingAction ?? null;
   const pendingContextFields = ():string[] => {const fields=pending()?.arguments?.fields;return pending()?.kind==='context'&&Array.isArray(fields)?fields.filter((field:unknown):field is string=>typeof field==='string'):[];};
@@ -44,15 +44,6 @@ export function TurnView(props: { entry: { turn: any; thinking: string[] }; inde
     setOutputError('');
     if (await props.onContinueOutput(output)) setOutputText('{\n  \n}');
   };
-  const phases = () => turn().phases ?? {};
-  const p5 = () => phases().phase5_execution_synthesis ?? {};
-  const p4 = () => phases().phase4_action_gating ?? {};
-  const modelCalls = () => (Array.isArray(turn().modelCalls) ? turn().modelCalls : []);
-  const toolRounds = () => (Array.isArray(p5().toolRounds) ? p5().toolRounds : []);
-  const decisions = () => (Array.isArray(p5().synthesisDecisions) ? p5().synthesisDecisions : []);
-  const gates = () => (Array.isArray(p4().actionEvaluations) ? p4().actionEvaluations : []);
-  const initRouting = () => phases().init_routing;
-  const needsRecovery = () => !!turn().failure || !!turn().warnings?.length || modelCalls().some((call:any)=>call.status!=='SUCCESS');
   const status = () => (turn().status==='AWAITING_STUB'?'AWAITING_STUB':turn().failure ? 'FAILED' : 'OK');
   return (
     <article class="turn">
@@ -92,70 +83,8 @@ export function TurnView(props: { entry: { turn: any; thinking: string[] }; inde
         </Show>
       </Show>
 
-      <Show when={!needsRecovery()}>
-        <Section title="Thinking trace" count={(props.entry.thinking ?? []).length + ' lines'}>
-          <pre class="trace">{(props.entry.thinking ?? []).join('\n')}</pre>
-        </Section>
-
-        <Show when={toolRounds().length > 0 || decisions().length > 0}>
-          <Section title="Action calls" count={toolRounds().length + ' dispatched · ' + decisions().length + ' decisions'}>
-            <For each={toolRounds()}>{(round: any) => (
-              <div class="action">
-                <div class="actionhead">round {round.round} · <strong>{round.selectedAction}</strong> → {round.invocation?.function ?? '?'} <span class="jcount">built {round.argumentsBuiltBy ?? '?'} · gate {round.preDispatchGateRecheck ?? '?'}</span></div>
-                <div class="actionsub">AI arguments (full JSON input):</div>
-                <Json value={round.arguments ?? {}} />
-                <JsonSection title="Invocation result" count={round.invocation?.result?.status ?? ''} value={round.invocation?.result ?? null} />
-                <div class="meta">idempotency {String(round.idempotencyKey ?? '?').slice(0, 32)}… · bindings {pretty(round.setBindingsApplied ?? [])}</div>
-              </div>
-            )}</For>
-            <For each={decisions()}>{(d: any) => (
-              <div class={'decision ' + (d.kind === 'rejected' ? 'rejected' : d.kind)}>
-                <span>round {d.round} · {d.kind}{d.action ? ' · ' + d.action : ''}{d.rejectionCode ? ' · ' + d.rejectionCode : ''}</span>
-                <Show when={d.arguments !== undefined}><Json value={d.arguments} /></Show>
-              </div>
-            )}</For>
-          </Section>
-        </Show>
-
-        <Show when={modelCalls().length > 0}>
-          <Section title="Model calls" count={modelCalls().length + ' calls'}>
-            <For each={modelCalls()}>{(call: any) => (
-              <div class="modelcall">
-                <div class="actionhead">
-                  <span class={'badge ' + (call.status === 'SUCCESS' ? 'good' : 'warn')}>{call.status === 'SUCCESS' ? 'SUCCESS' : 'INCOMPLETE'}</span>
-                  <span> [{call.operation}] {call.model ?? call.provider}{call.durationMs !== undefined ? ' · ' + call.durationMs + 'ms' : ''}</span>
-                  <Show when={call.usage}><span class="jcount">in={call.usage.inputTokens} out={call.usage.outputTokens}</span></Show>
-                  <Show when={call.projected}><span class="jcount">projected</span></Show>
-                </div>
-                <Show when={call.errorCode}><div class="alert warn">This attempt did not complete.</div></Show>
-                <Show when={call.validation}><div class="meta">validation {call.validation}{call.rejectionCode ? ' · ' + call.rejectionCode : ''}</div></Show>
-                <JsonSection title="Full request JSON" count={String(call.requestHash ?? '').slice(0, 24)} value={call.request} />
-                <Show when={call.exchange?.parameters}><Section title="Raw AI exchange"><ExchangeView exchange={call.exchange} /></Section></Show>
-                <div class="meta">req {String(call.requestHash ?? '?').slice(0, 24)}… · res {String(call.responseHash ?? '?').slice(0, 24)}…</div>
-              </div>
-            )}</For>
-          </Section>
-        </Show>
-
-        <EvidenceTable title="Action gating (CEL)" rows={gates()} columns={{
-          Action:g=>g.action, 'CEL rule':g=>g.celRule, Outcome:g=>g.celOutcome, Status:g=>g.status,
-          Time:g=>(g.durationUs??'?')+'µs', 'Worker checks':g=>(g.workerChecks??[]).map((c:any)=>c.check+'='+c.result).join(', '),
-        }} />
-        <EvidenceTable title="Init routing (CEL)" rows={initRouting()?.evaluations??[]} columns={{
-          Target:e=>e.targetSubagent, Priority:e=>e.priority, 'CEL rule':e=>e.celRule, Outcome:e=>e.celOutcome,
-        }} count={'winner '+(initRouting()?.winner??'?')} />
-
-        <JsonSection title="Raw turn JSON" value={turn()} />
-      </Show>
+      <TraceView turn={turn()} />
+      <JsonSection title="Raw turn JSON" value={turn()} />
     </article>
   );
-}
-
-function EvidenceTable(props:{title:string;rows:any[];columns:Record<string,(row:any)=>any>;count?:string}) {
-  return <Show when={props.rows.length}><Section title={props.title} count={props.rows.length+' rows'+(props.count?' · '+props.count:'')}>
-    <table class="gates">
-      <thead><tr><For each={Object.keys(props.columns)}>{title=><th>{title}</th>}</For></tr></thead>
-      <tbody><For each={props.rows}>{row=><tr><For each={Object.values(props.columns)}>{cell=><td>{cell(row)}</td>}</For></tr>}</For></tbody>
-    </table>
-  </Section></Show>;
 }

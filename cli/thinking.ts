@@ -72,7 +72,7 @@ export function formatThinking(turn:any,policy?:any,opts?:{verbose?:boolean}):st
     const output=turn?.turnOutput??{};
     lines.push('Output: '+[['generator',output.conversationalTextGenerator],['reasoning',output.reasoning],['provenance',output.conversationalTextProvenance]].filter(([,value])=>value!==undefined).map(([key,value])=>key+'='+value).join(' '));
     lines.push('State after: '+pretty(after));
-    for(const [key,value] of Object.entries(turn??{}))if(!['phases','modelCalls','stateAfter','clientInput'].includes(key))lines.push('turn.'+key+': '+pretty(value));
+    for(const [key,value] of Object.entries(turn??{}))if(!['phases','modelCalls','stateAfter','clientInput','executionTrace'].includes(key))lines.push('turn.'+key+': '+pretty(value));
     return lines;
   } catch(error) {return ['Thinking render failed: '+(error as Error).message,'Raw turn: '+pretty(turn)];}
 }
