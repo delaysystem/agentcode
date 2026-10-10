@@ -14,6 +14,14 @@ export function outputSchema(action: Partial<Action>) {
     required: Object.entries(action.outputs ?? {}).filter(([, field]) => field.required).map(([name]) => name),
   };
 }
+export function outputVisibleToAgent(action: Partial<Action>, name: string) {
+  const field:any=action.outputs?.[name];
+  // Displayability is for the person; filter_from_agent controls model access.
+  const withheld=(action as any).sourceContract?.outputs?.[name]?.properties?.filter_from_agent?.value;
+  if(typeof withheld==='boolean')return !withheld;
+  const planner=field?.['copilotAction:isUsedByPlanner'];
+  return typeof planner==='boolean'?planner:field?.visible===true;
+}
 export async function validateOutputs(action: Partial<Action>, outputs: unknown, cel: Cel, allowExtraKeys=false) {
   assert(outputs && typeof outputs === 'object' && !Array.isArray(outputs), 'ACTION_MOCK_OUTPUT_SCHEMA_INVALID');
   const schema=outputSchema(action),value=structuredClone(outputs);

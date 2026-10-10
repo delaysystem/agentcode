@@ -1,6 +1,6 @@
 import Ajv from 'ajv';
 import { AwaitingStub, dependencyOutputKey, Execution, executionState, type PendingAction } from './execution.ts';
-import { outputSchema, validateOutputs } from './action-output.ts';
+import { outputSchema, outputVisibleToAgent, validateOutputs } from './action-output.ts';
 import { assert, canonical, clone, hash, type Bundle, type Action, type Variable } from './common.ts';
 import { Cel } from './cel.ts';
 import { Store, type Session } from './store.ts';
@@ -375,7 +375,7 @@ export class Runtime {
       assert(invocation.result.status==='SUCCESS','SOURCE_ACTION_FAULT');
       if(base.ownershipFromOutput)assert(invocation.result.outputs[base.ownershipFromOutput]===s.variables.contact_id,'SOURCE_OWNERSHIP_DENIED');
       frame.outputs=invocation.result.outputs;
-      frame.results.push({action:base.id,actionClass:base.class,status:'SUCCESS',arguments:clone(invocation.arguments),outputs:Object.fromEntries(Object.entries(frame.outputs).filter(([name])=>base.outputs[name]?.visible)),...(required.length?{verbatimMergeRequirements:required}:{})});
+      frame.results.push({action:base.id,actionClass:base.class,status:'SUCCESS',arguments:clone(invocation.arguments),outputs:Object.fromEntries(Object.entries(frame.outputs).filter(([name])=>outputVisibleToAgent(base,name))),...(required.length?{verbatimMergeRequirements:required}:{})});
       return this.nativeSteps(tool.steps,s,owner,record,frame,depth+1);
     }
     if(tool.kind==='setVariables') {
@@ -1314,7 +1314,7 @@ export class Runtime {
       }
       if(invocation.result.status!=='SUCCESS') {turn.turnOutput=this.template('action-fault');break;}
       if(a.ownershipFromOutput && invocation.result.outputs[a.ownershipFromOutput]!==s.variables.contact_id) {turn.turnOutput=this.template('ownership-denied');break;}
-      groundedResults.push({action:a.id,actionClass:a.class,status:'SUCCESS',arguments:clone(invocation.arguments),outputs:Object.fromEntries(Object.entries(invocation.result.outputs).filter(([name])=>a.outputs[name]?.visible===true)),...(invocation.verbatimMergeRequirements?.length?{verbatimMergeRequirements:invocation.verbatimMergeRequirements}:{})});
+      groundedResults.push({action:a.id,actionClass:a.class,status:'SUCCESS',arguments:clone(invocation.arguments),outputs:Object.fromEntries(Object.entries(invocation.result.outputs).filter(([name])=>outputVisibleToAgent(a,name))),...(invocation.verbatimMergeRequirements?.length?{verbatimMergeRequirements:invocation.verbatimMergeRequirements}:{})});
       gating=await this.gating(s);p5.toolRounds.at(-1).postActionRegating=gating.actionEvaluations;
       for(const id of this.bundle.policy.topics.find(t=>t.id===s.activeTopic)!.canAccess) {
         const a=this.action(id);
