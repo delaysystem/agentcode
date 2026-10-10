@@ -1,5 +1,12 @@
 import type { CreateSessionInput, SessionPatch, SessionSnapshot, SessionUpdate, SourceSetup, TurnsPage } from '../contracts';
 export const isTransportError = (message:string) => message.startsWith('BACKEND_UNREACHABLE') || message.startsWith('BACKEND_TRUNCATED');
+export function friendlyError(message:string) {
+  if(isTransportError(message))return 'The connection was interrupted. Please try again; your conversation is still here.';
+  if(message.startsWith('SESSION_AWAITING_INPUT'))return 'Complete the pending action above before continuing.';
+  if(message.startsWith('ACTION_MOCK_OUTPUT_SCHEMA_INVALID'))return 'That result does not match the required fields. Review it and try again.';
+  if(message.startsWith('INVALID_JSON')||message.startsWith('REQUEST_BODY_INVALID'))return 'Please check the values and try again.';
+  return "I couldn't complete that just now. Please try again or continue the conversation.";
+}
 export async function api<T>(path: string, init?: RequestInit):Promise<T> {
   let response: Response;
   try {

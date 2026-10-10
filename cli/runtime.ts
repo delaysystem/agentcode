@@ -27,6 +27,7 @@ import { buildAgentforceInput, actionFunction, userInputFunction, suppliedAgentf
 const ajv=new Ajv({strict:false,allErrors:true});
 const inferValid=ajv.compile(inferenceSchema),synthesisValid=ajv.compile(synthesisSchema),planValid=ajv.compile(planSchema);
 export const phases=['phase1_intercept','phase2_joint_inference','phase3_state_transition','phase4_action_gating','phase5_execution_synthesis'];
+const retryReply="I'm sorry, I couldn't complete that just now. Please try again, or send another message.";
 const skip=(reason:string)=>({executed:false,reason});
 export function validValue(v: Variable,value: any): boolean {
   if(value===null)return v.kind==='linked'||v.kind==='mutable' && v.default===undefined;
@@ -40,14 +41,14 @@ export function validValue(v: Variable,value: any): boolean {
   if(v.enum && !v.enum.includes(value)) return false;
   return true;
 }
-// Retry schedule for model calls. Returns the pre-retry sleep in ms, or null
-// when the error is fatal or attempts are exhausted. Plain Google 5xx (model
-// overloaded) survives sustained outage windows; rate limits, auth failures
-// and categorized errors fail fast; anything else keeps one immediate retry.
+// Retry every model failure, including provider, transport and response-schema
+// errors. The call loop caps this at three attempts so persistent config errors
+// do not hold the conversation open indefinitely.
 export function modelRetryDelayMs(code:string,attempt:number):number|null {
-  if(code==='PROVIDER_RATE_LIMIT'||/^GOOGLE_HTTP_(?:401|403|404|429)(?:_[A-Z_]+)?$/.test(code))return null;
-  if(/^GOOGLE_HTTP_(?:500|502|503|504)$/.test(code))return attempt===0?5000:attempt===1?15000:null;
-  return attempt===0?0:null;
+  if(attempt<0||attempt>1)return null;
+  if(code==='PROVIDER_RATE_LIMIT'||/^GOOGLE_HTTP_429(?:_[A-Z_]+)?$/.test(code))return attempt===0?2000:5000;
+  if(/(?:TIMEOUT|NETWORK|HTTP_5\d\d|GATEWAY)/.test(code))return attempt===0?500:1500;
+  return attempt===0?250:1000;
 }
 export class Runtime {
   private evaluations=0;
@@ -848,7 +849,7 @@ export class Runtime {
         // uncertain intent records block dispatch permanently rather than retrying a side effect.
         const recovery=s.working.turn;
         for(const p of phases)recovery.phases[p]??=skip('restart-recovery');
-        recovery.turnOutput=this.template('failure');recovery.failure='INTERRUPTED_TURN_RECOVERED';
+        recovery.turnOutput={conversationalText:retryReply};recovery.failure='INTERRUPTED_TURN_RECOVERED';
         recovery.stateAfter=this.snapshot(s);s.trace.push(recovery);const previousId=s.working.messageId;s.working=null;
         await this.save(s,owner,{message:{id:previousId,result:recovery},decision:this.decision(recovery,s)});
         if(previousId===message.id)return recovery;
@@ -942,9 +943,9 @@ export class Runtime {
         if(e instanceof AwaitingStub)return this.pause(s,owner,e);
         const code=(e as Error).message;turn.failure=code;
         turn.turnOutput=this.template(code.includes('BUDGET')?'budget':'failure');
-        if(this.bundle.policy.executionMode==='local-live')turn.turnOutput.conversationalText+=' Failure: '+code;
       }
-      if(this.warnings.length){turn.warnings=[...new Set(this.warnings)];turn.turnOutput.conversationalText=(turn.turnOutput.conversationalText??'')+'\nPartial result — failures: '+turn.warnings.join('; ');}
+      if(turn.failure)turn.turnOutput={conversationalText:retryReply};
+      if(this.warnings.length){turn.warnings=[...new Set(this.warnings)];if(!turn.failure)turn.turnOutput.conversationalText=(turn.turnOutput.conversationalText??'')+'\nI could not complete one part just now. You can ask me to try again.';}
       turn.llmCallsThisTurn=this.calls;turn.modelCalls=this.modelRecords;turn.provider=this.provider.provider;turn.modelId=this.calls?this.provider.model:null;
       if(this.calls) {
         turn.phases.phase2_joint_inference.callRecords=this.modelRecords.filter(r=>r.operation==='infer');
@@ -1065,7 +1066,7 @@ export class Runtime {
       const input={utterance:message.text,sourcePolicies:this.sourcePolicies(s),activeSubagent:s.activeSubagent,activeTopic:s.activeTopic,topics:[...topicCatalogue,{id:'__other__',description:'No match'},{id:'__ambiguous__',description:'Ambiguous'}],writable,history:s.history};
       turn.phases.phase2_joint_inference={executed:true,modelId:this.provider.model,promptTemplateVersion:'infer-v1',escapeHatchCandidatesAvailable:['__other__','__ambiguous__']};
       try {inference=await this.call('infer',{...input,pendingIntents:s.pendingIntents,pendingIntentOpener:s.pendingIntents[0]??null},s.turn,0);}
-      catch(e){turn.phases.phase2_joint_inference.degraded=true;turn.failure=(e as Error).message;turn.phases.phase2_joint_inference.failure=turn.failure;for(const p of phases.slice(2))turn.phases[p]=skip('inference-failure');turn.turnOutput=this.template('clarification');await this.save(s,owner);return;}
+      catch(e){turn.phases.phase2_joint_inference.degraded=true;turn.failure=(e as Error).message;turn.phases.phase2_joint_inference.failure=turn.failure;for(const p of phases.slice(2))turn.phases[p]=skip('inference-failure');turn.turnOutput={conversationalText:retryReply};await this.save(s,owner);return;}
       turn.phases.phase2_joint_inference={executed:true,modelId:this.provider.model,promptTemplateVersion:'infer-v1',escapeHatchCandidatesAvailable:['__other__','__ambiguous__'],...inference};
     }
     const phase3:any={executed:true,stagedValidation:[],workerMutations:[]};turn.phases.phase3_state_transition=phase3;

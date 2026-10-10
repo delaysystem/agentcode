@@ -1,5 +1,5 @@
 import { For, Show, createEffect, createResource, createSignal, onCleanup } from 'solid-js';
-import { getSourceSetup, isTransportError, listSources } from './api';
+import { friendlyError, getSourceSetup, isTransportError, listSources } from './api';
 import { useSession } from './session';
 import { TurnView } from './TurnView';
 import type { CreateSessionInput } from '../contracts';
@@ -54,10 +54,9 @@ export default function App() {
         </header>
         <Show when={error()}>
           <div class="alert bad pagealert">
-            <strong>{error().startsWith('TURN_UNCONFIRMED') ? 'Turn unconfirmed.' : isTransportError(error()) ? 'Backend unreachable.' : 'Request failed.'}</strong>
-            {' '}{error()}{isTransportError(error()) ? ' The message and request ID are retained for a safe retry.' : ''}
-            <button class="btn" disabled={busy()} onClick={retryLast}>Retry</button>
-            <button class="btn" disabled={busy()} onClick={() => { void continueInSession(); }}>Continue session</button>
+            {friendlyError(error())}
+            <button class="btn" disabled={busy()} onClick={retryLast}>Try again</button>
+            <button class="btn" disabled={busy()} onClick={() => { void continueInSession(); }}>Continue conversation</button>
           </div>
         </Show>
         <Show when={notice()}><div class="alert good pagealert">{notice()}</div></Show>
@@ -88,7 +87,7 @@ export default function App() {
             <button class="btn" onClick={() => customSourceInput?.focus()}>Use a custom source</button>
           </div>
         </Show>
-        <Show when={error() && !isTransportError(error())}><div class="alert bad">{error()} <button class="btn" disabled={busy()} onClick={retryLast}>Retry</button><button class="btn" disabled={busy()} onClick={() => { void editSetup(); }}>Edit setup</button></div></Show>
+        <Show when={error() && !isTransportError(error())}><div class="alert bad">{friendlyError(error())} <button class="btn" disabled={busy()} onClick={retryLast}>Try again</button><button class="btn" disabled={busy()} onClick={() => { void editSetup(); }}>Edit setup</button></div></Show>
         <label>Agent source
           <select aria-label="Agent source" value={source()} onChange={e => setSource(e.currentTarget.value)} disabled={starting()}>
             <For each={sources()?.sources ?? []}>{s => <option value={s}>{s}</option>}</For>
@@ -98,7 +97,7 @@ export default function App() {
           <input class="textin" ref={customSourceInput} value={customSource()} onInput={e => setCustomSource(e.currentTarget.value)} placeholder="agents-example-2/…/Agent.genAiPlannerBundle" disabled={starting()} />
         </label>
         <Show when={sourceSetup.loading}><p class="sub">Reading the linked context required by this agent…</p></Show>
-        <Show when={sourceSetup.error}><div class="alert bad">Could not read this agent's setup: {String(sourceSetup.error.message ?? sourceSetup.error)} <button class="btn" onClick={() => refetchSourceSetup()}>Retry setup</button></div></Show>
+        <Show when={sourceSetup.error}><div class="alert bad">I couldn't read this agent's setup just now. <button class="btn" onClick={() => refetchSourceSetup()}>Try again</button></div></Show>
         <Show when={linkedBindings().length>0}>
           <section class="linked-setup" aria-label="Agent context">
             <h2>Agent context</h2>

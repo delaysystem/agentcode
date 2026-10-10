@@ -1,6 +1,6 @@
 import { createSignal, onCleanup, onMount } from 'solid-js';
 import { createStore, reconcile } from 'solid-js/store';
-import { closeSession, continueSession as continueAction, createSession, getTurns, isTransportError, patchSession, sendMessage } from './api';
+import { closeSession, continueSession as continueAction, createSession, getTurns, patchSession, sendMessage } from './api';
 import type { CreateSessionInput, SessionSnapshot, SessionUpdate, TurnEntry, TurnsPage } from '../contracts';
 
 type PendingMessage={id:string;text:string;retryOf?:string};
@@ -32,12 +32,12 @@ export function useSession() {
     finally {if(seq===generation)setStatus('idle');}
   };
   const retry=async<T,>(operation:()=>Promise<T>,seq:number):Promise<T>=>{
-    for(let attempt=0;attempt<30;attempt++){
+    for(let attempt=0;attempt<3;attempt++){
       if(seq!==generation)throw new Error('REQUEST_CANCELLED');
       try{return await operation();}
-      catch(e){const message=e instanceof Error?e.message:String(e);if(!isTransportError(message)&&message!=='SESSION_BUSY')throw e;}
+      catch(e){if(attempt===2)throw e;}
       setStatus('recovering');
-      await new Promise(resolve=>setTimeout(resolve,2000));
+      await new Promise(resolve=>setTimeout(resolve,attempt===0?500:1500));
     }
     throw new Error('TURN_UNCONFIRMED: retry safely with the same request ID.');
   };
@@ -77,7 +77,7 @@ export function useSession() {
     if(status()!=='idle')return;
     const seq=++generation;retryAction=null;setStatus('recovering');setNotice('');
     try{
-      const result=await getTurns(current.id);if(seq!==generation)return;
+      const result=await retry(()=>getTurns(current.id),seq);if(seq!==generation)return;
       apply(result);sessionStorage.removeItem(key(current.id));setInput('');setError('');setNotice(result.pendingAction?'Session refreshed. Complete the pending action to continue.':'Session refreshed. Continue with a new message.');
     }catch(e){
       if(seq===generation){setError(e instanceof Error?e.message:String(e));retryAction=()=>{void continueSession();};}
@@ -109,7 +109,7 @@ export function useSession() {
   onMount(async()=>{
     const id=location.hash.match(/^#s=([0-9a-f-]{36})$/i)?.[1];if(!id)return;
     await run('starting',async seq=>{
-      const result=await getTurns(id);if(seq!==generation)return;apply(result);
+      const result=await retry(()=>getTurns(id),seq);if(seq!==generation)return;apply(result);
       let pending:PendingMessage|null=null;try{pending=JSON.parse(sessionStorage.getItem(key(id))??'null');}catch{}
       if(pending){setInput(pending.text);const completed=await retry(()=>sendMessage(id,pending!),seq);if(seq===generation){apply(completed);setInput(completed.turn?.failure?pending.text:'');sessionStorage.removeItem(key(id));}}
       setNotice('Reattached to the saved session.');

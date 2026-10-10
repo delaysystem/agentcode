@@ -191,22 +191,25 @@ export async function verifyBrowser(base:string,id:string,out:string) {
     await call('Runtime.enable',{},sessionId);await call('Page.enable',{},sessionId);
     const evaluate=async(expression:string)=>{const result=await call('Runtime.evaluate',{expression,returnByValue:true,awaitPromise:true},sessionId);if(result.exceptionDetails)throw Error(result.exceptionDetails.text);return result.result.value;};
     const until=async(expression:string,timeout=30000)=>{const deadline=Date.now()+timeout;while(Date.now()<deadline){if(await evaluate(expression))return;await Bun.sleep(100);}throw Error('BROWSER_WAIT_TIMEOUT: '+expression);};
-    await until("document.querySelectorAll('article.turn').length===2");
+    await until("document.querySelectorAll('article.turn').length>=2");
+    const exposedFailures=await evaluate("[...document.querySelectorAll('article.turn')].filter(a=>a.querySelector('.turnhead .badge')?.textContent==='TRY AGAIN').map(a=>({latest:a===document.querySelectorAll('article.turn').item(document.querySelectorAll('article.turn').length-1),reply:a.querySelector('.bubble.agent p')?.textContent,visible:a.textContent,buttons:[...a.querySelectorAll('button')].map(b=>b.textContent.trim())}))");
+    for(const failure of exposedFailures){assert.equal(failure.reply,"I'm sorry, I couldn't complete that just now. Please try again, or send another message.");assert.doesNotMatch(failure.visible,/GOOGLE_HTTP_|WORKERS_AI_|REASONING_|Failure:/);if(failure.latest)assert.ok(failure.buttons.includes('Try again')&&failure.buttons.includes('Continue conversation'));}
     assert.equal(await evaluate("document.querySelectorAll('.sectionbody').length"),0);
     await evaluate("document.querySelector('details.section > summary').click()");
     await until("document.querySelectorAll('.sectionbody').length===1");
+    const turnCount=await evaluate("document.querySelectorAll('article.turn').length");
     await evaluate("const input=document.querySelector('input[aria-label=Message]');input.value='Hello again, what can you help me with?';input.dispatchEvent(new Event('input',{bubbles:true}));document.querySelector('form.composer').requestSubmit();");
-    await until("document.querySelectorAll('article.turn').length===3 && !document.querySelector('input[aria-label=Message]').disabled",180000);
+    await until(`document.querySelectorAll('article.turn').length===${turnCount+1} && !document.querySelector('input[aria-label=Message]').disabled`,180000);
     assert.equal(await evaluate("document.querySelectorAll('.sectionbody').length"),1,'Previously opened diagnostics retain their DOM identity.');
     assert.equal(await evaluate("document.querySelectorAll('article.turn .alert.bad').length"),0);
     // Exercise the consolidated diagnostics against the actual hosted turn.
-    await evaluate("[...document.querySelectorAll('article.turn')[1].querySelectorAll('details.section > summary')].find(s=>s.firstElementChild?.textContent==='Model calls').click()");
-    await until("document.querySelectorAll('article.turn')[1].querySelectorAll('.modelcall').length>0");
-    await evaluate("[...document.querySelectorAll('article.turn')[1].querySelectorAll('.modelcall details.section > summary')].find(s=>s.firstElementChild?.textContent==='Full request JSON').click()");
-    await until("[...document.querySelectorAll('article.turn')[1].querySelectorAll('details.section[open]')].some(d=>d.querySelector('summary')?.firstElementChild?.textContent==='Full request JSON' && d.querySelector('.jdetails'))");
-    await evaluate("[...document.querySelectorAll('article.turn')[1].querySelectorAll('.modelcall details.section > summary')].find(s=>s.firstElementChild?.textContent==='Raw AI exchange').click()");
-    await until("document.querySelectorAll('article.turn')[1].textContent.includes('Raw output returned:')");
-    assert.ok(await evaluate("document.querySelectorAll('article.turn')[1].textContent.includes('Input given to the AI — conversation:')"));
+    await evaluate("(()=>{const a=document.querySelectorAll('article.turn').item(document.querySelectorAll('article.turn').length-1);[...a.querySelectorAll('details.section > summary')].find(s=>s.firstElementChild?.textContent==='Model calls').click()})()");
+    await until("document.querySelectorAll('article.turn').item(document.querySelectorAll('article.turn').length-1).querySelectorAll('.modelcall').length>0");
+    await evaluate("(()=>{const a=document.querySelectorAll('article.turn').item(document.querySelectorAll('article.turn').length-1);[...a.querySelectorAll('.modelcall details.section > summary')].find(s=>s.firstElementChild?.textContent==='Full request JSON').click()})()");
+    await until("[...document.querySelectorAll('article.turn').item(document.querySelectorAll('article.turn').length-1).querySelectorAll('details.section[open]')].some(d=>d.querySelector('summary')?.firstElementChild?.textContent==='Full request JSON' && d.querySelector('.jdetails'))");
+    await evaluate("(()=>{const a=document.querySelectorAll('article.turn').item(document.querySelectorAll('article.turn').length-1);[...a.querySelectorAll('.modelcall details.section > summary')].find(s=>s.firstElementChild?.textContent==='Raw AI exchange').click()})()");
+    await until("document.querySelectorAll('article.turn').item(document.querySelectorAll('article.turn').length-1).textContent.includes('Raw output returned:')");
+    assert.ok(await evaluate("document.querySelectorAll('article.turn').item(document.querySelectorAll('article.turn').length-1).textContent.includes('Input given to the AI — conversation:')"));
     await evaluate("[...document.querySelector('article.turn').querySelectorAll('details.section > summary')].find(s=>s.firstElementChild?.textContent==='Init routing (CEL)').click()");
     await until("document.querySelector('article.turn .gates tbody tr')");
     assert.ok(await evaluate("document.querySelector('article.turn .gates tbody').textContent.includes('TRUE')"));
