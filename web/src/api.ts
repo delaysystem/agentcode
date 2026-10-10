@@ -1,11 +1,11 @@
 import type { CreateSessionInput, SessionPatch, SessionSnapshot, SessionUpdate, SourceSetup, TurnsPage } from '../contracts';
 export const isTransportError = (message:string) => message.startsWith('BACKEND_UNREACHABLE') || message.startsWith('BACKEND_TRUNCATED');
 export function friendlyError(message:string) {
-  if(isTransportError(message))return 'The connection was interrupted. Please try again; your conversation is still here.';
+  if(isTransportError(message))return 'The browser could not reach the worker.';
   if(message.startsWith('SESSION_AWAITING_INPUT'))return 'Complete the pending action above before continuing.';
-  if(message.startsWith('ACTION_MOCK_OUTPUT_SCHEMA_INVALID'))return 'That result does not match the required fields. Review it and try again.';
-  if(message.startsWith('INVALID_JSON')||message.startsWith('REQUEST_BODY_INVALID'))return 'Please check the values and try again.';
-  return "I couldn't complete that just now. Please try again or continue the conversation.";
+  if(message.startsWith('ACTION_MOCK_OUTPUT_SCHEMA_INVALID'))return 'That result does not match the required fields. Review the required fields.';
+  if(message.startsWith('INVALID_JSON')||message.startsWith('REQUEST_BODY_INVALID'))return 'The submitted values are invalid.';
+  return "The worker couldn't complete this request.";
 }
 export async function api<T>(path: string, init?: RequestInit):Promise<T> {
   let response: Response;
@@ -23,7 +23,7 @@ export async function api<T>(path: string, init?: RequestInit):Promise<T> {
 export const listSources = (): Promise<{ sources: string[] }> => api('/api/sources');
 export const getSourceSetup = (source:string): Promise<SourceSetup> => api('/api/source-setup?source='+encodeURIComponent(source));
 export const createSession = (input: CreateSessionInput): Promise<SessionUpdate> => api('/api/sessions', { method: 'POST', body: JSON.stringify(input) });
-export const sendMessage = (id: string, message: {id:string;text:string;retryOf?:string}): Promise<SessionUpdate> => api('/api/sessions/' + id + '/messages', { method: 'POST', body: JSON.stringify(message) });
+export const sendMessage = (id: string, message: {id:string;text:string}): Promise<SessionUpdate> => api('/api/sessions/' + id + '/messages', { method: 'POST', body: JSON.stringify(message) });
 export const closeSession = (id: string): Promise<any> => api('/api/sessions/' + id, { method: 'DELETE' });
 export const getSession = (id: string): Promise<SessionSnapshot> => api('/api/sessions/' + id);
 export const getTurns = (id: string,after=-1): Promise<TurnsPage> => api('/api/sessions/' + id + '/turns?after='+after);

@@ -115,23 +115,10 @@ export async function verifySetupScenarios(base:string,out:string,scenarios:Brow
         assert.ok(await evaluate(`document.querySelectorAll('article.turn').length>${count}`),scenario.source+': SolidJS did not send the user message');
         state=await snapshot();({state,stubCount}=await resolvePending(state,stubCount));await latestTurn();
       };
-      const retryBrowserTurn=async()=>{
-        const count=await evaluate("document.querySelectorAll('article.turn').length");
-        const clicked=await evaluate("(()=>{const buttons=[...(document.querySelectorAll('article.turn').item(document.querySelectorAll('article.turn').length-1)?.querySelectorAll('button')??[])],button=buttons.find(e=>e.textContent?.trim()==='Retry this turn');if(!button||button.disabled)return false;button.click();return true})()");
-        assert.ok(clicked,scenario.source+': transient hosted failure did not expose its retry button');
-        await until(`document.querySelectorAll('article.turn').length>${count}`,180000);
-        state=await snapshot();({state,stubCount}=await resolvePending(state,stubCount));await latestTurn();
-      };
-      const retryTransient=async()=>{
-        for(let retry=0;turn.failure&&/^(?:GOOGLE_(?:HTTP_(?:429|5\d\d)|GENERATION_INCOMPLETE|RESPONSE_MISSING)|REASONING_(?:JSON_INVALID|SCHEMA_INVALID))/.test(turn.failure)&&retry<3;retry++) {
-          console.log(scenario.source+': retrying transient hosted failure through SolidJS: '+turn.failure);
-          await Bun.sleep(turn.failure==='GOOGLE_HTTP_429'?60000:4000);await retryBrowserTurn();
-        }
-      };
-      await sendBrowserTurn(scenario.message??'Hello. What can you help me with?');await retryTransient();
+      await sendBrowserTurn(scenario.message??'Hello. What can you help me with?');
       for(const retryMessage of scenario.stubRetryMessages??[]) {
         if(!scenario.requireStub||stubCount||turn.failure)break;
-        await sendBrowserTurn(retryMessage);await retryTransient();
+        await sendBrowserTurn(retryMessage);
       }
       if(turn.failure&&/^(?:GOOGLE_(?:HTTP_(?:429|5\d\d)|GENERATION_INCOMPLETE|RESPONSE_MISSING)|REASONING_(?:JSON_INVALID|SCHEMA_INVALID))/.test(turn.failure)) {
         console.log('Skipped agent after repeated hosted-provider failures: '+scenario.source+' — '+turn.failure);
@@ -192,8 +179,9 @@ export async function verifyBrowser(base:string,id:string,out:string) {
     const evaluate=async(expression:string)=>{const result=await call('Runtime.evaluate',{expression,returnByValue:true,awaitPromise:true},sessionId);if(result.exceptionDetails)throw Error(result.exceptionDetails.text);return result.result.value;};
     const until=async(expression:string,timeout=30000)=>{const deadline=Date.now()+timeout;while(Date.now()<deadline){if(await evaluate(expression))return;await Bun.sleep(100);}throw Error('BROWSER_WAIT_TIMEOUT: '+expression);};
     await until("document.querySelectorAll('article.turn').length>=2");
-    const exposedFailures=await evaluate("[...document.querySelectorAll('article.turn')].filter(a=>a.querySelector('.turnhead .badge')?.textContent==='TRY AGAIN').map(a=>({latest:a===document.querySelectorAll('article.turn').item(document.querySelectorAll('article.turn').length-1),reply:a.querySelector('.bubble.agent p')?.textContent,visible:a.textContent,buttons:[...a.querySelectorAll('button')].map(b=>b.textContent.trim())}))");
-    for(const failure of exposedFailures){assert.equal(failure.reply,"I'm sorry, I couldn't complete that just now. Please try again, or send another message.");assert.doesNotMatch(failure.visible,/GOOGLE_HTTP_|WORKERS_AI_|REASONING_|Failure:/);if(failure.latest)assert.ok(failure.buttons.includes('Try again')&&failure.buttons.includes('Continue conversation'));}
+    const exposedFailures=await evaluate("[...document.querySelectorAll('article.turn')].filter(a=>a.querySelector('.turnhead .badge')?.textContent==='FAILED').map(a=>({latest:a===document.querySelectorAll('article.turn').item(document.querySelectorAll('article.turn').length-1),reply:a.querySelector('.bubble.agent p')?.textContent,visible:a.textContent,buttons:[...a.querySelectorAll('button')].map(b=>b.textContent.trim())}))");
+    for(const failure of exposedFailures){assert.equal(failure.reply,"I couldn't complete that after automatic retries.");assert.match(failure.visible,/Final error: [A-Z0-9_]+/);assert.ok(!failure.buttons.some((label:string)=>/try again|retry/i.test(label)));if(failure.latest)assert.ok(failure.buttons.includes('Continue conversation'));}
+    assert.equal(await evaluate("[...document.querySelectorAll('button')].some(button=>/try again|retry/i.test(button.textContent))"),false,'The browser must not offer manual retry controls.');
     assert.equal(await evaluate("document.querySelectorAll('.sectionbody').length"),0);
     await evaluate("document.querySelector('details.section > summary').click()");
     await until("document.querySelectorAll('.sectionbody').length===1");
@@ -216,6 +204,6 @@ export async function verifyBrowser(base:string,id:string,out:string) {
     const screenshot=await call('Page.captureScreenshot',{format:'png'},sessionId);await Bun.write(join(out,'browser.png'),Buffer.from(screenshot.data,'base64'));
     assert.deepEqual(errors,[]);
     await call('Target.closeTarget',{targetId:target.targetId});
-    console.log('Real Chrome: reload, lazy diagnostics, stable turns, unified model exchanges and CEL tables passed.');
+    console.log('Real Chrome: reload, final errors, no retry controls, lazy diagnostics, stable turns, unified model exchanges and CEL tables passed.');
   } finally {socket?.close();try{process.kill(-chrome.pid,'SIGTERM');}catch{}await chrome.exited;}
 }

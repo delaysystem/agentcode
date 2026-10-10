@@ -3,7 +3,7 @@ import { Json, JsonSection, Section } from './Json';
 import { ExchangeView } from './Exchange';
 
 const pretty = (value: any): string => { try { const out = JSON.stringify(value); return out === undefined ? 'undefined' : out; } catch { return '[unserializable]'; } };
-const retryReply="I'm sorry, I couldn't complete that just now. Please try again, or send another message.";
+const retryReply="I couldn't complete that after automatic retries.";
 function contextOutput(fields:string[], values:Record<string,string>) {
   const output:Record<string,any>={};
   for(const field of fields) {
@@ -22,7 +22,7 @@ function contextOutput(fields:string[], values:Record<string,string>) {
   return output;
 }
 
-export function TurnView(props: { entry: { turn: any; thinking: string[] }; index: number; isLatest: boolean; busy: boolean; onContinueOutput: (output:unknown) => Promise<boolean>; onContinueSession: () => void; onRetryTurn: (text:string,messageId:string) => Promise<boolean> }) {
+export function TurnView(props: { entry: { turn: any; thinking: string[] }; index: number; isLatest: boolean; busy: boolean; onContinueOutput: (output:unknown) => Promise<boolean>; onContinueSession: () => void }) {
   const turn = () => props.entry.turn ?? {};
   const pending = () => turn().pendingAction ?? null;
   const pendingContextFields = ():string[] => {const fields=pending()?.arguments?.fields;return pending()?.kind==='context'&&Array.isArray(fields)?fields.filter((field:unknown):field is string=>typeof field==='string'):[];};
@@ -40,7 +40,7 @@ export function TurnView(props: { entry: { turn: any; thinking: string[] }; inde
   const submitOutput = async () => {
     let output: unknown;
     try { output = pending()?.kind==='context'?contextOutput(pendingContextFields(),contextValues()):JSON.parse(outputText()); }
-    catch(error) { setOutputError(error instanceof SyntaxError?'Please enter valid JSON.':'That value could not be accepted. Review it and try again.'); return; }
+    catch(error) { setOutputError(error instanceof SyntaxError?'Please enter valid JSON.':'That value could not be accepted. Correct it and submit again.'); return; }
     setOutputError('');
     if (await props.onContinueOutput(output)) setOutputText('{\n  \n}');
   };
@@ -53,7 +53,7 @@ export function TurnView(props: { entry: { turn: any; thinking: string[] }; inde
   const gates = () => (Array.isArray(p4().actionEvaluations) ? p4().actionEvaluations : []);
   const initRouting = () => phases().init_routing;
   const needsRecovery = () => !!turn().failure || !!turn().warnings?.length || modelCalls().some((call:any)=>call.status!=='SUCCESS');
-  const status = () => (turn().status==='AWAITING_STUB'?'AWAITING_STUB':turn().failure ? 'TRY AGAIN' : 'OK');
+  const status = () => (turn().status==='AWAITING_STUB'?'AWAITING_STUB':turn().failure ? 'FAILED' : 'OK');
   return (
     <article class="turn">
       <header class="turnhead">
@@ -69,14 +69,13 @@ export function TurnView(props: { entry: { turn: any; thinking: string[] }; inde
         <span class="who">Agent{!turn().failure&&turn().turnOutput?.generator ? ' · ' + turn().turnOutput.generator : ''}{!turn().failure&&turn().turnOutput?.reasoning ? ' · ' + turn().turnOutput.reasoning : ''}</span>
         <p>{turn().failure ? retryReply : turn().turnOutput?.conversationalText ?? '[no outbound message]'}</p>
       </div>
-      <Show when={turn().failure}><div class="alert warn">That didn't go through. You can try again or continue the conversation.</div></Show>
+      <Show when={turn().failure}><div class="alert warn" role="alert">The worker retried this request automatically. Final error: <code>{String(turn().failure)}</code></div></Show>
       <Show when={props.isLatest && turn().failure}>
         <div class="row">
-          <button class="btn primary" disabled={props.busy} onClick={() => props.onRetryTurn(String(turn().clientInput ?? ''),String(turn().messageId ?? ''))}>Try again</button>
           <button class="btn" disabled={props.busy} onClick={props.onContinueSession}>Continue conversation</button>
         </div>
       </Show>
-      <Show when={Array.isArray(turn().warnings) && turn().warnings.length > 0}><div class="alert warn">I couldn't complete one part just now. You can ask me to try again.</div></Show>
+      <Show when={Array.isArray(turn().warnings) && turn().warnings.length > 0}><div class="alert warn">I couldn't complete one part of this request.</div></Show>
       <Show when={pending()}>
         <div class="alert warn">{pending()?.kind==='context'?<>The prompt needs these values: <strong>{pendingLabel()}</strong>. Enter them to continue.</>:<>Waiting for output from <strong>{pendingLabel()}</strong>. Enter its JSON result to continue.</>}</div>
         <JsonSection title="Dependency arguments and output schema" value={pending()} />

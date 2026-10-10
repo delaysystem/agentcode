@@ -5,17 +5,17 @@ import { TurnView } from './TurnView';
 import type { CreateSessionInput } from '../contracts';
 
 export default function App() {
-  const [sources,{refetch:refetchSources}]=createResource(listSources);
+  const [sources]=createResource(listSources);
   const [source,setSource]=createSignal(''),[customSource,setCustomSource]=createSignal('');
   const activeSource=()=>customSource().trim()||source();
-  const [sourceSetup,{refetch:refetchSourceSetup}]=createResource(activeSource,id=>id?getSourceSetup(id):Promise.resolve({source:'',linkedVariables:[]}));
+  const [sourceSetup]=createResource(activeSource,id=>id?getSourceSetup(id):Promise.resolve({source:'',linkedVariables:[]}));
   const [linkedValues,setLinkedValues]=createSignal<Record<string,string>>({}),[emptyLinked,setEmptyLinked]=createSignal<Record<string,boolean>>({});
   const [tenant,setTenant]=createSignal('web'),[subject,setSubject]=createSignal('web-tester'),[channel,setChannel]=createSignal('web');
   const [timeZone,setTimeZone]=createSignal(Intl.DateTimeFormat().resolvedOptions().timeZone);
   const [actionMode,setActionMode]=createSignal<CreateSessionInput['actionMode']>('auto');
   const [follow,setFollow]=createSignal(true),[elapsed,setElapsed]=createSignal(0);
   const controller=useSession();
-  const {session,turns,input,setInput,busy,starting,status,error,setError,notice,send,retryLast,retryTurn,continueSession,continueAfterTurnFailure,continueWithOutput,flipExtraOutputKeys,end}=controller;
+  const {session,turns,input,setInput,busy,starting,status,error,notice,send,continueSession,continueAfterTurnFailure,continueWithOutput,flipExtraOutputKeys,end}=controller;
   let scrollBox:HTMLDivElement|undefined,messageInput:HTMLInputElement|undefined,customSourceInput:HTMLInputElement|undefined;
   let previousSource='';
   createEffect(()=>{const list=sources()?.sources??[];if(list.length && !source())setSource(list[0]);});
@@ -55,17 +55,17 @@ export default function App() {
         <Show when={error()}>
           <div class="alert bad pagealert">
             {friendlyError(error())}
-            <button class="btn" disabled={busy()} onClick={retryLast}>Try again</button>
+            <code>{error()}</code>
             <button class="btn" disabled={busy()} onClick={() => { void continueInSession(); }}>Continue conversation</button>
           </div>
         </Show>
         <Show when={notice()}><div class="alert good pagealert">{notice()}</div></Show>
         <div class="turns" ref={scrollBox}>
-          <For each={turns()}>{(entry, i) => <TurnView entry={entry} index={i()} isLatest={i() === turns().length - 1} busy={busy()} onContinueOutput={continueWithOutput} onRetryTurn={retryTurn} onContinueSession={continueTurn} />}</For>
+          <For each={turns()}>{(entry, i) => <TurnView entry={entry} index={i()} isLatest={i() === turns().length - 1} busy={busy()} onContinueOutput={continueWithOutput} onContinueSession={continueTurn} />}</For>
           <Show when={busy() && status() === 'sending'}><div class="alert warn">Running turn… {elapsed()}s</div></Show>
           <Show when={busy() && status() === 'continuing'}><div class="alert warn">Resuming with the supplied output… {elapsed()}s</div></Show>
           <Show when={busy() && status() === 'settings'}><div class="alert warn">Saving session settings… {elapsed()}s</div></Show>
-          <Show when={busy() && status() === 'recovering'}><div class="alert warn">Reconnecting and checking the request… {elapsed()}s</div></Show>
+          <Show when={busy() && status() === 'refreshing'}><div class="alert warn">Refreshing the session… {elapsed()}s</div></Show>
         </div>
         <form class="composer" onSubmit={e => { e.preventDefault(); send(); }}>
           <input class="textin" ref={messageInput} value={input()} onInput={e => setInput(e.currentTarget.value)} placeholder="Message the agent…" disabled={busy() || !!session()?.pendingAction} aria-label="Message" />
@@ -81,13 +81,12 @@ export default function App() {
             <strong>Backend unreachable.</strong> The page cannot fetch {location.origin}/api.<br />
             1) In agentcode/, run: <span class="mono">bun run web</span><br />
             2) Open <span class="mono">http://127.0.0.1:3107/</span> — do not open web/dist/index.html directly.<br />
-            3) Click retry.<br />
-            <Show when={error()}><button class="btn" disabled={busy()} onClick={retryLast}>Retry request</button></Show>
-            <button class="btn" onClick={() => { setError(''); refetchSources(); }}>Retry connection</button>
+            The worker retries transient execution failures automatically. Reload this page after the worker is available again.<br />
+            <Show when={error()}><code>{error()}</code></Show>
             <button class="btn" onClick={() => customSourceInput?.focus()}>Use a custom source</button>
           </div>
         </Show>
-        <Show when={error() && !isTransportError(error())}><div class="alert bad">{friendlyError(error())} <button class="btn" disabled={busy()} onClick={retryLast}>Try again</button><button class="btn" disabled={busy()} onClick={() => { void editSetup(); }}>Edit setup</button></div></Show>
+        <Show when={error() && !isTransportError(error())}><div class="alert bad">{friendlyError(error())} <code>{error()}</code><button class="btn" disabled={busy()} onClick={() => { void editSetup(); }}>Edit setup</button></div></Show>
         <label>Agent source
           <select aria-label="Agent source" value={source()} onChange={e => setSource(e.currentTarget.value)} disabled={starting()}>
             <For each={sources()?.sources ?? []}>{s => <option value={s}>{s}</option>}</For>
@@ -97,7 +96,7 @@ export default function App() {
           <input class="textin" ref={customSourceInput} value={customSource()} onInput={e => setCustomSource(e.currentTarget.value)} placeholder="agents-example-2/…/Agent.genAiPlannerBundle" disabled={starting()} />
         </label>
         <Show when={sourceSetup.loading}><p class="sub">Reading the linked context required by this agent…</p></Show>
-        <Show when={sourceSetup.error}><div class="alert bad">I couldn't read this agent's setup just now. <button class="btn" onClick={() => refetchSourceSetup()}>Try again</button></div></Show>
+        <Show when={sourceSetup.error}><div class="alert bad">I couldn't read this agent's setup. <code>{sourceSetup.error instanceof Error ? sourceSetup.error.message : String(sourceSetup.error)}</code></div></Show>
         <Show when={linkedBindings().length>0}>
           <section class="linked-setup" aria-label="Agent context">
             <h2>Agent context</h2>

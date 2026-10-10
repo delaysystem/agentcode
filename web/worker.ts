@@ -32,6 +32,18 @@ const localCel = {
 };
 const json = (body: any, status = 200) => Response.json(body, { status });
 const failure = (e: any, status = 500) => json({ error: e instanceof Error ? e.message : String(e) }, status);
+const errorStatus=(message:string)=>message.includes('NOT_FOUND')||message.startsWith('SOURCE_NOT_BUNDLED')?404:message.includes('EXPIRED')?410:/BUSY|STALE|MISMATCH|AWAITING|ENDED/.test(message)?409:/REQUIRED|INVALID|TOO_LARGE|REJECTED/.test(message)?400:500;
+async function retryBackend<T>(operation:()=>Promise<T>,safeToRepeat=true):Promise<T> {
+  for(let attempt=0;;attempt++) {
+    try{return await operation();}
+    catch(error) {
+      const message=error instanceof Error?error.message:String(error);
+      const retryable=errorStatus(message)===500||message==='SESSION_BUSY'||message==='STATE_VERSION_CONFLICT';
+      if(!safeToRepeat||!retryable||attempt===2)throw error;
+      await new Promise(resolve=>setTimeout(resolve,attempt===0?250:1000));
+    }
+  }
+}
 
 function simEnv(env: WebEnv) {
   return {
@@ -40,7 +52,9 @@ function simEnv(env: WebEnv) {
   };
 }
 async function cmd(env: WebEnv, name: string, input: any) {
-  return executeCommand('/' + name, input, simEnv(env));
+  // Session creation has no idempotency key yet; resumed commands do.
+  const safeToRepeat = name !== 'run' || Boolean(input.resume);
+  return retryBackend(() => executeCommand('/' + name, input, simEnv(env)), safeToRepeat);
 }
 
 function sourceMetadata(found:(typeof SOURCES)[number]) {
@@ -141,7 +155,6 @@ async function body(request:Request) {
   assert(value && typeof value==='object' && !Array.isArray(value),'REQUEST_BODY_INVALID');return value;
 }
 const download=(name:string,value:unknown)=>new Response(JSON.stringify(value,null,2),{headers:{'Content-Type':'application/json','Content-Disposition':'attachment; filename="'+name+'"'}});
-const errorStatus=(message:string)=>message.includes('NOT_FOUND')||message.startsWith('SOURCE_NOT_BUNDLED')?404:message.includes('EXPIRED')?410:/BUSY|STALE|MISMATCH|AWAITING|ENDED/.test(message)?409:/REQUIRED|INVALID|TOO_LARGE|REJECTED/.test(message)?400:500;
 
 export default {
   async fetch(request:Request,env:WebEnv):Promise<Response> {

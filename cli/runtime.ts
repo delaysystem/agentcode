@@ -27,7 +27,7 @@ import { buildAgentforceInput, actionFunction, userInputFunction, suppliedAgentf
 const ajv=new Ajv({strict:false,allErrors:true});
 const inferValid=ajv.compile(inferenceSchema),synthesisValid=ajv.compile(synthesisSchema),planValid=ajv.compile(planSchema);
 export const phases=['phase1_intercept','phase2_joint_inference','phase3_state_transition','phase4_action_gating','phase5_execution_synthesis'];
-const retryReply="I'm sorry, I couldn't complete that just now. Please try again, or send another message.";
+const retryReply="I couldn't complete that request.";
 const skip=(reason:string)=>({executed:false,reason});
 export function validValue(v: Variable,value: any): boolean {
   if(value===null)return v.kind==='linked'||v.kind==='mutable' && v.default===undefined;
@@ -945,7 +945,7 @@ export class Runtime {
         turn.turnOutput=this.template(code.includes('BUDGET')?'budget':'failure');
       }
       if(turn.failure)turn.turnOutput={conversationalText:retryReply};
-      if(this.warnings.length){turn.warnings=[...new Set(this.warnings)];if(!turn.failure)turn.turnOutput.conversationalText=(turn.turnOutput.conversationalText??'')+'\nI could not complete one part just now. You can ask me to try again.';}
+      if(this.warnings.length){turn.warnings=[...new Set(this.warnings)];if(!turn.failure)turn.turnOutput.conversationalText=(turn.turnOutput.conversationalText??'')+'\nI could not complete one part of this request.';}
       turn.llmCallsThisTurn=this.calls;turn.modelCalls=this.modelRecords;turn.provider=this.provider.provider;turn.modelId=this.calls?this.provider.model:null;
       if(this.calls) {
         turn.phases.phase2_joint_inference.callRecords=this.modelRecords.filter(r=>r.operation==='infer');
