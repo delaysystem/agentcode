@@ -1154,6 +1154,10 @@ export class Runtime {
     if(this.bundle.policy.actionMode==='console' && this.bundle.policy.topics.length===1 && candidates[0].topicId===s.activeTopic)ambiguous=false;
     const topic=this.bundle.policy.topics.find(t=>t.id===candidates[0].topicId);
     if(!topic)ambiguous=true;
+    if(topic && !agent.topics.includes(topic.id)) {
+      const destination=this.bundle.policy.subagents.find(candidate=>candidate.topics.includes(topic.id));
+      if(!destination || !this.nativeAgent(s)?.tools.some(tool=>tool.kind==='transition'&&tool.target===destination.id))ambiguous=true;
+    }
     let changed=false;
     const allow=!ambiguous && topic ? topic : this.bundle.policy.topics.find(t=>t.id===s.activeTopic)!;
     s.pendingOperations??={};
@@ -1229,7 +1233,6 @@ export class Runtime {
     phase3.pendingIntents=[...s.pendingIntents];
     if(changed)phase3.routingEvaluations=await this.route(s);
     agent=this.bundle.policy.subagents.find(a=>a.id===s.activeSubagent)!;
-    if(topic && !agent.topics.includes(topic.id))ambiguous=true;
     if(!ambiguous && topic && agent.topics.includes(topic.id) && phase3.routingEvaluations?.actionTaken!=='FAIL_STAY')s.activeTopic=topic.id;
     phase3.activeSubagentPostEvaluation=s.activeSubagent;phase3.activeTopicPostEvaluation=s.activeTopic;
     await this.save(s,owner);
