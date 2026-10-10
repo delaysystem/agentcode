@@ -165,3 +165,11 @@ dist
 .env*
 !.env.example
 .wrangler/
+
+# Private agent tester sessions and setup
+.agentcode-tests/
+
+# Agent web tester sessions
+web-data/
+# Generated corpora bundle (run `bun run web:corpora`)
+web/corpora.gen.ts

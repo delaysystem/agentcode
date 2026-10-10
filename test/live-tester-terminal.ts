@@ -30,6 +30,7 @@ try {
   await answer('Tenant',live.tenant);
   await answer('Authenticated subject',userInfo().username);
   await answer('Channel','cli');
+  await answer('Session timezone','UTC');
   await answer('Initial procedure_counter',String(process.pid));
   await answer('Initial status_text','""');
   await answer('User/Organization merge data',JSON.stringify({User:{FirstName:userInfo().username},Organization:{Name:hostname()}}));
@@ -37,6 +38,9 @@ try {
   await answer('You','/workflow status_report {"question":"Report actual runtime status."}',true);
   await answer('You','/state',true);
   await answer('You','/status',true);
+  child.stdin.write('\x1b[5~');await child.stdin.flush();await new Promise(r=>setTimeout(r,1500));
+  assert.ok(clean(buffer).includes('newer hidden'),clean(buffer).slice(-500));
+  child.stdin.write('\x1b[6~');await child.stdin.flush();await new Promise(r=>setTimeout(r,1500));
   await answer('You','/save',true);
   await answer('You','/exit',true);child.stdin.end();
   const code=await child.exited;await reading;
@@ -44,6 +48,6 @@ try {
   assert.ok(full.includes('\x1b[2J'));assert.ok(clean(full).includes('Agent: '));
   assert.equal(report.outcome,'COMPLETED');
   const saved=await read(join(out,'setup.json'));assert.equal(saved.parse.decodeBase64,false);assert.equal(saved.context.promptContext.User.FirstName,userInfo().username);
-  const persisted=await independentSession(live,report.sessionId);assert.equal(persisted.variables.message_counter,2);assert.equal(persisted.variables.procedure_counter,process.pid+1);assert.ok(persisted.trace[1].llmCallsThisTurn>=2);assert.ok(persisted.trace.at(-1).turnOutput.conversationalText.length>0);
+  const persisted=await independentSession(live,report.sessionId);assert.equal(persisted.variables.message_counter,2);assert.equal(persisted.variables.procedure_counter,process.pid+1);assert.ok(persisted.trace[1].llmCallsThisTurn>=1);assert.ok(persisted.trace[1].modelCalls.some((call:any)=>call.provider && call.durationMs>0));assert.ok(persisted.trace.at(-1).turnOutput.conversationalText.length>0);
   console.log('Actual PTY setup wizard, TUI chat, state/status/save commands and hosted conversation independently verified in D1. '+live.out);
 } finally {if(!ended)child.kill();}

@@ -45,10 +45,11 @@ export class NativeCompiler {
   private type(node:any):string|null {const ref=this.ref(node);return ref?.startsWith('variables.')?this.policy.variables[ref.slice(10)]?.type??null:node?.__kind==='StringLiteral'?'string':node?.__kind==='BooleanLiteral'?'boolean':node?.__kind==='NumberLiteral'?'number':null;}
   private truth(node:any):string {
     const code=this.code(node),type=this.type(node);
-    if(type==='string')return '('+code+' != "")';
-    if(type && ['number','integer','money','basis-points'].includes(type))return '('+code+' != 0)';
-    if(type?.startsWith('list'))return '(size('+code+') > 0)';
+    if(type==='string')return '('+code+' != null && '+code+' != "")';
+    if(type && ['number','integer','money','basis-points'].includes(type))return '('+code+' != null && '+code+' != 0)';
+    if(type?.startsWith('list'))return '('+code+' != null && size('+code+') > 0)';
     if(type==='object')return '('+code+' != null)';
+    if(type==='boolean')return '('+code+' == true)';
     return code;
   }
   private scaledNumber(node:any,scale:number):number {
@@ -225,7 +226,7 @@ export class NativeCompiler {
       const type=emit(v.type),modifier=v.modifier?.name??'mutable';
       const compatible=type===variable.type || type==='number' && ['integer','money','basis-points'].includes(variable.type) || type.startsWith('list[')&&variable.type==='list';
       assert(compatible && modifier===variable.kind,'SOURCE_VARIABLE_CONTRACT_MISMATCH:'+name);
-      if(v.defaultValue) {
+      if(v.defaultValue!==undefined) {
         const raw=this.literal(v.defaultValue);
         assert(raw!==undefined,'UNSUPPORTED_SOURCE_DEFAULT:'+name);
         const value=typeof raw==='number'?this.scaledNumber(v.defaultValue,variable.scale??0):raw;

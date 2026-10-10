@@ -7,3 +7,10 @@ AGENTCODE_STATE_KEY=""
 
 # Optional account selection for Wrangler logins with multiple accounts.
 # CLOUDFLARE_ACCOUNT_ID=""
+
+# Tester reasoning: Gemini 3.5 Flash-Lite via Cloudflare AI Gateway.
+# Wrangler login authenticates the remote AI binding; no gateway token is needed.
+GOOGLE_API_KEY=""
+# The default gateway is created automatically on first authenticated use.
+# Optionally select an existing gateway in the same Wrangler account.
+# CLOUDFLARE_AI_GATEWAY_ID="default"

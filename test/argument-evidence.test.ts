@@ -1,0 +1,68 @@
+import { expect, test } from 'bun:test';
+import { ungroundedValues } from '../cli/schema.ts';
+import { Runtime } from '../cli/runtime.ts';
+import { hash } from '../cli/common.ts';
+
+const CONFIG = 'Coral Cloud Employee Agent helps employees with resort enquiries';
+
+test('pure: invented numbers and identifiers are ungrounded', () => {
+  expect(ungroundedValues({ amount: 50 }, ['issue resort credits'])).toEqual(['amount']);
+  expect(ungroundedValues({ contactid: '003g500000RnDPdAAN' }, ['issue resort credits'])).toEqual(['contactid']);
+  expect(ungroundedValues({ amount: 50, contactid: '003g500000RnDPdAAN' }, ['issue resort credits'])).toEqual(['amount', 'contactid']);
+});
+
+test('pure: values traceable to text are grounded', () => {
+  expect(ungroundedValues({ amount: 500 }, ['issue a 500 resort credit'])).toEqual([]);
+  expect(ungroundedValues({ amount: 19.99 }, ['credit of 19.99'])).toEqual([]);
+  expect(ungroundedValues({ contactid: '003g500000RnDPdAAN' }, ['to contact 003g500000RnDPdAAN'])).toEqual([]);
+  expect(ungroundedValues({ email: 'redware@duck.com' }, ['redware@duck.com'])).toEqual([]);
+  expect(ungroundedValues({ email: 'redware@duck.com' }, ['my email is redware@duck.com']).length).toBe(0);
+});
+
+test('pure: short plain strings are left to model inference, identifiers are not', () => {
+  expect(ungroundedValues({ activity: 'spa' }, ['I want a massage'])).toEqual([]);
+  expect(ungroundedValues({ code: 'A12' }, ['no codes here'])).toEqual(['code']);
+  expect(ungroundedValues({ membership: '12345' }, ['memberLookup'])).toEqual(['membership']);
+});
+
+test('pure: multi-token values need word overlap, clock dates are accepted', () => {
+  expect(ungroundedValues({ location: 'Coral Cloud Resorts' }, [CONFIG])).toEqual([]);
+  expect(ungroundedValues({ location: 'Atlantis Resort' }, [CONFIG])).toEqual(['location']);
+  expect(ungroundedValues({ query: 'Find all open Opportunities' }, ['show me sales'])).toEqual(['query']);
+  expect(ungroundedValues({ query: 'Find all open Opportunities' }, ['find all open opportunities please'])).toEqual([]);
+  expect(ungroundedValues({ day: '2026-10-09' }, ['tomorrow'], ['2026-10-08', '2026-10-09', '2026-10-07'])).toEqual([]);
+  expect(ungroundedValues({ day: '2031-01-01' }, ['tomorrow'], ['2026-10-08', '2026-10-09', '2026-10-07'])).toEqual(['day']);
+});
+
+test('pure: nesting attributes to the top field; non-strings skipped', () => {
+  expect(ungroundedValues({ record: { id: '003g500000RnDPdAAN' } }, ['id 003g500000RnDPdAAN'])).toEqual([]);
+  expect(ungroundedValues({ record: { id: '003g500000RnDPdAAN' } }, ['no ids'])).toEqual(['record']);
+  expect(ungroundedValues({ flag: true, note: '', missing: null }, ['nothing'])).toEqual([]);
+});
+
+const action: any = {
+  id: 'Issue_Resort_Credit', target: 'flow://Issue_Resort_Credit', class: 'C', gate: 'true',
+  inputs: { amount: { 'lightning:type': 'lightning__numberType' }, contactid: { 'lightning:type': 'lightning__textType' } },
+  outputs: {}, bindings: { amount: { model: true }, contactid: { model: true } }, writes: {}, faults: [],
+  inputSchema: { type: 'object', properties: { amount: { type: 'number' }, contactid: { type: 'string' } }, required: ['amount', 'contactid'], additionalProperties: false },
+};
+function runtimeFor(provider: string) {
+  const content: any = { engine: 'agentforce', irVersion: '2', celEngine: 'test-cel', parsedSource: { planner: {}, topics: [] }, policy: { simulationOnly: true, synthetic: true, executionMode: 'simulated-mock', actions: { Issue_Resort_Credit: action } } };
+  return new Runtime({ ...content, bundleHash: hash(content) } as any, { version: 'test-cel' } as any, null as any,
+    { provider, model: 'test-model', call: async () => { throw new Error('UNUSED'); } } as any, { mode: 'simulated-mock', seed: 'evidence-test' } as any);
+}
+const sessionFor = (clientInput: string, history: any[] = [], outputs: any = null): any => ({
+  working: { turn: { clientInput, phases: { phase5_execution_synthesis: { toolRounds: outputs ? [{ invocation: { result: { outputs } } }] : [] } } } },
+  history, timeZone: 'UTC', variables: {}, activeSubagent: 'x', activeTopic: 'y',
+});
+
+test('wiring: live providers reject invented args, scripted providers are exempt (authored fixtures)', async () => {
+  const live = runtimeFor('google') as any, scripted = runtimeFor('scripted') as any;
+  const invented = { amount: 50, contactid: '003g500000RnDPdAAN' };
+  const bare = sessionFor('issue resort credits');
+  await expect(live.validateArguments(action, bare, invented)).rejects.toThrow('ACTION_ARGUMENT_UNGROUNDED:amount,contactid');
+  await scripted.validateArguments(action, bare, invented);
+  await live.validateArguments(action, sessionFor('issue a 300 resort credit to 003g500000RnDPdAAN'), { amount: 300, contactid: '003g500000RnDPdAAN' });
+  await live.validateArguments(action, sessionFor('issue 300 credits', [{ user: 'my id is 003g500000RnDPdAAN' }]), { amount: 300, contactid: '003g500000RnDPdAAN' });
+  await live.validateArguments(action, sessionFor('issue 300 credits', [], { id: '003g500000RnDPdAAN' }), { amount: 300, contactid: '003g500000RnDPdAAN' });
+});

@@ -1,6 +1,7 @@
 import { assert, hash } from './common.ts';
 import { createHmac } from 'node:crypto';
 import { schemaMatches, validateSchemaSubset } from './schema.ts';
+import { AwaitingStub } from './execution.ts';
 
 export interface PromptVersion {
   id: string; status: string; body: string; inputs: Record<string, any>;
@@ -96,33 +97,120 @@ function path(root: any, names: string[]): any {
   for (const name of names) { assert(!['__proto__', 'prototype', 'constructor'].includes(name) && value != null && Object.hasOwn(value, name), 'PROMPT_MERGE_UNAVAILABLE:' + names.join('.')); value = value[name]; }
   return value;
 }
-export async function renderPrompt(template: PromptTemplate, args: any, context: any, tenant: string, targets: Record<string, LiveTarget>, services: LiveServices, options: { version?: string; failOnGroundingError?: boolean }, id: string) {
+export function providerOutputSchema(version:PromptVersion,provider:PromptVersion['providers'][number],target?:LiveTarget) {
+  if(target?.outputSchema)return target.outputSchema;
+  const providerIndex=version.providers.findIndex(p=>p.reference===provider.reference),texts=[version.body,...version.providers.slice(providerIndex+1).flatMap(p=>p.parameters.map(a=>a.expression))];
+  const paths=new Set<string>();
+  for(const text of texts)for(const match of text.matchAll(/\{!\$([^{}]+)\}/g)){
+    const expression=match[1];if(expression.startsWith(provider.reference+'.'))paths.add(expression.slice(provider.reference.length+1));
+  }
+  const schema:any={type:'object',properties:{},required:[],additionalProperties:true};
+  for(const value of paths){
+    const fields=value.split('.');if(fields.some(f=>!f||['__proto__','prototype','constructor'].includes(f)))continue;
+    let current=schema;
+    for(const [index,field] of fields.entries()){
+      current.properties[field]??=index===fields.length-1?{}:{type:'object',properties:{},required:[],additionalProperties:true};
+      if(!current.required.includes(field))current.required.push(field);
+      current=current.properties[field];
+    }
+  }
+  return schema;
+}
+const unsafePromptPathParts=new Set(['__proto__','prototype','constructor']);
+function promptContextParts(field:string) {
+  const parts=field.split('.');
+  assert(parts.every(part=>part&&!unsafePromptPathParts.has(part)),'PROMPT_CONTEXT_FIELD_INVALID');
+  return parts;
+}
+export function promptBodyMergeReferences(version:PromptVersion) {
+  return [...new Set([...version.body.matchAll(/\{!\$([^{}]+)\}/g)].map(match=>match[1]))];
+}
+export function promptMergeIsStructured(value:any) {
+  if(value!==null&&typeof value==='object')return true;
+  if(typeof value==='string')try{const parsed=JSON.parse(value);return parsed!==null&&typeof parsed==='object';}catch{}
+  return false;
+}
+function promptContextReferences(version:PromptVersion) {
+  const providers=new Set(version.providers.map(provider=>provider.reference)),fields=new Set<string>();
+  const texts=[version.body,...version.providers.flatMap(provider=>provider.parameters.map(parameter=>parameter.expression))];
+  for(const text of texts)for(const match of text.matchAll(/\{!\$([^{}]+)\}/g)){
+    const field=match[1],scope=field.split('.')[0];
+    if(scope.startsWith('Input:')||providers.has(scope))continue;
+    promptContextParts(field);
+    fields.add(field);
+  }
+  const references=[...fields];
+  for(const parent of references)assert(!references.some(child=>child!==parent&&child.startsWith(parent+'.')),'PROMPT_CONTEXT_REFERENCE_AMBIGUOUS');
+  return references;
+}
+export function missingPromptContext(version:PromptVersion,context:Record<string,any>) {
+  const fields:string[]=[];
+  for(const field of promptContextReferences(version)){
+    let value:any=context;
+    for(const part of promptContextParts(field)){if(value==null||typeof value!=='object'||!Object.hasOwn(value,part)){value=undefined;break;}value=value[part];}
+    if(value===undefined||value===null)fields.push(field);
+  }
+  return fields;
+}
+export function promptContextOutputSchema(fields:string[]) {
+  const schema:any={type:'object',properties:{},required:[],additionalProperties:false};
+  for(const field of fields){
+    const parts=promptContextParts(field);
+    let current=schema;
+    for(const [index,part] of parts.entries()){
+      current.properties[part]??=index===parts.length-1?{not:{type:'null'}}:{type:'object',properties:{},required:[],additionalProperties:false};
+      if(!current.required.includes(part))current.required.push(part);
+      current=current.properties[part];
+    }
+  }
+  return schema;
+}
+export function mergePromptContext(context:Record<string,any>,values:any,fields:string[]) {
+  const merged=structuredClone(context??{});
+  for(const parent of fields)assert(!fields.some(child=>child!==parent&&child.startsWith(parent+'.')),'PROMPT_CONTEXT_REFERENCE_AMBIGUOUS');
+  for(const field of fields){
+    const parts=promptContextParts(field);
+    let value=values;for(const part of parts){assert(value!=null&&typeof value==='object'&&Object.hasOwn(value,part),'PROMPT_CONTEXT_VALUE_REQUIRED:'+field);value=value[part];}
+    let target=merged;for(const part of parts.slice(0,-1)){if(!target[part]||typeof target[part]!=='object'||Array.isArray(target[part]))target[part]={};target=target[part];}
+    assert(value!==null,'PROMPT_CONTEXT_VALUE_REQUIRED:'+field);
+    target[parts.at(-1)!]=structuredClone(value);
+  }
+  return merged;
+}
+export async function renderPrompt(template: PromptTemplate, args: any, context: any, tenant: string, targets: Record<string, LiveTarget>, services: LiveServices, options: { version?: string; failOnGroundingError?: boolean; verbatimMergeExclusions?:string[] }, id: string, invokeProvider?: (provider:PromptVersion['providers'][number],parameters:Record<string,any>,outputSchema:any)=>Promise<any>) {
   const version = template.versions.find(v => v.id === (options.version ?? template.active));
   assert(version?.status === 'Published', 'PROMPT_VERSION_NOT_FOUND');
   const schema = { type: 'object', additionalProperties: false, properties: Object.fromEntries(Object.entries(version.inputs).map(([name, { reference, required, ...s }]) => [name, s])), required: Object.entries(version.inputs).filter(([, v]) => v.required).map(([name]) => name) };
   assert(await schemaMatches(schema, args, async () => false), 'PROMPT_INPUT_SCHEMA_INVALID');
   const data: Record<string, any> = {}; const warnings: string[] = []; const evidence: any[] = [];
-  const visibleContext:Record<string,any>={},visibleInputs:Record<string,any>={};let renderingBody=false;
+  const visibleContext:Record<string,any>={},visibleInputs:Record<string,any>={},bodyMerges:{reference:string;value:string;structured:boolean}[]=[];let renderingBody=false;
   const resolve = (expression: string): any => {
     const key = expression.replace(/^\{!\$/, '').replace(/\}$/, '');
     const [base, ...fields] = key.split('.');
     if (base.startsWith('Input:')) {const name=Object.entries(version.inputs).find(([,input])=>input.reference===base)?.[0]??base.slice(6);const value=path(args,[name,...fields]);if(renderingBody)visibleInputs[key]=value;return value;}
-    if (base === 'User' || base === 'Organization') {assert(fields.length>0,'PROMPT_CONTEXT_FIELD_REQUIRED');const value=path(context[base],fields);if(renderingBody)visibleContext[key]=value;return value;}
-    return path(data, [base, ...fields]);
+    if(version.providers.some(provider=>provider.reference===base))return path(data,[base,...fields]);
+    const value=path(context,[base,...fields]);if(renderingBody)visibleContext[key]=value;return value;
   };
-  const merge = (text: string, partial: boolean) => text.replace(/\{!\$([^{}]+)\}/g, (full) => {
-    try { const value = resolve(full); assert(value !== undefined, 'PROMPT_MERGE_UNAVAILABLE'); return typeof value === 'string' ? value : JSON.stringify(value); }
+  const merge = (text: string, partial: boolean) => text.replace(/\{!\$([^{}]+)\}/g, (full,reference) => {
+    try { const value = resolve(full); assert(value !== undefined, 'PROMPT_MERGE_UNAVAILABLE'); const rendered=typeof value === 'string' ? value : JSON.stringify(value);assert(rendered!==undefined,'PROMPT_MERGE_SERIALIZATION_FAILED');if(renderingBody)bodyMerges.push({reference,value:rendered,structured:promptMergeIsStructured(value)});return rendered; }
     catch (e) { if (!partial) throw e; const failure = (e as Error).message; warnings.push(failure); return '[unavailable source]'; }
   });
   for (const provider of version.providers) {
     try {
       const parameters: Record<string, any> = {};
       for (const p of provider.parameters) {parameters[p.name] = /^\{!\$[^{}]+\}$/.test(p.expression) ? resolve(p.expression) : merge(p.expression, false);assert(!p.required || parameters[p.name]!=null,'PROMPT_PROVIDER_PARAMETER_REQUIRED:'+p.name);}
-      data[provider.reference] = await services.invoke(targets[provider.target], tenant, parameters, hash([id, provider.reference, parameters]));
+      const schema=providerOutputSchema(version,provider,targets[provider.target]);
+      data[provider.reference] = invokeProvider
+        ? await invokeProvider(provider,parameters,schema)
+        : await services.invoke(targets[provider.target], tenant, parameters, hash([id, provider.reference, parameters]));
       evidence.push({ reference: provider.reference, status: 'SUCCESS', responseHash: hash(data[provider.reference]) });
-    } catch (e) { const code = (e as Error).message; warnings.push(provider.reference + ': ' + code); evidence.push({ reference: provider.reference, status: 'FAILURE', code }); }
+    } catch (e) { if(e instanceof AwaitingStub)throw e;const code = (e as Error).message; warnings.push(provider.reference + ': ' + code); evidence.push({ reference: provider.reference, status: 'FAILURE', code }); }
   }
   renderingBody=true;const body = merge(version.body, true);
   if (warnings.length && options.failOnGroundingError) throw new Error('PROMPT_GROUNDING_FAILED:' + warnings.join('; '));
-  return { body, version, warnings: [...new Set(warnings)], evidence, facts: { inputs:visibleInputs, context:visibleContext, providers:data } };
+  const exclusions=new Set(options.verbatimMergeExclusions??[]);
+  const includedMerges=bodyMerges.filter(merge=>merge.value.length>0);
+  const verbatimMergeValues=[...new Set(includedMerges.filter(merge=>!merge.structured&&!exclusions.has(merge.reference)).map(merge=>merge.value))];
+  const internalMergeValues=[...new Set(includedMerges.filter(merge=>merge.structured).map(merge=>merge.value))];
+  return { body, version, warnings: [...new Set(warnings)], evidence, verbatimMergeValues, internalMergeValues, facts: { inputs:visibleInputs, context:visibleContext, providers:data } };
 }

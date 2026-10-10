@@ -1,0 +1,1 @@
+CREATE TABLE maintenance (key TEXT PRIMARY KEY, next INTEGER NOT NULL);

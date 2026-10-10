@@ -1,0 +1,1 @@
+ALTER TABLE session_turns ADD COLUMN completed INTEGER NOT NULL DEFAULT 1;

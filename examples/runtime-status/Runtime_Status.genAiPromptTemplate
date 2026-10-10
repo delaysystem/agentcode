@@ -1,6 +1,6 @@
 <GenAiPromptTemplate>
 <developerName>Runtime_Status</developerName><activeVersionIdentifier>published-1</activeVersionIdentifier>
 <templateVersions><versionIdentifier>published-1</versionIdentifier><status>Published</status>
-<content>Summarize this tenant's actual runtime status in a bullet list. Use only the observed database facts below. Do not invent activities or people. Database observations: {!$D1:RuntimeStatus}</content>
+<content>Summarize the current runtime status in a concise, natural bullet list. Use the facts below to inform your answer, but do not repeat serialized records or describe where the information came from. Do not invent activities or people. Facts: {!$D1:RuntimeStatus}</content>
 <templateDataProviders><definition>d1://runtime-status</definition><referenceName>D1:RuntimeStatus</referenceName></templateDataProviders>
 </templateVersions></GenAiPromptTemplate>

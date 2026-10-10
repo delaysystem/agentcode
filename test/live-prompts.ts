@@ -1,9 +1,10 @@
 // Executes the runtime-status application against actual D1 and hosted AI.
-import { mkdtemp, readFile, readdir } from 'node:fs/promises';
+import { mkdtemp, readFile, readdir, unlink } from 'node:fs/promises';
 import { tmpdir, userInfo } from 'node:os';
 import { join, resolve } from 'node:path';
 import { parseEnv } from 'node:util';
 import { createHmac } from 'node:crypto';
+import { gunzipSync } from 'node:zlib';
 import { strict as assert } from 'node:assert';
 import { Harness, read, write } from '../launcher.ts';
 
@@ -28,10 +29,16 @@ export async function independentSession(live:Awaited<ReturnType<typeof prepareL
   const tenantRef=createHmac('sha256',secret).update(live.tenant).digest('hex');
   const quote=(s:string)=>"'"+s.replaceAll("'","'\\''")+"'";
   async function sql(query:string) {
+    // Wrangler-under-Bun truncates piped stdout at 64KB; large turn payloads
+    // must round-trip through a file instead of a stdout pipe.
+    const tmp=join(tmpdir(),`agentcode-sql-${crypto.randomUUID()}.json`);
     const args=['bun','run',join(live.project,'node_modules/.bin/wrangler'),'d1','execute','agentcode-simulation','--local','--persist-to',live.state,'--config',join(live.project,'wrangler.simulator.jsonc'),'--command',query,'--json'];
-    const child=Bun.spawn(['bash','-o','pipefail','-c',args.map(quote).join(' ')+' | jq \'map(.results) | add\''],{cwd:live.project,stdout:'pipe',stderr:'pipe'});
+    const child=Bun.spawn(['bash','-o','pipefail','-c',args.map(quote).join(' ')+' > '+quote(tmp)],{cwd:live.project,stdout:'pipe',stderr:'pipe'});
     const [stdout,stderr,code]=await Promise.all([new Response(child.stdout).text(),new Response(child.stderr).text(),child.exited]);
-    assert.equal(code,0,stderr);return JSON.parse(stdout);
+    try {
+      assert.equal(code,0,stderr||stdout);
+      return (JSON.parse(await readFile(tmp,'utf8')) as any[]).map(r=>r.results).flat();
+    } finally {await unlink(tmp).catch(()=>{});}
   }
   const rows=await sql(`SELECT payload FROM sessions WHERE tenant='${tenantRef}' AND id='${id}'`);assert.equal(rows.length,1);
   const [version,subject,iv,body]=rows[0].payload.split('.');assert.equal(version,'v2');assert.match(subject,/^[a-f0-9]{64}$/);
@@ -43,6 +50,7 @@ export async function independentSession(live:Awaited<ReturnType<typeof prepareL
   const raw=await decrypt(wrapping,keys[0].wrapped,`${live.tenant}:key:${subject}`);
   const key=await crypto.subtle.importKey('raw',Buffer.from(raw,'base64'),'AES-GCM',false,['decrypt']);
   const session=await decrypt(key,`${iv}.${body}`,`${live.tenant}:${id}`);
+  if(session.workingCompressed!==undefined){session.working=JSON.parse(gunzipSync(Buffer.from(session.workingCompressed,'base64')).toString());delete session.workingCompressed;}
   const turns=await sql(`SELECT turn,payload FROM session_turns WHERE tenant='${tenantRef}' AND session='${id}' ORDER BY turn`);
   session.trace=await Promise.all(turns.map(async(row:any)=>{
     const [,ref,...parts]=row.payload.split('.');assert.equal(ref,subject);
@@ -62,7 +70,7 @@ async function main() {
     assert.equal(turn.modelCalls[0].template.evidence[0].status,'SUCCESS');assert.ok(turn.modelCalls[0].usage.inputTokens>0);
     const persisted=await independentSession(live,result.sessionId);assert.equal(persisted.variables.message_counter,1);
     assert.equal(persisted.trace.at(-1).modelCalls[0].template.version,'published-1');
-    const duplicate=await live.harness.command('run',{bundle:compiled.bundle,tenant:live.tenant,context:live.context,actions:{mode:'local-live'},resume:result.sessionId,messages:[{id:persisted.working?.messageId??turn.messageId??'invalid-input',text:'Reject undeclared inputs.',entry:{kind:'action',target:'Status',inputs:{unknown:true}}}]});
+    const duplicate=await live.harness.command('run',{bundle:compiled.bundle,tenant:live.tenant,context:live.context,actions:{mode:'local-live'},resume:result.sessionId,messages:[{id:crypto.randomUUID(),text:'Reject undeclared inputs.',entry:{kind:'action',target:'Status',inputs:{unknown:true}}}]});
     assert.equal(duplicate.turns[0].failure,'ENTRY_INPUT_SCHEMA_INVALID');
     const rejected=await independentSession(live,result.sessionId);assert.equal(rejected.variables.message_counter,2);assert.equal(rejected.trace.at(-1).llmCallsThisTurn,0);
     delete live.policy.resolvers['d1://runtime-status'];

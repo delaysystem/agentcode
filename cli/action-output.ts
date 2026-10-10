@@ -1,0 +1,21 @@
+import { assert } from './common.ts';
+import { schemaMatches } from './schema.ts';
+import type { Action } from './common.ts';
+import type { Cel } from './cel.ts';
+
+export function outputSchema(action: Partial<Action>) {
+  return (action as any).outputSchema ?? {
+    type: 'object', additionalProperties: false,
+    properties: Object.fromEntries(Object.entries(action.outputs ?? {}).map(([name, { required, visible, ...field }]) => [name, field])),
+    required: Object.entries(action.outputs ?? {}).filter(([, field]) => field.required).map(([name]) => name),
+  };
+}
+export async function validateOutputs(action: Partial<Action>, outputs: unknown, cel: Cel, allowExtraKeys=false) {
+  assert(outputs && typeof outputs === 'object' && !Array.isArray(outputs), 'ACTION_MOCK_OUTPUT_SCHEMA_INVALID');
+  const schema=outputSchema(action),value=structuredClone(outputs);
+  if(await schemaMatches(schema,value,async (pattern,item) =>
+    (await cel.evaluate('variables.formatValue.matches(' + JSON.stringify(pattern) + ')', { formatValue:item })).celOutcome === 'TRUE',schema,0,allowExtraKeys))return;
+  const outputKeys=Object.keys(schema?.properties??{}),inputKeys=Object.keys((action as any).inputSchema?.properties??action.inputs??{}),receivedKeys=Object.keys(value);
+  const looksLikeInputs=receivedKeys.length>0&&receivedKeys.every(key=>inputKeys.includes(key)&&!outputKeys.includes(key));
+  assert(false,'ACTION_MOCK_OUTPUT_SCHEMA_INVALID: expected output keys ['+outputKeys.join(', ')+']'+(looksLikeInputs?'; received keys match action inputs':''));
+}

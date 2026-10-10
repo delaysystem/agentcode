@@ -3,12 +3,13 @@ import { parse } from '@agentscript/parser';
 import { Dialect, isNamedMap } from '@agentscript/language';
 import { simulatorSchema } from './dialect.ts';
 import { XMLParser, XMLValidator } from 'fast-xml-parser';
-import { assert, hash, IR_VERSION, VERSION, type Bundle, type Policy, type Diagnostic } from './common.ts';
+import { assert, hash, IR_VERSION, VERSION, type Action, type Bundle, type Policy, type Diagnostic } from './common.ts';
 import type { Cel } from './cel.ts';
 import { validateSchemaSubset } from './schema.ts';
 import { NativeCompiler, type NativeProgram } from './native.ts';
-import { parsePrompt, type PromptTemplate } from './prompts.ts';
+import { parsePrompt, promptBodyMergeReferences, type PromptTemplate } from './prompts.ts';
 import { describeSource } from './source-setup.ts';
+import { validateProfile } from './agentforce-input.ts';
 export interface ParseOptions {sourcePreference?:'auto'|'requested';decodeBase64?:boolean;warningsAsErrors?:boolean}
 
 const xml = new XMLParser({ ignoreAttributes: false, parseTagValue: false, trimValues: true });
@@ -169,14 +170,35 @@ export class Compiler {
         await this.validatePolicy(policy,source,sourceActions,sourceVars);
         for(const [id,action] of Object.entries(policy.actions))if(action.target?.startsWith('prompt://')) {
           const name=action.target.slice(9);
-          const matches=corpus.filter(p=>/\.genAiPromptTemplate(?:-meta\.xml)?$/.test(p) && basename(p).split('.')[0]===name);
+          const templateFiles=corpus.filter(p=>/\.genAiPromptTemplate(?:-meta\.xml)?$/.test(p));
+          let matches=templateFiles.filter(p=>basename(p).split('.')[0]===name);
+          const unqualified=name.includes('__')?name.slice(name.indexOf('__')+2):'';
+          if(!matches.length&&unqualified)matches=templateFiles.filter(p=>basename(p).split('.')[0]===unqualified);
           assert(matches.length===1,'PROMPT_TEMPLATE_NOT_FOUND_OR_AMBIGUOUS:'+name);
           const template=promptTemplates[name]??parsePrompt((await this.readXml(matches[0])).GenAiPromptTemplate,matches[0]);
           promptTemplates[name]=template;
           const selected=template.versions.find(v=>v.id===(policy.promptOptions?.[id]?.version??template.active));
           assert(selected?.status==='Published','PROMPT_VERSION_NOT_FOUND:'+name);
+          if(policy.actionMode==='console') {
+            const bindings=action.bindings??{};
+            const promptAction=action as Partial<Action>&{inputSchema?:unknown;outputSchema?:unknown};
+            action.inputs=Object.fromEntries(Object.entries(selected.inputs).map(([field,input])=>[field,{type:input.type,required:input.required}]));
+            action.bindings=Object.fromEntries(Object.entries(selected.inputs).map(([field,input])=>[field,bindings[field]??{model:true,...(!input.required?{optional:true}:{})}]));
+            delete promptAction.inputSchema;
+            if(!Object.keys(action.outputs??{}).length){action.outputs={promptResponse:{type:'string',required:true,visible:true}};delete promptAction.outputSchema;}
+          }
           for(const [field,input] of Object.entries(selected.inputs))assert(action.inputs?.[field]?.type===input.type && (!input.required||action.inputs?.[field]?.required),'PROMPT_ACTION_INPUT_MISMATCH:'+id+'.'+field);
           assert(Object.keys(action.inputs??{}).every(field=>selected.inputs[field]),'PROMPT_ACTION_INPUT_MISMATCH:'+id);
+          const promptOptions:NonNullable<Policy['promptOptions']>[string]|undefined=policy.promptOptions?.[id],exclusions=promptOptions?.verbatimMergeExclusions;
+          assert(exclusions===undefined || Array.isArray(exclusions) && exclusions.every(field=>typeof field==='string'&&field.length>0) && new Set(exclusions).size===exclusions.length,'PROMPT_VERBATIM_EXCLUSIONS_INVALID:'+id);
+          const bodyReferences=new Set(promptBodyMergeReferences(selected));
+          for(const field of exclusions??[])assert(bodyReferences.has(field),'PROMPT_VERBATIM_EXCLUSION_NOT_FOUND:'+id+':'+field);
+          if(promptOptions?.verbatimMergeFallback!==undefined) {
+            assert(promptOptions.verbatimMergeFallback==='append','PROMPT_VERBATIM_FALLBACK_INVALID:'+id);
+            const responseField=promptOptions.responseField??Object.keys(action.outputs??{}).find(name=>action.outputs?.[name]?.type==='string');
+            const responseOutput=typeof responseField==='string'?action.outputs?.[responseField]:undefined;
+            assert(!selected.outputSchema && responseOutput?.type==='string','PROMPT_VERBATIM_APPEND_REQUIRES_TEXT_OUTPUT:'+id);
+          }
         }
         for(const expression of nativeProgram?.expressions??[])await this.expression(expression.cel,source,policy);
       }
@@ -204,14 +226,14 @@ export class Compiler {
       else topics.push((await this.readXml(matches[0])).GenAiPlugin);
     }
     const actions: Record<string,any> = {};
-    for (const topic of topics) {
-      const local = array(topic.localActions);
-      const links = [...array(topic.genAiFunctions),...array(topic.localActionLinks)].map(f=>f.functionName).filter(Boolean);
+    for (const topic of [planner,...topics]) {
+      const local = topic===planner?[...array(planner.plannerActions),...array(planner.localActions)]:array(topic.localActions);
+      const links = [...array(topic.genAiFunctions),...array(topic.localActionLinks)].map(f=>f.functionName??f.genAiFunctionName).filter(Boolean);
       for (const link of links) {
         if (local.some(a=>[a.fullName,a.developerName,a.localDeveloperName].includes(link))) continue;
         const matches = corpus.filter(p=>/\.genAiFunction(?:-meta\.xml)?$/.test(p) && basename(p).split('.')[0] === link);
         if (matches.length !== 1) this.diagnostic('FUNCTION_REFERENCE_NOT_FOUND',source,'Function must resolve uniquely: '+link,'Supply the referenced function metadata.');
-        else { const doc = await this.readXml(matches[0]); local.push({...doc.GenAiFunction,__file:matches[0]}); }
+        else { const doc = await this.readXml(matches[0]); local.push({...doc.GenAiFunction,fullName:doc.GenAiFunction?.fullName??link,__file:matches[0]}); }
       }
       topic.resolvedActions = local;
       for (const action of local) {
@@ -220,12 +242,25 @@ export class Compiler {
         const scheme = schemes[String(action.invocationTargetType??'').trim().toLowerCase()];
         if (!name || !scheme || !action.invocationTarget) { this.diagnostic('UNSUPPORTED_ACTION_TARGET',source,'Function has no supported target.','Supply a supported invocation target.'); continue; }
         const normalized: any = {id:name,target:scheme+'://'+action.invocationTarget,source:action};
+        const identifiers=[...new Set([action.fullName,action.developerName,action.localDeveloperName,name].filter(Boolean))];
+        const topicIdentifiers=[...new Set([topic.fullName,topic.developerName,topic.localDeveloperName].filter(Boolean))];
+        assert([...identifiers,...topicIdentifiers].every(id=>typeof id==='string' && !/[\\/]/.test(id) && id!=='.' && id!=='..'),'ACTION_IDENTIFIER_INVALID');
+        const bundleRoot=dirname(source);
+        const roots=action.__file?[join(dirname(action.__file),basename(action.__file).split('.')[0]),dirname(action.__file)]:topic===planner
+          ? identifiers.flatMap(id=>[join(bundleRoot,'plannerActions',id),join(bundleRoot,'localActions',id)])
+          : topicIdentifiers.flatMap(t=>identifiers.map(id=>join(bundleRoot,'localActions',t,id)));
+        const scoped=roots.find(dir=>corpus.some(p=>p.startsWith(dir+'/')));
+        const hasBundleLayout=corpus.some(p=>p.startsWith(join(bundleRoot,'plannerActions')+'/')||p.startsWith(join(bundleRoot,'localActions')+'/'));
         for (const direction of ['input','output']) {
-          const matching = corpus.filter(p=>(p.endsWith('/'+direction+'/schema.json') || p.endsWith('/'+direction+'Schema.json')) && (p.includes('/'+(action.fullName ?? name)+'/') || p.includes('/'+name+'/')));
+          // Source-format assets belong to this definition's bundle/function.
+          // Never borrow a missing schema from another bundle with the same name.
+          const matching = scoped
+            ? corpus.filter(p=>p===join(scoped,direction,'schema.json')||p===join(scoped,direction+'Schema.json'))
+            : hasBundleLayout?[]:corpus.filter(p=>(p.endsWith('/'+direction+'/schema.json') || p.endsWith('/'+direction+'Schema.json')) && identifiers.some(id=>p.includes('/'+id+'/')));
           if (matching.length === 1) normalized[direction+'Schema'] = JSON.parse(await this.read(matching[0]));
           else this.diagnostic('ACTION_SCHEMA_NOT_FOUND',source,'Action schema must resolve uniquely: '+name+'/'+direction,'Narrow the metadata root or supply authoritative action schemas.');
         }
-        if (actions[name] && actions[name].target !== normalized.target) this.diagnostic('DUPLICATE_FUNCTION',source,'Conflicting function '+name,'Remove ambiguous function definitions.');
+        if (actions[name] && (actions[name].target !== normalized.target || hash([actions[name].inputSchema??null,actions[name].outputSchema??null])!==hash([normalized.inputSchema??null,normalized.outputSchema??null]))) this.diagnostic('DUPLICATE_FUNCTION',source,'Conflicting function '+name,'Remove ambiguous function definitions.');
         actions[name] = normalized;
       }
     }
@@ -233,10 +268,16 @@ export class Compiler {
     return {document:{planner,topics},actions};
   }
   private async validatePolicy(policy: Policy, file: string, sourceActions: Record<string,any>, sourceVars: Record<string,any>) {
+    assert(policy.executionMode==='local-live' && ['workers-ai','google'].includes(policy.provider?.kind),'LIVE_POLICY_REQUIRED');
+    if(policy.agentforceProfile)validateProfile(policy.agentforceProfile);
+    if(policy.actionMode!==undefined){assert(policy.actionMode==='console' && policy.executionMode==='local-live' && policy.synthetic===true && ['workers-ai','google'].includes(policy.provider.kind),'CONSOLE_ACTION_POLICY_REQUIRED');for(const action of Object.values(policy.actions))assert(Object.keys(action.writes??{}).length===0,'CONSOLE_ACTION_WRITES_FORBIDDEN');}
     assert(policy.simulationOnly === true && typeof policy.synthetic === 'boolean','SIMULATION_ONLY_REQUIRED');
-    if(!policy.synthetic && policy.provider.kind!=='scripted') {
-      assert(policy.provider.privacy?.variables,'PRIVACY_VARIABLE_POLICY_REQUIRED');
-      for(const [name,v] of Object.entries(policy.variables))if(v.type==='string' || v.type==='object' || v.type.startsWith('list'))assert(typeof policy.provider.privacy.variables[name]==='boolean','PRIVACY_CLASSIFICATION_REQUIRED:'+name);
+    for(const [id,options] of Object.entries(policy.promptOptions??{})) {
+      assert(policy.actions[id]?.target?.startsWith('prompt://'),'PROMPT_OPTIONS_ACTION_INVALID:'+id);
+      assert(options && typeof options==='object' && !Array.isArray(options),'PROMPT_OPTIONS_INVALID:'+id);
+      assert((options as any).verbatimMergeFallback===undefined || (options as any).verbatimMergeFallback==='append','PROMPT_VERBATIM_FALLBACK_INVALID:'+id);
+      const exclusions=(options as any).verbatimMergeExclusions;
+      assert(exclusions===undefined || Array.isArray(exclusions) && exclusions.every((field:any)=>typeof field==='string'&&field.length>0) && new Set(exclusions).size===exclusions.length,'PROMPT_VERBATIM_EXCLUSIONS_INVALID:'+id);
     }
     for(const [name,cap] of Object.entries({maxLlmCalls:24,maxToolRounds:12,maxMessageBytes:16384,maxEvaluations:200,phaseTimeoutMs:180000,maxTurns:200}))if((policy.budgets as any)?.[name]!==undefined)assert(Number.isInteger((policy.budgets as any)[name]) && (policy.budgets as any)[name]>0 && (policy.budgets as any)[name]<=cap,'INVALID_HARD_BUDGET:'+name);
     for(const [name,cap] of Object.entries({idleHours:24,absoluteDays:7,contentDays:30}))if((policy.retention as any)?.[name]!==undefined)assert(typeof (policy.retention as any)[name]==='number' && (policy.retention as any)[name]>0 && (policy.retention as any)[name]<=cap,'INVALID_RETENTION:'+name);
@@ -252,7 +293,10 @@ export class Compiler {
     for (const [name,v] of Object.entries(policy.variables)) {
       assert(['string','boolean','number','integer','money','basis-points','object','list','list[string]'].includes(v.type),'UNSUPPORTED_CANONICAL_TYPE:'+name);
       assert(Number.isInteger(v.tier) && v.tier>=0 && v.tier<=3 && v.writers.length>0,'VARIABLE_WRITER_REQUIRED:'+name);
-      if (v.kind !== 'linked') assert(v.default !== undefined,'VARIABLE_DEFAULT_REQUIRED:'+name);
+      if (v.kind !== 'linked' && v.default === undefined) {
+        const sourceVariable=this.description?.variables?.[name];
+        assert(sourceVariable?.kind==='mutable' && sourceVariable.default===undefined,'VARIABLE_DEFAULT_REQUIRED:'+name);
+      }
       if (v.kind==='linked') assert(v.writers.length===1 && v.writers[0]==='context' && v.operations.length===0,'LINKED_READ_ONLY:'+name);
       if (v.tier<2) assert(!v.writers.includes('model') && v.operations.length===0,'PRIVILEGED_EXTRACTION:'+name);
       if (v.pattern) assert(!/\\[1-9]|\(\?[=!<]|[+*?]\+/.test(v.pattern),'UNSUPPORTED_RE2_PATTERN:'+name);
@@ -269,7 +313,7 @@ export class Compiler {
       if (s.outputSchema) p.outputSchema = s.outputSchema;
       p.sourceContract = s;
       const confirmation = s.source?.isConfirmationRequired;
-      if (confirmation === 'true') p.confirmation = {kind:'always',source:'legacy-xml'};
+      if (confirmation === 'true' && policy.actionMode!=='console') p.confirmation = {kind:'always',source:'legacy-xml'};
       if (confirmation === 'false') p.confirmation = {kind:'never',source:'legacy-xml'};
       const agentConfirmation = s.source?.require_user_confirmation?.value;
       if (agentConfirmation === true) p.confirmation = {kind:'always',source:'agent-script'};

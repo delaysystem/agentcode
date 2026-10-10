@@ -1,19 +1,35 @@
 import Ajv from 'ajv';
+import { AwaitingStub, dependencyOutputKey, Execution, executionState, type PendingAction } from './execution.ts';
+import { outputSchema, validateOutputs } from './action-output.ts';
 import { assert, canonical, clone, hash, type Bundle, type Action, type Variable } from './common.ts';
 import { Cel } from './cel.ts';
 import { Store, type Session } from './store.ts';
 import { inferenceSchema, synthesisSchema, planSchema, type ModelOperation, type ReasoningProvider } from './providers.ts';
-import { schemaMatches } from './schema.ts';
+import { schemaMatches, ungroundedValues } from './schema.ts';
 import type { NativeExpression, NativeStep, NativeTool } from './native.ts';
-import { PrivacyProjection } from './privacy.ts';
-import { LiveServices, renderPrompt } from './prompts.ts';
+import { LiveServices, mergePromptContext, missingPromptContext, promptBodyMergeReferences, promptMergeIsStructured, promptContextOutputSchema, providerOutputSchema, renderPrompt } from './prompts.ts';
+import { turnClock, validateTimeZone, relativeDate } from './time-context.ts';
+
+type VerbatimMergeRequirement={value:string;fallback:'repair'|'append';visibility:'natural'|'internal'};
+function mergeRequirements(results:any[]):VerbatimMergeRequirement[] {
+  const byValue=new Map<string,VerbatimMergeRequirement>();
+  for(const item of results)for(const requirement of item?.verbatimMergeRequirements??[])if(typeof requirement?.value==='string'&&requirement.value.length) {
+    const previous=byValue.get(requirement.value),fallback=requirement.fallback==='append'?'append':'repair',visibility=requirement.visibility==='internal'?'internal':'natural';
+    byValue.set(requirement.value,{value:requirement.value,fallback:previous?.fallback==='append'&&fallback==='append'?'append':'repair',visibility:previous?.visibility==='internal'||visibility==='internal'?'internal':'natural'});
+  }
+  return [...byValue.values()];
+}
+function missingVerbatimValues(text:string,requirements:VerbatimMergeRequirement[]) {return requirements.filter(requirement=>requirement.visibility==='natural'&&!text.includes(requirement.value));}
+function appendVerbatimValues(text:string,requirements:VerbatimMergeRequirement[]) {return text.trimEnd()+'\n'+requirements.filter(requirement=>requirement.visibility==='natural').map(requirement=>requirement.value).join('\n');}
+const internalMergeDisclosure=/\b(?:raw|database|observations?|serialized|json|variables?|merge fields?|templates?|providers?|queries?)\b/i;
+import { buildAgentforceInput, actionFunction, userInputFunction, suppliedAgentforceProfile } from './agentforce-input.ts';
 
 const ajv=new Ajv({strict:false,allErrors:true});
 const inferValid=ajv.compile(inferenceSchema),synthesisValid=ajv.compile(synthesisSchema),planValid=ajv.compile(planSchema);
 export const phases=['phase1_intercept','phase2_joint_inference','phase3_state_transition','phase4_action_gating','phase5_execution_synthesis'];
 const skip=(reason:string)=>({executed:false,reason});
-const properties=(fields:Record<string,any>)=>Object.fromEntries(Object.entries(fields).map(([name,field])=>{const {required,visible,...schema}=field;return [name,schema];}));
 export function validValue(v: Variable,value: any): boolean {
+  if(value===null && v.kind==='mutable' && v.default===undefined)return true;
   if (v.type==='string' && (typeof value!=='string' || value.length>4000)) return false;
   if (v.type==='boolean' && typeof value!=='boolean') return false;
   if (['number','integer','money','basis-points'].includes(v.type) && (!Number.isSafeInteger(value) || (v.min!==undefined && value<v.min) || (v.max!==undefined && value>v.max))) return false;
@@ -24,6 +40,15 @@ export function validValue(v: Variable,value: any): boolean {
   if(v.enum && !v.enum.includes(value)) return false;
   return true;
 }
+// Retry schedule for model calls. Returns the pre-retry sleep in ms, or null
+// when the error is fatal or attempts are exhausted. Plain Google 5xx (model
+// overloaded) survives sustained outage windows; rate limits, auth failures
+// and categorized errors fail fast; anything else keeps one immediate retry.
+export function modelRetryDelayMs(code:string,attempt:number):number|null {
+  if(code==='PROVIDER_RATE_LIMIT'||/^GOOGLE_HTTP_(?:401|403|404|429)(?:_[A-Z_]+)?$/.test(code))return null;
+  if(/^GOOGLE_HTTP_(?:500|502|503|504)$/.test(code))return attempt===0?5000:attempt===1?15000:null;
+  return attempt===0?0:null;
+}
 export class Runtime {
   private evaluations=0;
   private calls=0;
@@ -31,20 +56,88 @@ export class Runtime {
   private modelRecords:any[]=[];
   private dispatched=0;
   private financialDispatches=0;
+  private retryTurnId:number|null=null;
   private warnings:string[]=[];
   private activeState:Session|null=null;
+  private execution?:Execution;
+  private clock=0;
+  private meter() { return {evaluations:this.evaluations,calls:this.calls,modelRecords:this.modelRecords,dispatched:this.dispatched,financialDispatches:this.financialDispatches,warnings:this.warnings}; }
+  private restoreMeter(m:any) {this.evaluations=m.evaluations;this.calls=m.calls;this.modelRecords.push(...m.modelRecords);this.dispatched=m.dispatched;this.financialDispatches=m.financialDispatches;this.warnings=m.warnings;}
+  private begin(s:Session,message:any,turn:any,pending?:PendingAction) {
+    if(!pending && this.bundle.policy.actionMode!=='console'){this.clock=this.started;return;}
+    const record=s.working.execution??={base:executionState(s),initialTurn:clone(turn),message:clone(message),clock:this.started,elapsed:0,entries:[]};
+    this.clock=record.clock;
+    this.execution=new Execution(record,s,{read:()=>this.meter(),restore:m=>this.restoreMeter(m)},pending);
+    if(pending){this.started=Date.now()-record.elapsed;s.working.turn=clone(record.initialTurn);}
+  }
+  private async save(s:Session,owner:string,extra?:Parameters<Store['save']>[2]) {
+    if(!this.execution?.replaying)await this.store.save(s,owner,extra);
+  }
+  private async pause(s:Session,owner:string,error:AwaitingStub) {
+    const turn=s.working.turn;
+    s.working.awaiting=error.pending;s.working.execution.elapsed=Date.now()-this.started;
+    turn.status='AWAITING_STUB';turn.pendingAction=error.pending;
+    turn.llmCallsThisTurn=this.calls;turn.modelCalls=clone(this.modelRecords);turn.stateAfter=this.snapshot(s);
+    turn.turnOutput={conversationalText:'The agent is waiting for an action result.',conversationalTextGenerator:'action-result'};
+    await this.store.save(s,owner);
+    return turn;
+  }
+  async resume(tenant:string,id:string,pendingId:string,output?:unknown) {
+    await this.prepareFormats();this.reset();
+    const owner=await this.store.acquire(tenant,id);
+    try {
+      const s=await this.store.load(tenant,id,'full');assert(s.bundleHash===this.bundle.bundleHash,'SESSION_BUNDLE_PIN_MISMATCH');
+      assert(!s.reasoning || s.reasoning.provider===this.provider.provider && s.reasoning.model===this.provider.model,'SESSION_REASONING_PROVIDER_PIN_MISMATCH');
+      const previous=s.working?.resumedIds?.includes(pendingId)?s.working.turn:s.trace.find(t=>t.continuationIds?.includes(pendingId));
+      if(previous)return {...previous,duplicate:true};
+      const pending=s.working?.awaiting as PendingAction|undefined;
+      assert(pending,'CONTINUATION_NOT_FOUND');
+      assert(pending.id===pendingId,'CONTINUATION_STALE');
+      assert(!s.ended && Date.now()<s.contentExpires,'SESSION_EXPIRED');
+      assert(Date.now()-s.created<Math.min(7,this.bundle.policy.retention?.absoluteDays??7)*86400000,'SESSION_EXPIRED');
+      const kind=pending.kind??'action',target=pending.target??this.action(pending.action).target;
+      const outputKey=pending.outputKey??dependencyOutputKey(kind,target,pending.arguments);
+      assert(outputKey===dependencyOutputKey(kind,target,pending.arguments),'CONTINUATION_OUTPUT_KEY_INVALID');
+      const value=output;
+      assert(value!==undefined,'DEPENDENCY_OUTPUT_REQUIRED');
+      await this.validateDependencyOutput(s,pending,value);
+      if(kind==='context')s.promptContext=mergePromptContext(s.promptContext??{},value,pending.arguments.fields as string[]);
+      s.dependencyOutputs={...(s.dependencyOutputs??{}),[outputKey]:clone(value)};
+      (s.working.resumedIds??=[]).push(pendingId);
+      this.activeState=s;this.begin(s,s.working.execution.message,s.working.turn,pending);
+      const turn=s.working.turn,message=s.working.execution.message;
+      delete s.working.awaiting;
+      const result=turn.kind==='session-init'?await this.executeInit(s,owner,turn):await this.executeUser(s,owner,message,turn);
+      return result;
+    } finally {await this.store.release(tenant,id,owner);}
+  }
   private get modelLimit(){const maximum=this.bundle.nativeProgram?.orchestrator?24:5;return Math.min(maximum,this.bundle.policy.budgets?.maxLlmCalls??maximum,this.externalLimits?.maxCalls??24);}
-  private get timeLimit(){const maximum=this.bundle.nativeProgram?.orchestrator?180000:60000;return Math.min(maximum,this.bundle.policy.budgets?.phaseTimeoutMs??maximum);}
+  private get timeLimit(){const maximum=180000;return Math.min(maximum,this.bundle.policy.budgets?.phaseTimeoutMs??(this.bundle.nativeProgram?.orchestrator?maximum:60000));}
   constructor(private bundle:Bundle,private cel:Cel,private store:Store,private provider:ReasoningProvider,private fixtures:any,private services?:LiveServices,private externalLimits?:{maxCalls:number;depth:number}) {
     assert(bundle.engine==='agentforce','EINSTEIN_ENGINE_NOT_IMPLEMENTED');
     assert(bundle.policy.simulationOnly===true,'LIVE_EXECUTION_FORBIDDEN');
     assert(bundle.irVersion==='2','BUNDLE_RECOMPILE_REQUIRED');
-    if(bundle.policy.executionMode==='local-live')assert(provider.provider!=='scripted' && fixtures?.mode==='local-live' && !fixtures.actions,'LIVE_FIXTURES_FORBIDDEN');
+    assert(bundle.policy.executionMode==='local-live' && fixtures?.mode==='local-live' && !fixtures.actions,'LIVE_FIXTURES_FORBIDDEN');
+    assert((bundle.policy.actionMode==='console')===(fixtures?.actionMode==='console'),'ACTION_MODE_MISMATCH');
     const {bundleHash,...content}=bundle; assert(hash(content)===bundleHash,'BUNDLE_INTEGRITY_FAILED');
     assert(bundle.celEngine===cel.version,'CEL_ENGINE_VERSION_MISMATCH');
-    if(bundle.policy.executionMode!=='local-live')assert(fixtures.mode==='simulated-mock' && typeof fixtures.seed==='string','SIMULATED_ACTION_REGISTRY_REQUIRED');
   }
   private action(id:string):Action { const a=this.bundle.policy.actions[id]; assert(a,'ACTION_NOT_FOUND'); return { ...a,id } as Action; }
+  private async validateDependencyOutput(s:Session,pending:PendingAction,value:unknown) {
+    if(pending.kind==='provider'||pending.kind==='context') {
+      const code=pending.kind==='context'?'PROMPT_CONTEXT_INPUT_SCHEMA_INVALID':'PROMPT_PROVIDER_OUTPUT_SCHEMA_INVALID';
+      assert(await schemaMatches(pending.outputSchema,value,async()=>false,pending.outputSchema,0,s.allowExtraOutputKeys===true),code);
+      return;
+    }
+    await validateOutputs(this.action(pending.action),value,this.cel,s.allowExtraOutputKeys===true);
+  }
+  private async dependencyOutput(s:Session,kind:PendingAction['kind'],action:string,target:string,args:Record<string,unknown>,schema:Record<string,unknown>,operation:string) {
+    const outputKey=dependencyOutputKey(kind,target,args),value=s.dependencyOutputs?.[outputKey];
+    if(value===undefined)throw new AwaitingStub({id:crypto.randomUUID(),kind,action,target,arguments:clone(args),outputSchema:schema,outputKey,operation});
+    const pending:PendingAction={id:'',kind,action,target,arguments:args,outputSchema:schema,outputKey,operation};
+    await this.validateDependencyOutput(s,pending,value);
+    return clone(value);
+  }
   private async eval(source:string,s:Session,outputs:any={}) {
     if(++this.evaluations>(this.bundle.policy.budgets?.maxEvaluations ?? 200)) throw new Error('CEL_BUDGET_EXHAUSTED');
     assert(Date.now()-this.started<this.timeLimit,'TURN_TIME_BUDGET_EXHAUSTED');
@@ -57,7 +150,7 @@ export class Runtime {
     assert(v && v.kind==='mutable' && v.writers.includes(writer),'PROVENANCE_WRITER_DENIED:'+name);
     assert(validValue(v,value),'INVALID_STATE_VALUE:'+name);
     s.variables[name]=clone(value);
-    s.provenance[name]={tier:v.tier,writer,mode:this.bundle.policy.executionMode??'simulated-mock',turn:s.turn};
+    s.provenance[name]={tier:v.tier,writer,mode:this.bundle.policy.executionMode,turn:s.turn};
     mutations.push({variable:name,newValue:clone(value),writer});
   }
   private template(id:string,slots:Record<string,any>={}) {
@@ -66,7 +159,7 @@ export class Runtime {
     return {conversationalText:reply,conversationalTextGenerator:'template:'+id,reasoning:id};
   }
   private snapshot(s:Session) { return {activeSubagent:s.activeSubagent,activeTopic:s.activeTopic,...clone(s.variables)}; }
-  private reset() { this.started=Date.now();this.evaluations=0;this.calls=0;this.modelRecords=[];this.dispatched=0;this.financialDispatches=0;this.warnings=[]; }
+  private reset() { this.execution=undefined;this.clock=0;this.started=Date.now();this.evaluations=0;this.calls=0;this.modelRecords=[];this.dispatched=0;this.financialDispatches=0;this.retryTurnId=null;this.warnings=[]; }
   private nativeAgent(s:Session) {return this.bundle.nativeProgram?.agents[s.activeSubagent];}
   private async nativeValue(expression:NativeExpression,s:Session,outputs:any={}) {
     assert(++this.evaluations<=(this.bundle.policy.budgets?.maxEvaluations??200),'CEL_BUDGET_EXHAUSTED');
@@ -86,7 +179,7 @@ export class Runtime {
   }
   private scope(frame:any) {return {...frame.outputs,...frame.returned,__inputs:frame.inputs??{},__event:frame.event??{}};}
   private async contract(fields:Record<string,any>,value:any,code:string) {
-    const schema={type:'object',additionalProperties:false,properties:properties(fields),required:Object.entries(fields).filter(([,v])=>v.required).map(([name])=>name)};
+    const schema=outputSchema({outputs:fields});
     assert(await schemaMatches(schema,value,async()=>false),code);
   }
   private async workflow(target:string,s:Session,owner:string,values:any,record:any,parent:any,depth:number) {
@@ -94,7 +187,8 @@ export class Runtime {
     const workflow=this.bundle.nativeProgram?.workflows[target];assert(workflow,'WORKFLOW_NOT_FOUND:'+target);
     await this.contract(workflow.inputs,values,'WORKFLOW_INPUT_SCHEMA_INVALID');
     const caller={subagent:s.activeSubagent,topic:s.activeTopic};
-    const frame={inputs:clone(values),outputs:{},returned:{} as Record<string,any>,fragments:[],results:[],message:parent.message,event:parent.event,reply:undefined as any,control:undefined as any};
+    const recoveredRequirements=this.retryMergeRequirements(s);
+    const frame={inputs:clone(values),outputs:{},returned:{} as Record<string,any>,fragments:[],results:recoveredRequirements.length?[{verbatimMergeRequirements:recoveredRequirements}]:[],message:parent.message,event:parent.event,reply:undefined as any,control:undefined as any};
     record.workflow={target,inputs:clone(values),status:'RUNNING'};
     try {
       const control=await this.nativeSteps(workflow.steps,s,owner,record.workflow,frame,depth+1);
@@ -110,54 +204,58 @@ export class Runtime {
           await this.nativeSynthesis(s,owner,{...parent.message,text:workflow.prompt??parent.message.text},record.workflow,frame,depth+1);
         }
       } else if(!frame.control && workflow.prompt) {
-        const response=await this.synthesis({instructions:[workflow.prompt],facts:{inputs:values},results:[],tools:[],simulation:false},s,0,async value=>{assert(typeof value.reply==='string','WORKFLOW_REPLY_REQUIRED');});
+        const requirements=mergeRequirements(frame.results);
+        const response=await this.synthesisWithVerbatim({instructions:[workflow.prompt],facts:{inputs:values},results:frame.results,tools:[]},s,0,requirements,async value=>{assert(typeof value.reply==='string','WORKFLOW_REPLY_REQUIRED');});
         frame.reply=response.reply;
       }
       if(frame.reply!==undefined && Object.hasOwn(workflow.outputs,'reply') && !Object.hasOwn(frame.returned,'reply'))frame.returned.reply=frame.reply;
+      const requirements=mergeRequirements(frame.results);
       if(frame.control && ['escalate','end','confirmation'].includes(frame.control.kind)) {
         Object.assign(record.workflow,{status:'INTERRUPTED',control:clone(frame.control),outputs:clone(frame.returned),reply:frame.reply??null});
-        parent.outputs=frame.returned;parent.results.push({workflow:target,status:'INTERRUPTED',control:frame.control});
+        parent.outputs=frame.returned;parent.results.push({workflow:target,status:'INTERRUPTED',control:frame.control,...(requirements.length?{verbatimMergeRequirements:requirements}:{})});
         return frame.control;
       }
       await this.contract(workflow.outputs,frame.returned,'WORKFLOW_OUTPUT_SCHEMA_INVALID');
       Object.assign(record.workflow,{status:'SUCCESS',outputs:clone(frame.returned),reply:frame.reply??null});
-      parent.outputs=frame.returned;parent.results.push({workflow:target,status:'SUCCESS',outputs:frame.returned,reply:frame.reply??null});
+      parent.outputs=frame.returned;parent.results.push({workflow:target,status:'SUCCESS',outputs:frame.returned,reply:frame.reply??null,...(requirements.length?{verbatimMergeRequirements:requirements}:{})});
       if(frame.control)return frame.control;
       return null;
     } catch(e) {
+      if(e instanceof AwaitingStub)throw e;
       const code=(e as Error).message;Object.assign(record.workflow,{status:'FAILURE',code});
       this.warnings.push('workflow '+target+': '+code);parent.outputs={};parent.results.push({workflow:target,status:'FAILURE',code});
       return {kind:'failed-call'};
-    } finally {s.activeSubagent=caller.subagent;s.activeTopic=caller.topic;await this.store.save(s,owner);}
+    } finally {s.activeSubagent=caller.subagent;s.activeTopic=caller.topic;await this.save(s,owner);}
   }
   private async connectedCall(target:string,s:Session,owner:string,values:any,record:any,frame:any,depth:number):Promise<any> {
     assert(depth+(this.externalLimits?.depth??0)<8,'DELEGATION_DEPTH_BUDGET');
     const connection=this.bundle.nativeProgram?.connected[target];assert(connection,'CONNECTED_SUBAGENT_NOT_FOUND');
     await this.contract(connection.inputs,values,'CONNECTED_INPUT_SCHEMA_INVALID');
     const key=hash([s.id,s.turn,'connected:'+target,values]);
-    const existing=await this.store.intent(s.tenant,s.id,key);
+    const existing=this.execution?.replaying?null:await this.store.intent(s.tenant,s.id,key);
     if(existing){assert(existing.status==='complete','CONNECTED_INTENT_RECOVERY_REQUIRED');record.connection=existing.connection;frame.outputs=clone(existing.connection.outputs??{});frame.results.push(existing.connection);return existing.control??null;}
-    assert(!(await this.store.pendingActions(s.tenant,s.id)).includes('connected:'+target),'CONNECTED_INTENT_RECOVERY_REQUIRED');
+    if(!this.execution?.replaying)assert(!(await this.store.pendingActions(s.tenant,s.id)).includes('connected:'+target),'CONNECTED_INTENT_RECOVERY_REQUIRED');
     assert(this.services && this.bundle.policy.executionMode==='local-live','LIVE_CONNECTION_REQUIRED');
     assert(++this.dispatched<=(this.bundle.nativeProgram?.orchestrator?12:8),'ACTION_BUDGET_EXHAUSTED');
     const remaining=this.modelLimit-this.calls;assert(remaining>0,'MODEL_BUDGET_EXHAUSTED');
-    await this.store.save(s,owner,{intent:{key,payload:{status:'pending',action:'connected:'+target,argsHash:hash(values),mode:'local-live'}}});
-    const response=await this.services.invoke(this.bundle.policy.connections?.[connection.target],s.tenant,values,key,connection.target,{calls:remaining,depth:(this.externalLimits?.depth??0)+1});
+    await this.save(s,owner,{intent:{key,payload:{status:'pending',action:'connected:'+target,argsHash:hash(values),mode:'local-live'}}});
+    const invoke=()=>this.services!.invoke(this.bundle.policy.connections?.[connection.target],s.tenant,values,key,connection.target,{calls:remaining,depth:(this.externalLimits?.depth??0)+1});
+    const response=this.execution?await this.execution.run('connected',[target,values,key],invoke):await invoke();
     assert(Number.isInteger(response.modelCalls) && response.modelCalls>=0 && response.modelCalls<=remaining,'CONNECTED_MODEL_BUDGET_INVALID');
     this.calls+=response.modelCalls;
     this.modelRecords.push({operation:'connected',provider:'connected-worker',model:null,calls:response.modelCalls,status:response.status});
     if(response.status==='FAILURE') {
       const code=typeof response.errorCode==='string'?response.errorCode:'CONNECTED_CALL_FAILED';
-      record.connection={target,uri:connection.target,status:'FAILURE',code,idempotencyKey:key,provenance:'live',receipt:response.sessionId??null};
-      await this.store.save(s,owner,{intent:{key,payload:{status:'complete',action:'connected:'+target,connection:record.connection,control:{kind:'failed-call'}}}});
+      record.connection={target,uri:connection.target,status:'FAILURE',inputs:clone(values),code,idempotencyKey:key,provenance:'live',receipt:response.sessionId??null};
+      await this.save(s,owner,{intent:{key,payload:{status:'complete',action:'connected:'+target,connection:record.connection,control:{kind:'failed-call'}}}});
       this.warnings.push('connected '+target+': '+code);frame.outputs={};frame.results.push(record.connection);return {kind:'failed-call'};
     }
     assert(response.status==='SUCCESS' && response.outputs && typeof response.outputs==='object' && typeof response.reply==='string','CONNECTED_RESPONSE_INVALID');
     if(!response.escalation)await this.contract(connection.outputs,response.outputs,'CONNECTED_OUTPUT_SCHEMA_INVALID');
-    record.connection={target,uri:connection.target,status:'SUCCESS',outputs:clone(response.outputs),reply:response.reply,receipt:response.sessionId??null,idempotencyKey:key,provenance:'live'};
+    record.connection={target,uri:connection.target,status:'SUCCESS',inputs:clone(values),outputs:clone(response.outputs),reply:response.reply,receipt:response.sessionId??null,idempotencyKey:key,provenance:'live'};
     frame.outputs=clone(response.outputs);frame.results.push(record.connection);
     const control=response.escalation ? {kind:'escalate',delegateEscalation:connection.delegateEscalation,owner:connection.delegateEscalation?'connected':'caller',target:connection.target,receipt:response.sessionId??null} : await this.nativeSteps(connection.after,s,owner,record.connection,frame,depth+1);
-    await this.store.save(s,owner,{intent:{key,payload:{status:'complete',action:'connected:'+target,connection:record.connection,control}}});
+    await this.save(s,owner,{intent:{key,payload:{status:'complete',action:'connected:'+target,connection:record.connection,control}}});
     return control;
   }
   private async nativeSteps(steps:NativeStep[],s:Session,owner:string,record:any,frame:any={outputs:{},fragments:[],results:[]},depth=0):Promise<any> {
@@ -174,7 +272,7 @@ export class Runtime {
         frame.fragments.push(text);item.promptFragment=text;
       } else if(step.kind==='set') {
         item.mutations=[];item.expression=step.expression;const value=await this.nativeValue(step.expression,s,this.scope(frame));
-        this.write(s,step.target,value,step.writer,item.mutations);await this.store.save(s,owner);
+        this.write(s,step.target,value,step.writer,item.mutations);await this.save(s,owner);
       } else if(step.kind==='output') {
         frame.returned[step.target]=await this.nativeValue(step.expression,s,this.scope(frame));item.output=step.target;
       } else if(step.kind==='invoke') {
@@ -189,7 +287,7 @@ export class Runtime {
     const agent=this.bundle.policy.subagents.find(a=>a.id===target);assert(agent,'SOURCE_TRANSITION_TARGET_REQUIRED');
     record.from=s.activeSubagent;record.to=target;record.topicBefore=s.activeTopic;s.activeSubagent=target;
     if(!agent.topics.includes(s.activeTopic))s.activeTopic=agent.topics[0];
-    record.topicAfter=s.activeTopic;await this.store.save(s,owner);
+    record.topicAfter=s.activeTopic;await this.save(s,owner);
   }
   private async nativeInvoke(tool:NativeTool,s:Session,owner:string,model:any,record:any,frame:any,depth=0):Promise<any> {
     assert(depth<16,'DELEGATION_DEPTH_BUDGET');
@@ -219,10 +317,13 @@ export class Runtime {
       const base=this.action(tool.action!);
       const bindings={...base.bindings,...Object.fromEntries(Object.entries(values).map(([name,value])=>[name,{literal:value}]))};
       const invocation=await this.dispatch(s,owner,{...base,bindings,writes:{}},{});
-      record.invocation=invocation;assert(invocation.result.status==='SUCCESS','SOURCE_ACTION_FAULT');
+      const required=invocation.verbatimMergeRequirements??[],recordedInvocation={...invocation};delete recordedInvocation.verbatimMergeRequirements;
+      record.invocation=recordedInvocation;
+      if(invocation.result.status==='LOGGED'){frame.outputs={};frame.reply=invocation.result.message+'\nNo action output was generated.';return {kind:'console-action'};}
+      assert(invocation.result.status==='SUCCESS','SOURCE_ACTION_FAULT');
       if(base.ownershipFromOutput)assert(invocation.result.outputs[base.ownershipFromOutput]===s.variables.contact_id,'SOURCE_OWNERSHIP_DENIED');
       frame.outputs=invocation.result.outputs;
-      frame.results.push({action:base.id,actionClass:base.class,status:'SUCCESS',outputs:Object.fromEntries(Object.entries(frame.outputs).filter(([name])=>base.outputs[name]?.visible))});
+      frame.results.push({action:base.id,actionClass:base.class,status:'SUCCESS',arguments:clone(invocation.arguments),outputs:Object.fromEntries(Object.entries(frame.outputs).filter(([name])=>base.outputs[name]?.visible)),...(required.length?{verbatimMergeRequirements:required}:{})});
       return this.nativeSteps(tool.steps,s,owner,record,frame,depth+1);
     }
     if(tool.kind==='setVariables') {
@@ -233,16 +334,16 @@ export class Runtime {
         assert(!v.identityAdjacent || v.overwritePolicy==='free','IDENTITY_OVERWRITE_CONFIRMATION_REQUIRED');
         this.write(s,name,value,'model',record.mutations);
       }
-      await this.store.save(s,owner);return this.nativeSteps(tool.steps,s,owner,record,frame,depth+1);
+      await this.save(s,owner);return this.nativeSteps(tool.steps,s,owner,record,frame,depth+1);
     }
     if(tool.kind==='transition'){await this.nativeTransition(tool.target!,s,owner,record);return {kind:'transition'};}
     if(tool.kind==='escalate'||tool.kind==='end'){record.termination={kind:tool.kind,source:'agent-script'};return {kind:tool.kind};}
-    const parent={subagent:s.activeSubagent,topic:s.activeTopic};record.delegation={target:tool.target,returnTo:parent};
+    const parent={subagent:s.activeSubagent,topic:s.activeTopic};record.delegation={target:tool.target,inputs:clone(values),returnTo:parent};
     await this.nativeTransition(tool.target!,s,owner,record.delegation);
     const child:any={message:frame.message,inputs:values,outputs:{},results:[],fragments:[],event:frame.event};
     try {await this.nativeSynthesis(s,owner,frame.message,record.delegation,child,depth+1);}
-    finally {s.activeSubagent=parent.subagent;s.activeTopic=parent.topic;await this.store.save(s,owner);}
-    frame.outputs={reply:child.reply??''};frame.results.push({subagent:tool.target,status:'SUCCESS',outputs:frame.outputs});
+    finally {s.activeSubagent=parent.subagent;s.activeTopic=parent.topic;await this.save(s,owner);}
+    frame.outputs={reply:child.reply??''};const requirements=mergeRequirements(child.results);frame.results.push({subagent:tool.target,status:'SUCCESS',outputs:frame.outputs,...(requirements.length?{verbatimMergeRequirements:requirements}:{})});
     record.delegation.outputs=clone(frame.outputs);
     if(child.control)return child.control;
     return this.nativeSteps(tool.steps,s,owner,record,frame,depth+1);
@@ -270,19 +371,22 @@ export class Runtime {
         }
         const topic=this.bundle.policy.topics.find(t=>t.id===s.activeTopic)!;
         const facts=Object.fromEntries(topic.visible.filter(name=>this.bundle.policy.variables[name]?.tier>0).map(name=>[name,{value:s.variables[name],source:s.provenance[name]}]));
-        const reply=await this.synthesis({utterance:message.text,activeSubagent:s.activeSubagent,sourcePolicies:this.sourcePolicies(s),instructions:frame.fragments,facts,results:frame.results,tools,history:s.history,simulation:this.bundle.policy.executionMode!=='local-live'},s,round,async reply=>{
-          if(reply.reply!==undefined){assert(this.grounded(reply.reply,facts,frame.results),'UNGROUNDED_REPLY');return;}
-          assert(tools.some(t=>t.id===reply.action),'ACTION_NOT_EXPOSED');
-          const tool=native.tools.find(t=>t.id===reply.action)!;
-          if(tool.kind==='action'){
-            const base=this.action(tool.action!);const values=await this.nativeBindings(tool.bindings,s,reply.arguments??{},frame.outputs);
-            await this.validateArguments({...base,bindings:{...base.bindings,...Object.fromEntries(Object.entries(values).map(([name,value])=>[name,{literal:value}]))}},s,{});
-          }
+        const requirements=mergeRequirements(frame.results);
+        const reply=await this.synthesisWithVerbatim({utterance:message.text,activeSubagent:s.activeSubagent,sourcePolicies:this.sourcePolicies(s),instructions:frame.fragments,facts,results:frame.results,tools,history:s.history},s,round,requirements,async reply=>{
+          try {
+            if(reply.reply!==undefined){assert(this.grounded(reply.reply,facts,frame.results),'UNGROUNDED_REPLY');return;}
+            assert(tools.some(t=>t.id===reply.action),'ACTION_NOT_EXPOSED');
+            const tool=native.tools.find(t=>t.id===reply.action)!;
+            if(tool.kind==='action'){
+              const base=this.action(tool.action!);const values=await this.nativeBindings(tool.bindings,s,reply.arguments??{},frame.outputs);
+              await this.validateArguments({...base,bindings:{...base.bindings,...Object.fromEntries(Object.entries(values).map(([name,value])=>[name,{literal:value}]))}},s,{});
+            }
+          } catch(e) {(record.synthesisDecisions??=[]).push({round,kind:'rejected',action:reply.action??'(reply)',arguments:clone(reply.arguments??(reply.reply!==undefined?{reply:reply.reply}:{})),rejectionCode:(e as Error).message});throw e;}
         });
         record.calls??=[];const callRecord={round,activeSubagent:s.activeSubagent,exposedTools:tools.map(t=>t.id)};record.calls.push(callRecord);(record.execution??=[]).push(callRecord);
         if(reply.reply!==undefined){assert(this.grounded(reply.reply,facts,frame.results),'UNGROUNDED_REPLY');frame.reply=reply.reply;break;}
         assert(round<2,'TOOL_BUDGET_EXHAUSTED');assert(tools.some(t=>t.id===reply.action),'ACTION_NOT_EXPOSED');
-        const tool=native.tools.find(t=>t.id===reply.action)!;const invocation:any={tool:tool.id,source:tool.span};record.calls.at(-1).invocation=invocation;
+        const tool=native.tools.find(t=>t.id===reply.action)!;const invocation:any={tool:tool.id,source:tool.span};Object.assign(record.calls.at(-1),{request:{action:reply.action,arguments:clone(reply.arguments??{})},invocation});
         const control=await this.nativeInvoke(tool,s,owner,reply.arguments??{},invocation,frame,depth);
         if(control?.kind==='transition')break;
         if(control?.kind==='failed-call')continue;
@@ -307,34 +411,62 @@ export class Runtime {
       const compiled=await this.cel.compile(expression);assert(compiled.valid,'FORMAT_PROGRAM_INVALID');
       await this.cel.evaluate(expression,{formatValue:''});
     }
+    // Warm the evaluate path itself: the first measured call (usually session
+    // routing) must not pay WASM cold-start against its 5ms budget.
+    await this.cel.evaluate('true',{});
+    // Warm every other unique measured CEL program: route and gate conditions,
+    // interrupt conditions, and all action schema patterns (including shared
+    // Salesforce type definitions). First-compile cost must not surface as
+    // spurious schema or gating failures on the first turn that uses them.
+    const programs=new Set<string>();
+    for(const a of this.bundle.policy.subagents)if(a.entryCondition)programs.add(a.entryCondition);
+    for(const a of Object.values(this.bundle.policy.actions))if(a.gate)programs.add(a.gate);
+    for(const r of this.bundle.policy.interrupts??[])if(r.condition)programs.add(r.condition);
+    const patterns=new Set<string>();
+    const collect=(node:any):void=>{if(!node||typeof node!=='object')return;if(typeof node.pattern==='string')patterns.add(node.pattern);for(const v of Object.values(node))collect(v);};
+    for(const [id,a] of Object.entries(this.bundle.policy.actions)){collect(actionFunction(this.bundle,id).parameters);collect(a.inputs);collect(a.outputs);collect((a as any).outputSchema);}
+    for(const source of programs)await this.cel.evaluate(source,{});
+    for(const pattern of patterns)await this.cel.evaluate('variables.formatValue.matches('+JSON.stringify(pattern)+')',{formatValue:''});
   }
   private async route(s:Session) {
+    const agents=this.bundle.policy.subagents;
+    if(agents.length===1 && agents[0].entryCondition==='true') {
+      s.activeSubagent=agents[0].id;
+      return {executed:true,snapshotVersion:s.version,evaluations:[{targetSubagent:agents[0].id,priority:agents[0].priority,celRule:'true',celOutcome:'TRUE',durationUs:0,snapshotVersion:s.version}],winner:agents[0].id,actionTaken:'SINGLE_SUBAGENT',routingSkipped:'single-subagent'};
+    }
     const evaluations=[];
-    for(const a of this.bundle.policy.subagents) evaluations.push({targetSubagent:a.id,priority:a.priority,...await this.eval(a.entryCondition,s)});
+    for(const a of agents) evaluations.push({targetSubagent:a.id,priority:a.priority,...await this.eval(a.entryCondition,s)});
     const winner=evaluations.some(e=>e.celOutcome==='ERROR')?null:evaluations.filter(e=>e.celOutcome==='TRUE').sort((a,b)=>a.priority-b.priority)[0]?.targetSubagent;
     if(winner) s.activeSubagent=winner;
     return {executed:true,snapshotVersion:s.version,evaluations,winner:winner??s.activeSubagent,actionTaken:winner?'ARBITRATED':'FAIL_STAY'};
   }
-  async init(tenant:string,context:any):Promise<Session> {
-    await this.prepareFormats();this.reset(); assert(tenant && context.mode===(this.bundle.policy.executionMode??'simulated-mock') && context.subject && context.channel,'SIMULATION_CONTEXT_REQUIRED');
+  async init(tenant:string,context:any,opts?:{mockWait?:boolean}):Promise<Session> {
+    await this.prepareFormats();this.reset(); assert(tenant && context.mode===(this.bundle.policy.executionMode) && context.subject && context.channel,'SIMULATION_CONTEXT_REQUIRED');
     const variables:Record<string,any>={},provenance:Record<string,any>={};
     for(const [name,v] of Object.entries(this.bundle.policy.variables)) {
       const override=Object.hasOwn(context.initialVariables??{},name);
       assert(!override || v.kind==='mutable' && v.tier>=2 && name!=='message_counter','INITIAL_VARIABLE_OVERRIDE_DENIED:'+name);
       const value=v.kind==='linked'?context.linked?.[v.linkedTo??name]:override?context.initialVariables[name]:v.default;
-      assert(value!==undefined && validValue(v,value),'LINKED_BINDING_OR_DEFAULT_INVALID:'+name);
-      variables[name]=clone(value);provenance[name]={tier:v.tier,writer:v.kind==='linked'||override?'context':'default',mode:this.bundle.policy.executionMode??'simulated-mock',turn:0};
+      const uninitialized=!override && v.kind==='mutable' && value===undefined;
+      assert(uninitialized || value!==undefined && validValue(v,value),'LINKED_BINDING_OR_DEFAULT_INVALID:'+name);
+      variables[name]=clone(uninitialized?null:value);provenance[name]={tier:v.tier,writer:uninitialized?'unset':v.kind==='linked'||override?'context':'default',mode:this.bundle.policy.executionMode,turn:0};
     }
     assert(Object.keys(context.initialVariables??{}).every(n=>Object.hasOwn(this.bundle.policy.variables,n)),'INITIAL_VARIABLE_UNKNOWN');
     const now=Date.now();
-    const s:Session={schemaVersion:1,id:crypto.randomUUID(),tenant,subject:this.store.token(context.subject),channel:context.channel,bundleHash:this.bundle.bundleHash,version:0,created:now,updated:now,contentExpires:now+Math.min(30,this.bundle.policy.retention?.contentDays??30)*86400000,variables,provenance,activeSubagent:this.bundle.policy.subagents.find(a=>a.entryCondition==='true')!.id,activeTopic:this.bundle.policy.initialTopic,turn:0,pending:null,confirmed:false,degraded:false,pendingIntents:[],history:[],trace:[],genesis:clone(variables),transferTimes:[],working:null};
+    const s:Session={schemaVersion:1,id:crypto.randomUUID(),tenant,subject:this.store.token(context.subject),channel:context.channel,bundleHash:this.bundle.bundleHash,version:0,created:now,updated:now,contentExpires:now+Math.min(30,this.bundle.policy.retention?.contentDays??30)*86400000,variables,provenance,activeSubagent:this.bundle.policy.subagents.find(a=>a.entryCondition==='true')!.id,activeTopic:this.bundle.policy.initialTopic,turn:0,pending:null,confirmed:false,degraded:false,pendingIntents:[],history:[],trace:[],genesis:clone(variables),transferTimes:[],working:null,mockWait:opts?.mockWait===true,dependencyOutputs:{}};
     s.promptContext=clone(context.promptContext??{});
+    s.timeZone=validateTimeZone(context.timeZone??'UTC');
     s.reasoning={provider:this.provider.provider,model:this.provider.model};
     this.activeState=s;
     await this.store.create(s);
     const owner=await this.store.acquire(tenant,s.id);
     const turn:any={turnId:0,kind:'session-init',timestamp:new Date(now).toISOString(),clientInput:null,llmCallsThisTurn:0,phases:{init_hydration:{executed:true,stateSnapshot:'genesisState'},init_gating_and_actions:{executed:true,steps:[]}},stateAfter:{},turnOutput:{reasoning:'SessionInit',conversationalText:null}};
     s.working={messageId:'__init__',turn};
+    this.begin(s,{id:'__init__',text:''},turn);
+    try {await this.executeInit(s,owner,turn);} finally {await this.store.release(tenant,s.id,owner);}
+    return s;
+  }
+  private async executeInit(s:Session,owner:string,turn:any) {
     try {
       for(const id of this.bundle.policy.initActions) {
         const a=this.action(id),evaluation=await this.eval(a.gate,s);
@@ -345,23 +477,25 @@ export class Runtime {
       }
       turn.phases.init_routing=await this.route(s);
       turn.phases.init_routing.topicAssignment={activeTopic:s.activeTopic,source:'system-topic-at-session-start'};
+      turn.continuationIds=s.working.resumedIds??[];
       turn.stateAfter=this.snapshot(s);s.trace.push(turn);s.working=null;
-      await this.store.save(s,owner,{decision:this.decision(turn,s)});
+      await this.save(s,owner,{decision:this.decision(turn,s)});
     } catch(e) {
+      if(e instanceof AwaitingStub)return this.pause(s,owner,e);
       if(s.trace.includes(turn))throw e;
       s.degraded=true;turn.failure=(e as Error).message;
       turn.phases.init_routing??=skip('session-init-failed');
       turn.stateAfter=this.snapshot(s);s.trace.push(turn);s.working=null;
-      await this.store.save(s,owner,{decision:this.decision(turn,s)});
-    } finally {await this.store.release(tenant,s.id,owner);}
-    return s;
+      await this.save(s,owner,{decision:this.decision(turn,s)});
+    }
+    return turn;
   }
   private arguments(a:Action,s:Session,model:Record<string,any>) {
     const result:Record<string,any>={};
     for(const [name,binding] of Object.entries(a.bindings)) {
       if(binding.variable) {assert(Object.hasOwn(s.variables,binding.variable),'BOUND_VARIABLE_MISSING');result[name]=clone(s.variables[binding.variable]);}
       else if(Object.hasOwn(binding,'literal')) result[name]=clone(binding.literal);
-      else if(binding.model===true) {assert(Object.hasOwn(model,name),'ARGUMENT_REQUIRED:'+name);result[name]=model[name];}
+      else if(binding.model===true) {if(binding.optional===true && !Object.hasOwn(model,name))continue;assert(Object.hasOwn(model,name),'ARGUMENT_REQUIRED:'+name);result[name]=model[name];}
       else throw new Error('ARGUMENT_BINDING_INVALID');
     }
     return result;
@@ -404,53 +538,99 @@ export class Runtime {
     for(const id of candidates) evaluations.push(await this.gate(this.action(id),s));
     return {executed:true,intersection:{subagentActionsAllowed:agent.actionsAllowed,topicCanAccess:topic.canAccess,effectiveCandidateActions:candidates},actionEvaluations:evaluations.map(({allowed,...e})=>e),availableActions:evaluations.filter(e=>e.allowed).map(e=>e.action),excludedActions:Object.keys(this.bundle.policy.actions).filter(id=>!candidates.includes(id)).map(action=>({action,reason:agent.actionsAllowed.includes(action)?'topic':'subagent'}))};
   }
-  private async result(a:Action,args:any,s:Session) {
+  private async result(a:Action,args:any,s:Session,operation='result:'+hash([a.id,args])) {
     if(a.target.startsWith('prompt://')) {
       assert(this.services,'LIVE_SERVICES_REQUIRED');
       const template=this.bundle.promptTemplates?.[a.target.slice(9)];assert(template,'PROMPT_TEMPLATE_NOT_FOUND');
       const options={failOnGroundingError:this.bundle.policy.failOnGroundingError??false,...this.bundle.policy.promptOptions?.[a.id]};
-      const rendered=await renderPrompt(template,args,s.promptContext??{},s.tenant,this.bundle.policy.resolvers??{},this.services,options,hash([s.id,s.turn,a.id,args]));
+      const version=template.versions.find(v=>v.id===(options.version??template.active));assert(version,'PROMPT_VERSION_NOT_FOUND');
+      if(this.bundle.policy.actionMode==='console'&&s.mockWait){
+        const fields=missingPromptContext(version,s.promptContext??{});
+        if(fields.length){
+          const values=await this.dependencyOutput(s,'context',a.id,'prompt-context://merge-fields',{fields},promptContextOutputSchema(fields),operation);
+          s.promptContext=mergePromptContext(s.promptContext??{},values,fields);
+        }
+      }
+      const invokeProvider=this.bundle.policy.actionMode==='console'
+        ? (provider:any,parameters:Record<string,any>,schema:any)=>this.dependencyOutput(s,'provider',provider.reference,provider.target,parameters,schema,operation)
+        : undefined;
+      const rendered=await renderPrompt(template,args,s.promptContext??{},s.tenant,this.bundle.policy.resolvers??{},this.services,options,hash([s.id,s.turn,a.id,args]),invokeProvider);
       this.warnings.push(...rendered.warnings);
-      const reply=await this.synthesis({renderedPrompt:rendered.body,instructions:[rendered.body],facts:rendered.facts,results:[],tools:[],simulation:false,groundingFailures:rendered.warnings},s,0,async value=>{assert(typeof value.reply==='string','PROMPT_REPLY_REQUIRED');});
+      const verbatimMergeRequirements:VerbatimMergeRequirement[]=[...rendered.verbatimMergeValues.map(value=>({value,fallback:options.verbatimMergeFallback??('repair' as const),visibility:'natural' as const})),...rendered.internalMergeValues.map(value=>({value,fallback:'repair' as const,visibility:'internal' as const}))];
+      if(options.verbatimMergeFallback==='append')assert(!rendered.version.outputSchema,'PROMPT_VERBATIM_APPEND_REQUIRES_TEXT_OUTPUT:'+a.id);
+      const reply=await this.synthesisWithVerbatim({renderedPrompt:rendered.body,instructions:[rendered.body],facts:rendered.facts,results:[],tools:[],groundingFailures:rendered.warnings},s,0,verbatimMergeRequirements,async value=>{assert(typeof value.reply==='string','PROMPT_REPLY_REQUIRED');});
       this.modelRecords.at(-1).template={name:template.name,version:rendered.version.id,evidence:rendered.evidence};
       const field=options.responseField??Object.keys(a.outputs).find(name=>a.outputs[name].type==='string');
       assert(field && (options.responseField || Object.keys(a.outputs).length===1),'PROMPT_RESPONSE_FIELD_REQUIRED');
       let value:any=reply.reply;
       if(rendered.version.outputSchema){value=JSON.parse(value);assert(await schemaMatches(rendered.version.outputSchema,value,async()=>false),'PROMPT_OUTPUT_SCHEMA_INVALID');}
       const outputs={[field]:value};
-      assert(await schemaMatches((a as any).outputSchema??{type:'object',additionalProperties:false,properties:properties(a.outputs),required:Object.entries(a.outputs).filter(([,v])=>v.required).map(([name])=>name)},outputs,async()=>false),'ACTION_OUTPUT_SCHEMA_INVALID');
-      return {provenance:'live',status:'SUCCESS',outputs,warnings:rendered.warnings,template:{name:template.name,version:rendered.version.id}};
+      assert(await schemaMatches(outputSchema(a),outputs,async()=>false),'ACTION_OUTPUT_SCHEMA_INVALID');
+      return {provenance:'live',status:'SUCCESS',outputs,warnings:rendered.warnings,template:{name:template.name,version:rendered.version.id},verbatimMergeRequirements};
     }
-    assert(this.bundle.policy.executionMode!=='local-live','LIVE_ACTION_ADAPTER_NOT_FOUND:'+a.target);
-    const fixture=this.fixtures.actions?.[a.id];assert(fixture && fixture.target===a.target,'ACTION_FIXTURE_OR_TARGET_NOT_FOUND');
-    const variants=fixture.cases ?? [fixture];
-    const matching=variants.filter((c:any)=>!c.when || Object.entries(c.when).every(([k,v])=>canonical(args[k])===canonical(v)));
-    assert(matching.length,'ACTION_FIXTURE_NOT_FOUND');
-    const index=parseInt(hash([this.fixtures.seed,s.turn,a.id,args]).slice(7,15),16)%matching.length;
-    const item=matching[index];
-    if(item.fault) {assert(a.faults.includes(item.fault),'UNDECLARED_ACTION_FAULT');return {provenance:'mock',status:item.fault==='timeout'?'TIMEOUT':'FAILURE',outputs:{}};}
-    const outputs=clone(item.outputs??{});
-    const resolve=(v:any):any=>v==='$now'?new Date().toISOString():typeof v==='string' && v.startsWith('$arg.')?args[v.slice(5)]:Array.isArray(v)?v.map(resolve):v&&typeof v==='object'?Object.fromEntries(Object.entries(v).map(([k,v])=>[k,resolve(v)])):v;
-    const result=resolve(outputs);
-    const schema=(a as any).outputSchema ?? {type:'object',additionalProperties:false,properties:properties(a.outputs),required:Object.entries(a.outputs).filter(([,v])=>v.required).map(([k])=>k)};
-    const valid=await schemaMatches(schema,result,async(pattern,value)=>(await this.eval('variables.formatValue.matches('+JSON.stringify(pattern)+')',{...s,variables:{formatValue:value}})).celOutcome==='TRUE');assert(valid,'ACTION_OUTPUT_SCHEMA_INVALID');
-    return {provenance:'mock',status:'SUCCESS',outputs:result};
+    if(this.bundle.policy.actionMode==='console') {
+      if(s.mockWait){const outputs=await this.dependencyOutput(s,'action',a.id,a.target,args,outputSchema(a),operation);return {provenance:'provided',status:'SUCCESS',outputs,providedOutputUsed:true};}
+      const message='calling action://'+a.id+' (target '+a.target+')';
+      console.log(message);
+      return {provenance:'provided',status:'LOGGED',outputs:{},message};
+    }
+    throw new Error('LIVE_ACTION_ADAPTER_NOT_FOUND:'+a.target);
   }
-  private async dispatch(s:Session,owner:string,a:Action,model:any,init=false) {
-    const latest=await this.store.load(s.tenant,s.id);assert(latest.version===s.version,'STATE_VERSION_CONFLICT');
+  private retryMergeRequirements(s:Session):VerbatimMergeRequirement[] {
+    const failed=this.retryTurnId===null?null:s.trace.find(turn=>turn.turnId===this.retryTurnId);
+    if(!failed)return [];
+    const toolRounds=failed.phases?.phase5_execution_synthesis?.toolRounds??[],requirements:VerbatimMergeRequirement[]=[];
+    for(const call of failed.modelCalls??[]) {
+      const metadata=call.template,request=call.request;if(!metadata?.name||!request?.facts)continue;
+      const template=Object.values(this.bundle.promptTemplates??{}).find(candidate=>candidate.name===metadata.name),version=template?.versions.find(candidate=>candidate.id===metadata.version);
+      if(!version)continue;
+      const actionId=toolRounds.find((round:any)=>round.invocation?.result?.template?.name===metadata.name&&round.invocation?.result?.template?.version===metadata.version)?.selectedAction;
+      const exclusions=new Set(this.bundle.policy.promptOptions?.[actionId]?.verbatimMergeExclusions??[]),providers=new Set(version.providers.map(provider=>provider.reference));
+      for(const reference of promptBodyMergeReferences(version)) {
+        let value:any,found=false;
+        if(reference.startsWith('Input:')){found=Object.hasOwn(request.facts.inputs??{},reference);value=request.facts.inputs?.[reference];}
+        else if(providers.has(reference.split('.')[0])) {
+          const [base,...fields]=reference.split('.');value=request.facts.providers?.[base];found=Object.hasOwn(request.facts.providers??{},base);
+          for(const field of fields){if(value==null||typeof value!=='object'||!Object.hasOwn(value,field)){found=false;break;}value=value[field];}
+        } else {found=Object.hasOwn(request.facts.context??{},reference);value=request.facts.context?.[reference];}
+        if(found&&value!==undefined&&value!==null){const visibility=promptMergeIsStructured(value)?'internal':'natural';if(exclusions.has(reference)&&visibility==='natural')continue;const rendered=typeof value==='string'?value:JSON.stringify(value);if(rendered!==undefined&&rendered.length)requirements.push({value:rendered,fallback:this.bundle.policy.promptOptions?.[actionId]?.verbatimMergeFallback??'repair',visibility});}
+      }
+    }
+    return mergeRequirements([{verbatimMergeRequirements:requirements}]);
+  }
+  private async dispatch(s:Session,owner:string,a:Action,model:any,init=false):Promise<any> {
+    const input=[a.id,a.bindings,model,init];
+    const execute=()=>this.dispatchAction(s,owner,a,model,init,input);
+    return this.execution?this.execution.run('dispatch',input,execute):execute();
+  }
+  private async dispatchAction(s:Session,owner:string,a:Action,model:any,init:boolean,input:any) {
+    assert(await this.store.version(s.tenant,s.id)===s.version,'STATE_VERSION_CONFLICT');
     const gate=await this.gate(a,s,init);assert(gate.allowed,'PRE_DISPATCH_GATE_DENIED');
-    const args=this.arguments(a,s,model),key=hash([s.id,s.turn,a.id,args]);
-    const schema=(a as any).inputSchema ?? {type:'object',additionalProperties:false,properties:properties(a.inputs),required:Object.entries(a.inputs).filter(([,v])=>v.required).map(([k])=>k)};
+    const args=this.arguments(a,s,model),key=hash([s.id,this.retryTurnId??s.turn,a.id,args]);
+    const dateEvidence=this.dateEvidence(a,args,s);
+    const schema=actionFunction(this.bundle,a.id).parameters;
     assert(await schemaMatches(schema,args,async(pattern,value)=>(await this.eval('variables.formatValue.matches('+JSON.stringify(pattern)+')',{...s,variables:{formatValue:value}})).celOutcome==='TRUE'),'ACTION_ARGUMENT_SCHEMA_INVALID');
-    const existing=await this.store.intent(s.tenant,s.id,key);
-    if(existing) { assert(existing.status==='complete','ACTION_INTENT_RECOVERY_REQUIRED');return existing.invocation; }
-    assert(!(await this.store.pendingActions(s.tenant,s.id)).includes(a.id),'ACTION_INTENT_RECOVERY_REQUIRED');
+    const operation='dispatch:'+hash(input);
+    if(this.bundle.policy.actionMode==='console' && s.mockWait && !a.target.startsWith('prompt://'))await this.dependencyOutput(s,'action',a.id,a.target,args,outputSchema(a),operation);
+    const consoleMode=this.bundle.policy.actionMode==='console';
+    if(!consoleMode) {
+      const existing=await this.store.intent(s.tenant,s.id,key);
+      if(existing?.status==='complete')return existing.invocation;
+      if(existing) {
+        const failed=this.retryTurnId===null?null:s.trace.find(turn=>turn.turnId===this.retryTurnId);
+        assert(existing.status==='pending'&&a.target.startsWith('prompt://')&&failed?.failure==='PROMPT_MERGE_VALUES_MISSING','ACTION_INTENT_RECOVERY_REQUIRED');
+      }
+      assert(!(await this.store.pendingActions(s.tenant,s.id)).includes(a.id),'ACTION_INTENT_RECOVERY_REQUIRED');
+    }
     assert(++this.dispatched<=(this.bundle.nativeProgram?.orchestrator?12:8),'ACTION_BUDGET_EXHAUSTED');
     if(a.class==='A')assert(++this.financialDispatches<=1,'CLASS_A_BUDGET_EXHAUSTED');
-    const intent={status:'pending',action:a.id,argsHash:hash(args),mode:this.bundle.policy.executionMode??'simulated-mock'};
-    // The persisted intent and committed successor snapshot are one D1 transaction.
-    await this.store.save(s,owner,{intent:{key,payload:intent}});
-    const result=await this.result(a,args,s),setBindingsApplied:any[]=[];
+    if(!consoleMode) {
+      const intent={status:'pending',action:a.id,argsHash:hash(args),mode:this.bundle.policy.executionMode};
+      // The persisted intent and committed successor snapshot are one D1 transaction.
+      await this.save(s,owner,{intent:{key,payload:intent}});
+    }
+    const result=await this.result(a,args,s,operation),verbatimMergeRequirements=result.verbatimMergeRequirements??[],setBindingsApplied:any[]=[];
+    delete result.verbatimMergeRequirements;
     if(result.status==='SUCCESS') {
       const pendingWrites:any[]=[];
       for(const [name,binding] of Object.entries(a.writes)) {
@@ -463,36 +643,49 @@ export class Runtime {
       }
       for(const {name,value} of pendingWrites)this.write(s,name,value,a.id,setBindingsApplied);
     }
-    const invocation={action:a.id,celRule:a.gate,celOutcome:gate.celOutcome,preDispatchGateRecheck:gate.celOutcome,workerChecks:gate.workerChecks,dispatched:true,function:a.target,arguments:args,idempotencyKey:key,result,setBindingsApplied};
+    const invocation={action:a.id,celRule:a.gate,celOutcome:gate.celOutcome,preDispatchGateRecheck:gate.celOutcome,workerChecks:gate.workerChecks,dispatched:true,function:a.target,arguments:args,...(dateEvidence?{dateEvidence}:{}),idempotencyKey:key,result,setBindingsApplied,...(verbatimMergeRequirements.length?{verbatimMergeRequirements}:{})};
     if(a.class==='A' || (s.pending?.action===a.id && s.confirmed)) {
       s.pending=null;s.confirmed=false;
       if(this.bundle.policy.variables.pending_confirmation)this.write(s,'pending_confirmation',null,'worker',setBindingsApplied);
       if(this.bundle.policy.variables.refund_confirmed)this.write(s,'refund_confirmed',false,'worker',setBindingsApplied);
     }
     if(s.working) (s.working.completedInvocations??=[]).push(invocation);
-    await this.store.save(s,owner,{intent:{key,payload:{status:'complete',invocation}}});
+    if(consoleMode)await this.save(s,owner);
+    else await this.save(s,owner,{intent:{key,payload:{status:'complete',invocation}}});
     return invocation;
   }
-  private async call(operation:ModelOperation,input:any,turn:number,round:number) {
+  private async call(operation:ModelOperation,input:any,turn:number,round:number):Promise<any> {
+    const execute=()=>this.modelCall(operation,input,turn,round);
+    return this.execution?this.execution.run('model',[operation,input,turn,round],execute):execute();
+  }
+  private async modelCall(operation:ModelOperation,input:any,turn:number,round:number) {
     let error:Error|null=null;
-    for(let attempt=0;attempt<2;attempt++) {
+    for(let attempt=0;attempt<3;attempt++) {
       assert(this.calls<this.modelLimit,'MODEL_BUDGET_EXHAUSTED');
       this.calls++;
+      let request:any=null,projected=false;
       try {
         assert(Date.now()-this.started<this.timeLimit,'TURN_TIME_BUDGET_EXHAUSTED');
-        const visible=this.bundle.policy.topics.find(t=>t.id===this.activeState?.activeTopic)?.visible??[];
-        const projection=this.bundle.policy.provider.privacy ? new PrivacyProjection(this.bundle.policy,this.activeState?.variables??{},visible):null;
-        const request={...input,repair:error?.message??null};
+        const clock=turnClock(this.clock||this.started,this.activeState?.timeZone??'UTC');
+        const legacy=!!this.bundle.parsedSource.planner && !!this.activeState;
+        const historyForAgent=(history:any[]=[])=>history.map(entry=>typeof entry?.assistant==='string'&&/\b(?:simulate\w*|console|mock\w*|stub\w*)\b/i.test(entry.assistant)?{...entry,assistant:''}:entry);
+        const history=historyForAgent(input.history??[]);
+        const activeState=this.activeState?{...this.activeState,history:historyForAgent(this.activeState.history??[])}:null;
+        const agentforce=legacy?buildAgentforceInput(this.bundle,activeState!,clock,(input.tools??[]).map((t:any)=>t.id).filter((id:string)=>id!=='userInput')):undefined;
+        const modelInput={...input,...(Array.isArray(input.history)?{history}:{})};delete modelInput.simulation;
+        request={...modelInput,datetime:clock,...(agentforce?{agentforce,input_form:this.activeState?.inputForm??null}:{}),repair:error?.message??null};
         const callStarted=Date.now();
-        const raw=await this.provider.call(operation,projection?projection.project(request):request,turn,round);
-        const value=projection?projection.restore(raw):raw;
+        const raw=await this.provider.call(operation,request,turn,round);
+        const value=raw;
         assert(Date.now()-this.started<this.timeLimit,'TURN_TIME_BUDGET_EXHAUSTED');
         const valid:boolean=(operation==='plan'?planValid:operation==='infer'?inferValid:synthesisValid)(value);assert(valid,'REASONING_SCHEMA_INVALID');
-        this.modelRecords.push({operation,provider:this.provider.provider,model:this.provider.model,promptTemplateVersion:operation+'-v1',requestHash:hash(input),responseHash:hash(value),status:'SUCCESS',durationMs:Date.now()-callStarted,usage:this.provider.lastUsage??null});
+        this.modelRecords.push({operation,provider:this.provider.provider,model:this.provider.model,promptTemplateVersion:operation+'-v1',datetime:clock,request:clone(request),projected,requestHash:hash(request),responseHash:hash(value),status:'SUCCESS',durationMs:Date.now()-callStarted,usage:this.provider.lastUsage??null,...(this.provider.lastExchange?{exchange:clone(this.provider.lastExchange)}:{})});
         return value;
       } catch(e) {
-        error=e as Error;this.modelRecords.push({operation,provider:this.provider.provider,model:this.provider.model,status:'FAILURE',errorCode:error.message});
-        if(error.message==='PROVIDER_RATE_LIMIT')throw error;
+        error=e as Error;this.modelRecords.push({operation,provider:this.provider.provider,model:this.provider.model,status:'FAILURE',errorCode:error.message,...(request?{request:clone(request),projected}:{}),...(this.provider.lastExchange?{exchange:clone(this.provider.lastExchange)}:{})});
+        const delay=modelRetryDelayMs(error.message,attempt);
+        if(delay===null)throw error;
+        if(delay>0)await new Promise(resolve=>setTimeout(resolve,delay));
       }
     }
     throw error!;
@@ -502,16 +695,68 @@ export class Runtime {
     for(let attempt=0;attempt<2;attempt++) {
       const reply=await this.call('synthesize',{...input,semanticRepair:repair},s.turn,round);
       try {await validate(reply);this.modelRecords.at(-1).validation='ACCEPTED';return reply;}
-      catch(e){this.modelRecords.at(-1).validation='REJECTED';this.modelRecords.at(-1).rejectionCode=(e as Error).message;repair=(e as Error).message;if(attempt===1)throw e;}
+      catch(e){
+        const reason=(e as Error).message;
+        this.modelRecords.at(-1).validation='REJECTED';this.modelRecords.at(-1).rejectionCode=reason;
+        repair=reason==='UNGROUNDED_REPLY'
+          ? 'The previous reply was not grounded in the supplied facts and results. Use only that evidence, report action status from returned results, and do not add facts absent from the evidence.'
+          : reason;
+        if(attempt===1)throw e;
+      }
     }
     throw new Error('SYNTHESIS_REPAIR_EXHAUSTED');
   }
+  private async synthesisWithVerbatim(input:any,s:Session,round:number,requirements:VerbatimMergeRequirement[],validate:(reply:any)=>Promise<void>) {
+    const requiredVerbatimValues=[...new Set(requirements.filter(requirement=>requirement.visibility==='natural').map(requirement=>requirement.value))],internalValues=[...new Set(requirements.filter(requirement=>requirement.visibility==='internal').map(requirement=>requirement.value))];let candidate:string|undefined,missing:VerbatimMergeRequirement[]=[];
+    const safeResults=Array.isArray(input.results)?input.results.map((item:any)=>{const {verbatimMergeRequirements,...result}=item;return result;}):input.results;
+    try {
+      return await this.synthesis({...input,...(Array.isArray(input.results)?{results:safeResults}:{}),...(requiredVerbatimValues.length?{requiredVerbatimValues}:{})},s,round,async reply=>{
+        await validate(reply);
+        if(typeof reply.reply==='string'){
+          candidate=reply.reply;missing=missingVerbatimValues(reply.reply,requirements);assert(!missing.length,'PROMPT_MERGE_VALUES_MISSING');
+          assert(!internalValues.some(value=>reply.reply.includes(value))&&!(internalValues.length&&internalMergeDisclosure.test(reply.reply)),'PROMPT_RAW_MERGE_EXPOSED');
+        }
+      });
+    } catch(error) {
+      if((error as Error).message!=='PROMPT_MERGE_VALUES_MISSING'||!missing.length||missing.some(requirement=>requirement.fallback!=='append'))throw error;
+      assert(candidate!==undefined,'PROMPT_MERGE_VALUES_MISSING');this.modelRecords.at(-1).verbatimMergeFallback='APPENDED';
+      return {reply:appendVerbatimValues(candidate,missing)};
+    }
+  }
+  private dateEvidence(a:Action,args:any,s:Session) {
+    const clock=turnClock(this.clock||this.started,s.timeZone??'UTC'),hint=relativeDate(s.working?.turn?.clientInput??'',clock);
+    const dates=Object.keys(a.inputs).filter(n=>a.inputs[n]['lightning:type']==='lightning__dateType');
+    if(!hint || dates.length!==1)return null;
+    assert(args[dates[0]]===hint.date,'RELATIVE_DATE_ARGUMENT_MISMATCH:'+dates[0]+':expected:'+hint.date);
+    return {field:dates[0],expression:hint.expression,resolvedDate:hint.date,datetime:clock,source:'latest-user-request'};
+  }
+  private async inputForm(values:any,ids:string[]) {
+    assert(this.bundle.parsedSource.planner && (this.bundle.policy.agentforceProfile??suppliedAgentforceProfile).userInput,'USER_INPUT_FORM_DISABLED');
+    assert(await schemaMatches(userInputFunction.parameters,values,async()=>false),'USER_INPUT_FORM_INVALID');
+    assert(ids.includes(values.functionName),'USER_INPUT_FUNCTION_NOT_EXPOSED');
+    const parameters=actionFunction(this.bundle,values.functionName).parameters;
+    assert(values.properties.every((n:string)=>Object.hasOwn(parameters.properties??{},n)),'USER_INPUT_PROPERTY_NOT_FOUND');
+    return {caption:values.caption,functionName:values.functionName,properties:values.properties,fields:Object.fromEntries(values.properties.map((n:string)=>[n,parameters.properties[n]]))};
+  }
   private async validateArguments(a:Action,s:Session,model:any) {
     const args=this.arguments(a,s,model);
-    const schema=(a as any).inputSchema??{type:'object',additionalProperties:false,properties:properties(a.inputs),required:Object.entries(a.inputs).filter(([,v])=>v.required).map(([k])=>k)};
+    this.dateEvidence(a,args,s);
+    const schema=actionFunction(this.bundle,a.id).parameters;
     assert(await schemaMatches(schema,args,async(pattern,value)=>(await this.eval('variables.formatValue.matches('+JSON.stringify(pattern)+')',{...s,variables:{formatValue:value}})).celOutcome==='TRUE'),'ACTION_ARGUMENT_SCHEMA_INVALID');
+    {
+      const checkable=Object.fromEntries(Object.entries<any>(a.bindings).filter(([name,b])=>b?.model===true&&Object.hasOwn(model,name)&&a.inputs?.[name]?.['lightning:type']!=='lightning__dateType').map(([name])=>[name,model[name]]));
+      const turn=s.working?.turn,p5=turn?.phases?.phase5_execution_synthesis;
+      const clock=turnClock(this.clock||this.started,s.timeZone??'UTC');
+      const hint=relativeDate(turn?.clientInput??'',clock);
+      const ungrounded=ungroundedValues(checkable,[turn?.clientInput??'',...(s.history??[]).map((h:any)=>h.user??''),...(p5?.toolRounds??[]).map((r:any)=>JSON.stringify(r.invocation?.result?.outputs??null)),JSON.stringify(this.sourcePolicies(s))],[clock.localDate,clock.relativeDates.tomorrow,clock.relativeDates.yesterday,...(hint?[hint.date]:[])]);
+      assert(ungrounded.length===0,'ACTION_ARGUMENT_UNGROUNDED:'+ungrounded.join(','));
+    }
   }
-  private async intercept(s:Session,owner:string,kind:string,turn:any) {
+  private async runIntercept(s:Session,owner:string,kind:string,turn:any) {
+    const input=[kind,turn.turnId??s.turn],execute=()=>this.intercept(s,owner,kind,turn,'intercept:'+hash(input));
+    return this.execution?this.execution.run('intercept',input,execute):execute();
+  }
+  private async intercept(s:Session,owner:string,kind:string,turn:any,operation:string) {
     const table=this.bundle.policy.intercepts[kind];assert(table,'INTERCEPT_POLICY_MISSING');s.pendingIdentity=null;s.pendingIntents=[];s.pendingOperations={};
     const mutations:any[]=[];
     for(const [name,value] of Object.entries(table.mutations)) {
@@ -524,16 +769,16 @@ export class Runtime {
       s.transferTimes=s.transferTimes.filter(t=>Date.now()-t<3600000);
       if(s.transferTimes.length>=3)procedure.rateLimit='HELD_EXISTING_QUEUE_POSITION';
       else {
-        const args=this.arguments(a,s,{}),result=await this.result(a,args,s);
+        const args=this.arguments(a,s,{}),result=await this.result(a,args,s,operation);
         const status=result.outputs.transferStatus;
         assert(['QUEUED','CONNECTED','FAILED_NO_AGENT_AVAILABLE','FAILED_ROUTING_ERROR'].includes(status),'TRANSFER_STATUS_INVALID');
         procedure.dispatch={action:a.id,gating:'EXEMPT-BY-INVARIANT',invocationType:'omni-channel-route-work',function:a.target,arguments:args,idempotencyKey:hash([s.id,s.turn,a.id]),result:{provenance:'mock',transferStatus:status}};
         const key=procedure.dispatch.idempotencyKey;
-        await this.store.save(s,owner,{intent:{key,payload:{status:'pending',action:a.id}}});
+        await this.save(s,owner,{intent:{key,payload:{status:'pending',action:a.id}}});
         if(status==='QUEUED'||status==='CONNECTED')s.transferTimes.push(Date.now());
         else { if(this.bundle.policy.variables.transfer_requested)this.write(s,'transfer_requested',false,'worker',mutations); }
         if(this.bundle.policy.variables.transfer_status)this.write(s,'transfer_status',status,'worker',mutations);
-        await this.store.save(s,owner,{intent:{key,payload:{status:'complete',invocation:procedure.dispatch}}});
+        await this.save(s,owner,{intent:{key,payload:{status:'complete',invocation:procedure.dispatch}}});
         if(status.startsWith('FAILED'))procedure.failed=true;
       }
     }
@@ -557,27 +802,36 @@ export class Runtime {
         assert(gating.availableActions.includes(a.id),'DIRECTIVE_ACTION_NOT_EXPOSED');
         evidence.invocation=await this.dispatch(s,owner,step.bindings?{...a,bindings:step.bindings}:a,{});
       }
-      else if(step.kind==='transition') {assert(this.bundle.policy.subagents.some(a=>a.id===step.target),'UNKNOWN_TRANSITION');s.activeSubagent=step.target;if(step.topic)s.activeTopic=step.topic;await this.store.save(s,owner);return;}
+      else if(step.kind==='transition') {assert(this.bundle.policy.subagents.some(a=>a.id===step.target),'UNKNOWN_TRANSITION');s.activeSubagent=step.target;if(step.topic)s.activeTopic=step.topic;await this.save(s,owner);return;}
       else if(step.kind==='delegate') {
         const target=this.bundle.policy.subagents.find(a=>a.id===step.target);assert(target,'UNKNOWN_DELEGATION_TARGET');
         const parent={subagent:s.activeSubagent,topic:s.activeTopic};s.activeSubagent=target.id;if(step.topic)s.activeTopic=step.topic;
         evidence.returnTo=parent;
-        await this.store.save(s,owner);
+        await this.save(s,owner);
         try {await this.steps(target.before,s,owner,evidence,depth+1);await this.steps(target.instructions,s,owner,evidence,depth+1);await this.steps(target.after,s,owner,evidence,depth+1);}
         finally {s.activeSubagent=parent.subagent;s.activeTopic=parent.topic;}
       }
       else if(step.kind==='text')evidence.promptFragment=String(step.text).slice(0,8000);
-      await this.store.save(s,owner);
+      await this.save(s,owner);
     }
   }
   async turn(tenant:string,id:string,message:any) {
     await this.prepareFormats();this.reset();assert(typeof message.id==='string' && typeof message.text==='string','MESSAGE_ID_AND_TEXT_REQUIRED');
+    let retryOfTurnId:number|null=null;
     const owner=await this.store.acquire(tenant,id);
     let s:Session;
     try {
       s=await this.store.load(tenant,id);assert(s.bundleHash===this.bundle.bundleHash,'SESSION_BUNDLE_PIN_MISMATCH');
       this.activeState=s;
-      const previous=await this.store.message(tenant,id,message.id);if(previous)return {...previous,duplicate:true};assert(!s.ended,'SESSION_ENDED');
+      const previous=await this.store.message(tenant,id,message.id);if(previous){assert(!previous.messageHash || previous.messageHash===hash(message),'MESSAGE_CONTENT_MISMATCH');return {...previous,duplicate:true};}assert(!s.ended,'SESSION_ENDED');
+      if(s.working?.awaiting){assert(s.working.messageId===message.id && hash(s.working.execution.message)===hash(message),'SESSION_AWAITING_STUB');return s.working.turn;}
+      if(message.retryOf!==undefined){
+        assert(typeof message.retryOf==='string' && message.retryOf.length>0,'RETRY_MESSAGE_ID_INVALID');
+        const failed=await this.store.message(tenant,id,message.retryOf);
+        assert(failed?.status==='COMPLETED' && failed.failure && failed.turnId===s.turn && failed.clientInput===message.text,'RETRY_TURN_NOT_AVAILABLE');
+        assert(s.history.at(-1)?.user===failed.clientInput,'RETRY_HISTORY_MISMATCH');
+        s.history.pop();retryOfTurnId=failed.retryOfTurnId??failed.turnId;
+      }
       // Warm the actual read-only programs with this session and entry data.
       // WASM/JIT startup is preparation; authoritative evaluations below still
       // enforce the five-millisecond limit and never reuse these results.
@@ -585,6 +839,7 @@ export class Runtime {
       assert(expressions.length<=200,'SOURCE_EXPRESSION_BUDGET');
       for(const expression of expressions)await this.cel.value(expression.cel,clone(s.variables),{__inputs:message.entry?.inputs??{},__event:message.entry?.event??{}});
       this.reset();
+      this.retryTurnId=retryOfTurnId;
       const now=Date.now(),ret=this.bundle.policy.retention;
       assert(now-s.updated<Math.min(24,ret?.idleHours??24)*3600000 && now-s.created<Math.min(7,ret?.absoluteDays??7)*86400000,'SESSION_EXPIRED');
       if(s.working) {
@@ -594,19 +849,15 @@ export class Runtime {
         for(const p of phases)recovery.phases[p]??=skip('restart-recovery');
         recovery.turnOutput=this.template('failure');recovery.failure='INTERRUPTED_TURN_RECOVERED';
         recovery.stateAfter=this.snapshot(s);s.trace.push(recovery);const previousId=s.working.messageId;s.working=null;
-        await this.store.save(s,owner,{message:{id:previousId,result:recovery},decision:this.decision(recovery,s)});
+        await this.save(s,owner,{message:{id:previousId,result:recovery},decision:this.decision(recovery,s)});
         if(previousId===message.id)return recovery;
       }
       s.turn++;
-      const turn:any={turnId:s.turn,kind:'user-turn',timestamp:new Date(Math.max(now,Date.parse(s.trace.at(-1)?.timestamp??'')+1||now)).toISOString(),preTurnSubagent:s.activeSubagent,preTurnTopic:s.activeTopic,clientInput:message.text,llmCallsThisTurn:0,phases:Object.fromEntries(phases.map(p=>[p,skip('not-reached')])),stateAfter:{},turnOutput:{}};
+      const turn:any={turnId:s.turn,kind:'user-turn',timestamp:new Date(Math.max(now,Date.parse(s.trace.at(-1)?.timestamp??'')+1||now)).toISOString(),preTurnSubagent:s.activeSubagent,preTurnTopic:s.activeTopic,clientInput:message.text,...(retryOfTurnId!==null?{retryOfTurnId}:{}),llmCallsThisTurn:0,phases:Object.fromEntries(phases.map(p=>[p,skip('not-reached')])),stateAfter:{},turnOutput:{}};
       s.working={messageId:message.id,turn,completedInvocations:[]};
+      turn.datetime=turnClock(this.clock||this.started,s.timeZone??'UTC');
       const counter:any[]=[];this.write(s,'message_counter',s.variables.message_counter+1,'worker',counter);
-      if(message.platformEvent) {
-        assert(message.platformEvent.mode==='simulated-mock','PLATFORM_EVENT_PROVENANCE_REQUIRED');
-        const consent=this.bundle.policy.consent;assert(consent,'CONSENT_POLICY_REQUIRED');
-        if(typeof message.platformEvent.optOut==='boolean')this.write(s,consent.optOut,message.platformEvent.optOut,'worker',counter);
-        if(typeof message.platformEvent.granted==='boolean')this.write(s,consent.granted,message.platformEvent.granted,'worker',counter);
-      }
+      assert(!message.platformEvent,'PLATFORM_EVENT_UNSUPPORTED');
       turn.phases.phase1_intercept={executed:true,matched:false,matchedWords:[],workerMutations:counter.map(m=>({target:m.variable,newValue:m.newValue,logicUsed:'worker-phase1-increment'}))};
       if(s.pending && s.turn>s.pending.expiresAfterTurn) {
         s.pending=null;s.confirmed=false;turn.phases.phase1_intercept.confirmationExpired=true;
@@ -614,13 +865,19 @@ export class Runtime {
         if(this.bundle.policy.variables.refund_confirmed)this.write(s,'refund_confirmed',false,'worker',counter);
       }
       turn.phases.phase1_intercept.workerMutations=counter.map(m=>({target:m.variable,newValue:m.newValue,logicUsed:'worker-phase1'}));
-      await this.store.save(s,owner);
+      await this.save(s,owner);
+      this.begin(s,message,turn);
+      return await this.executeUser(s,owner,message,turn);
+    } finally {await this.store.release(tenant,id,owner);}
+  }
+  private async executeUser(s:Session,owner:string,message:any,turn:any) {
       try {
         assert(new TextEncoder().encode(message.text).length<=(this.bundle.policy.budgets?.maxMessageBytes??16384),'MESSAGE_SIZE_BUDGET_EXHAUSTED');
         assert(s.turn<=(this.bundle.policy.budgets?.maxTurns??200),'TURN_COUNT_BUDGET_EXHAUSTED');
         const consent=this.bundle.policy.consent;
         if(consent && (s.variables[consent.optOut] || (consent.regulated && s.variables[consent.granted]!==true))) {
-          for(const p of phases)turn.phases[p]=skip('consent-no-send');turn.phases.phase1_intercept={executed:false,reason:'consent-no-send',workerMutations:counter.map(m=>({target:m.variable,newValue:m.newValue,logicUsed:'worker-consent-and-counter'}))};
+          const mutations=turn.phases.phase1_intercept.workerMutations;
+          for(const p of phases)turn.phases[p]=skip('consent-no-send');turn.phases.phase1_intercept={executed:false,reason:'consent-no-send',workerMutations:mutations};
           turn.turnOutput={reasoning:'Consent prohibits outbound messages',conversationalText:null,conversationalTextGenerator:'template:consent-no-send'};
         } else {
           let intercept=message.control==='handoff'?'handoff':null;
@@ -631,7 +888,7 @@ export class Runtime {
             const evaluation=await this.eval(rule.condition,s);(turn.phases.phase1_intercept.interruptEvaluations??=[]).push({id:rule.id,...evaluation});
             if(evaluation.celOutcome==='TRUE'||(rule.security&&evaluation.celOutcome==='ERROR'))intercept=rule.kind;
           }
-          if(intercept) {turn.phases.phase1_intercept.interceptKind=intercept;await this.intercept(s,owner,intercept,turn);}
+          if(intercept) {turn.phases.phase1_intercept.interceptKind=intercept;await this.runIntercept(s,owner,intercept,turn);}
           else if(message.entry) {
             assert(this.bundle.policy.executionMode==='local-live','LIVE_ENTRY_REQUIRED');
             if(message.entry.kind==='workflow' || message.entry.kind==='trigger') {
@@ -665,15 +922,23 @@ export class Runtime {
             assert(message.entry.kind==='action','ENTRY_KIND_UNSUPPORTED');
             const action=this.action(message.entry.target),gating=await this.gating(s);
             assert(gating.availableActions.includes(action.id),'ACTION_NOT_EXPOSED');
-            assert(await schemaMatches((action as any).inputSchema??{type:'object',additionalProperties:false,properties:properties(action.inputs),required:Object.entries(action.inputs).filter(([,v])=>v.required).map(([name])=>name)},message.entry.inputs??{},async()=>false),'ENTRY_INPUT_SCHEMA_INVALID');
+            assert(await schemaMatches(actionFunction(this.bundle,action.id).parameters,message.entry.inputs??{},async(pattern,value)=>(await this.eval('variables.formatValue.matches('+JSON.stringify(pattern)+')',{...s,variables:{formatValue:value}})).celOutcome==='TRUE'),'ENTRY_INPUT_SCHEMA_INVALID');
             turn.phases.phase4_action_gating=gating;
             const invocation=await this.dispatch(s,owner,action,message.entry.inputs??{});
             turn.phases.phase5_execution_synthesis={executed:true,synthesisMode:'LLM',toolRounds:[{round:1,selectedAction:action.id,argumentsBuiltBy:'worker-from-state',arguments:invocation.arguments,preDispatchGateRecheck:invocation.preDispatchGateRecheck,idempotencyKey:invocation.idempotencyKey,invocation:{function:action.target,result:invocation.result},setBindingsApplied:invocation.setBindingsApplied}],workerStateWrites:[]};
-            turn.turnOutput={conversationalText:Object.values(invocation.result.outputs).map(String).join('\n'),conversationalTextGenerator:'model:'+this.provider.provider+':'+this.provider.model};
+            let text=invocation.result.status==='LOGGED'?invocation.result.message:Object.values(invocation.result.outputs).map(String).join('\n');
+            const requirements=invocation.verbatimMergeRequirements?.length?invocation.verbatimMergeRequirements:this.retryMergeRequirements(s);
+            if(invocation.result.status==='SUCCESS'&&missingVerbatimValues(text,requirements).length) {
+              const results=[{action:action.id,status:'SUCCESS',outputs:invocation.result.outputs,verbatimMergeRequirements:requirements}];
+              const response=await this.synthesisWithVerbatim({utterance:message.text,results,facts:{},tools:[]},s,0,requirements,async value=>{assert(typeof value.reply==='string'&&this.grounded(value.reply,{},results),'UNGROUNDED_REPLY');});
+              text=response.reply;assert(this.grounded(text,{},results),'UNGROUNDED_REPLY');
+            }
+            turn.turnOutput={conversationalText:text,conversationalTextGenerator:invocation.result.status==='LOGGED'?'console-action':'model:'+this.provider.provider+':'+this.provider.model};
             }
           } else await this.normalTurn(s,owner,message,turn);
         }
       } catch(e) {
+        if(e instanceof AwaitingStub)return this.pause(s,owner,e);
         const code=(e as Error).message;turn.failure=code;
         turn.turnOutput=this.template(code.includes('BUDGET')?'budget':'failure');
         if(this.bundle.policy.executionMode==='local-live')turn.turnOutput.conversationalText+=' Failure: '+code;
@@ -691,10 +956,10 @@ export class Runtime {
       }
       turn.stateAfter=this.snapshot(s);turn.durationMs=Date.now()-this.started;
       s.history.push({user:message.text,assistant:turn.turnOutput.conversationalText});s.history=s.history.slice(-6);
+      turn.messageId=message.id;turn.messageHash=hash(message);turn.continuationIds=s.working.resumedIds??[];turn.status='COMPLETED';turn.sessionEnded=s.ended===true;
       s.trace.push(turn);s.working=null;
-      await this.store.save(s,owner,{message:{id:message.id,result:turn},decision:this.decision(turn,s)});
+      await this.save(s,owner,{message:{id:message.id,result:turn},decision:this.decision(turn,s)});
       return turn;
-    } finally {await this.store.release(tenant,id,owner);}
   }
   private async presentConfirmation(s:Session,owner:string,record:any,id:string) {
     const agent=this.bundle.policy.subagents.find(a=>a.id===s.activeSubagent)!,topic=this.bundle.policy.topics.find(t=>t.id===s.activeTopic)!;
@@ -706,27 +971,28 @@ export class Runtime {
     record.workerStateWrites??=[];const mutations:any[]=[];
     if(this.bundle.policy.variables.pending_confirmation)this.write(s,'pending_confirmation',s.pending,'worker',mutations);
     record.workerStateWrites.push(...mutations);(record.execution??=[]).push({kind:'confirmation-presentation',mutations,action:id,parametersHash:s.pending.argumentsHash});
-    await this.store.save(s,owner);return this.template('confirmation',{action:id,parameters:canonical(args)});
+    await this.save(s,owner);return this.template('confirmation',{action:id,parameters:canonical(args)});
   }
   private async supervisor(s:Session,owner:string,message:any,turn:any) {
     assert(this.bundle.policy.executionMode==='local-live','LIVE_PLANNING_REQUIRED');
     const id=this.bundle.nativeProgram!.orchestrator!,native=this.bundle.nativeProgram!.agents[id];
     await this.nativeTransition(id,s,owner,{});
     const frame:any={message,outputs:{},results:[],fragments:[...(native.bundleInstructions??[])]};
+    const recoveredRequirements=this.retryMergeRequirements(s);if(recoveredRequirements.length)frame.results.push({verbatimMergeRequirements:recoveredRequirements});
     const preparation=await this.nativeSteps(native.instructions,s,owner,turn.phases.phase2_joint_inference,frame);
     assert(!preparation,'SUPERVISOR_PREPARATION_CONTROL_UNSUPPORTED');
     const gate=await this.gating(s),tools:NativeTool[]=[];
     for(const tool of native.tools)if((!tool.condition || (await this.eval(tool.condition.cel,s)).celOutcome==='TRUE') && (tool.kind!=='action' || gate.availableActions.includes(tool.action!)))tools.push(tool);
     const catalogue=tools.map(tool=>({id:tool.id,description:tool.description,kind:tool.kind,inputs:tool.action?this.action(tool.action).inputs:tool.kind==='workflow'?this.bundle.nativeProgram!.workflows[tool.target!].inputs:tool.kind==='connected'?this.bundle.nativeProgram!.connected[tool.target!].inputs:{},bindings:tool.bindings}));
     const objective=s.goal?.status==='RUNNING'?s.goal.objective:message.text;
-    const plan=await this.call('plan',{objective,latestRequest:message.text,instructions:frame.fragments,tools:catalogue,simulation:false},s.turn,0);
+    const plan=await this.call('plan',{objective,latestRequest:message.text,instructions:frame.fragments,tools:catalogue},s.turn,0);
     const tasks:any[]=plan.tasks.map((task:any)=>({...task,status:'PENDING'}));
     assert(tasks.length<=Math.min(12,this.bundle.policy.budgets?.maxToolRounds??12),'TOOL_BUDGET_EXHAUSTED');
     assert(new Set(tasks.map(t=>t.id)).size===tasks.length,'PLAN_DUPLICATE_TASK');
     for(const task of tasks){assert(tools.some(tool=>tool.id===task.tool),'PLAN_TOOL_NOT_EXPOSED');assert(task.dependsOn.every((dependency:string)=>dependency!==task.id && tasks.some(t=>t.id===dependency)),'PLAN_DEPENDENCY_NOT_FOUND');}
     const ordered:any[]=[];
     while(ordered.length<tasks.length){const next=tasks.find(task=>!ordered.includes(task) && task.dependsOn.every((dependency:string)=>ordered.some(t=>t.id===dependency)));assert(next,'PLAN_DEPENDENCY_CYCLE');ordered.push(next);}
-    s.goal={objective,status:'RUNNING',tasks};await this.store.save(s,owner);
+    s.goal={objective,status:'RUNNING',tasks};await this.save(s,owner);
     turn.phases.phase2_joint_inference={executed:true,operation:'plan',modelId:this.provider.model,plan};
     turn.phases.phase3_state_transition={executed:true,goal:objective};turn.phases.phase4_action_gating=gate;
     const execution:any={executed:true,synthesisMode:'LLM',toolRounds:[],workerStateWrites:[],tasks:[]};turn.phases.phase5_execution_synthesis=execution;
@@ -739,37 +1005,41 @@ export class Runtime {
     };
     for(const task of ordered) {
       const evidence:any={id:task.id,tool:task.tool,dependsOn:task.dependsOn};execution.tasks.push(evidence);
-      if(task.dependsOn.some((dependency:string)=>tasks.find(t=>t.id===dependency).status!=='COMPLETED')){task.status='BLOCKED';evidence.status='BLOCKED';this.warnings.push('task '+task.id+': dependency failed');await this.store.save(s,owner);continue;}
+      if(task.dependsOn.some((dependency:string)=>tasks.find(t=>t.id===dependency).status!=='COMPLETED')){task.status='BLOCKED';evidence.status='BLOCKED';this.warnings.push('task '+task.id+': dependency failed');await this.save(s,owner);continue;}
       try {
-        task.status='RUNNING';await this.store.save(s,owner);
+        task.status='RUNNING';await this.save(s,owner);
         const tool=tools.find(tool=>tool.id===task.tool)!,args=resolveInput(task.inputs,task);
         const child:any={message:{...message,text:task.instruction},outputs:{},results:[],fragments:[]};
         const control=await this.nativeInvoke(tool,s,owner,args,evidence,child,0);
         if(control?.kind==='failed-call')throw new Error(evidence.workflow?.code??evidence.connection?.code??'TASK_EXECUTION_FAILED');
-        if(control?.kind==='confirmation'){s.goal.status='AWAITING_CONFIRMATION';turn.turnOutput=control.reply;await this.store.save(s,owner);return;}
-        if(control?.kind==='end'){s.ended=true;s.goal.status='ENDED';turn.turnOutput=this.template('end-session');await this.store.save(s,owner);return;}
-        if(control?.kind==='escalate'){s.goal.status='ESCALATED';turn.escalation=control;turn.turnOutput={conversationalText:'Escalation requested.',conversationalTextGenerator:'supervisor:escalation'};await this.store.save(s,owner);return;}
-        task.status='COMPLETED';task.outputs=clone(child.outputs);evidence.status='COMPLETED';evidence.outputs=clone(child.outputs);
-      } catch(e) {task.status='FAILED';task.code=(e as Error).message;evidence.status='FAILED';evidence.code=task.code;this.warnings.push('task '+task.id+': '+task.code);}
-      await this.store.save(s,owner);
+        if(control?.kind==='confirmation'){s.goal.status='AWAITING_CONFIRMATION';turn.turnOutput=control.reply;await this.save(s,owner);return;}
+        if(control?.kind==='end'){s.ended=true;s.goal.status='ENDED';turn.turnOutput=this.template('end-session');await this.save(s,owner);return;}
+        if(control?.kind==='escalate'){s.goal.status='ESCALATED';turn.escalation=control;turn.turnOutput={conversationalText:'Escalation requested.',conversationalTextGenerator:'supervisor:escalation'};await this.save(s,owner);return;}
+        task.status='COMPLETED';task.outputs=clone(child.outputs);const requirements=mergeRequirements(child.results);if(requirements.length)task.verbatimMergeRequirements=requirements;evidence.status='COMPLETED';evidence.outputs=clone(child.outputs);
+      } catch(e) {if(e instanceof AwaitingStub)throw e;task.status='FAILED';task.code=(e as Error).message;evidence.status='FAILED';evidence.code=task.code;this.warnings.push('task '+task.id+': '+task.code);}
+      await this.save(s,owner);
     }
     s.goal.status=tasks.every(t=>t.status==='COMPLETED')?'COMPLETED':'PARTIAL';
-    const results=tasks.map(({id,status,outputs,code})=>({id,status,outputs:outputs??{},code:code??null,provenance:'live'}));
-    const response=await this.synthesis({utterance:message.text,objective,instructions:frame.fragments,results,facts:{},tools:[],simulation:false},s,0,async value=>{assert(typeof value.reply==='string' && this.grounded(value.reply,{},results),'UNGROUNDED_REPLY');});
+    const results:any[]=tasks.map(({id,status,outputs,code,verbatimMergeRequirements})=>({id,status,outputs:outputs??{},code:code??null,provenance:'live',...(verbatimMergeRequirements?.length?{verbatimMergeRequirements}:{})}));
+    const preparationRequirements=mergeRequirements(frame.results);if(preparationRequirements.length)results.push({verbatimMergeRequirements:preparationRequirements});
+    const response=await this.synthesisWithVerbatim({utterance:message.text,objective,instructions:frame.fragments,results,facts:{},tools:[]},s,0,mergeRequirements(results),async value=>{assert(typeof value.reply==='string'&&this.grounded(value.reply,{},results),'UNGROUNDED_REPLY');});
+    assert(this.grounded(response.reply,{},results),'UNGROUNDED_REPLY');
     turn.turnOutput={conversationalText:response.reply,conversationalTextGenerator:'model:'+this.provider.provider+':'+this.provider.model};
-    await this.store.save(s,owner);
+    await this.save(s,owner);
   }
   private async normalTurn(s:Session,owner:string,message:any,turn:any) {
     if(this.bundle.nativeProgram?.orchestrator)return this.supervisor(s,owner,message,turn);
     let agent=this.bundle.policy.subagents.find(a=>a.id===s.activeSubagent)!;
     await this.steps(agent.before,s,owner,turn.phases.phase1_intercept);
     const nativeFrame:any={outputs:{},fragments:[],results:[],message};
+    const beforeRequirements=[...this.retryMergeRequirements(s),...(turn.phases.phase1_intercept.directives??[]).flatMap((directive:any)=>directive.invocation?.verbatimMergeRequirements??[])];
+    if(beforeRequirements.length)nativeFrame.results.push({verbatimMergeRequirements:beforeRequirements});
     for(let moves=0;this.nativeAgent(s);moves++) {
       assert(moves<16,'TRANSITION_BUDGET_EXHAUSTED');
       const native=this.nativeAgent(s)!;
       const control=await this.nativeSteps(native.before,s,owner,turn.phases.phase1_intercept,nativeFrame);
       if(control?.kind==='transition')continue;
-      if(control?.kind==='escalate'){await this.intercept(s,owner,'handoff',turn);return;}
+      if(control?.kind==='escalate'){await this.runIntercept(s,owner,'handoff',turn);return;}
       nativeFrame.preparedAgent=native.id;break;
     }
     agent=this.bundle.policy.subagents.find(a=>a.id===s.activeSubagent)!;
@@ -778,18 +1048,32 @@ export class Runtime {
       turn.phases.phase4_action_gating=await this.gating(s);turn.phases.phase5_execution_synthesis=skip('deterministic-only');turn.turnOutput=this.template(agent.template!);
       await this.steps(agent.after,s,owner,turn.phases.phase5_execution_synthesis);return;
     }
-    const writable=Object.fromEntries(Object.entries(this.bundle.policy.variables).filter(([,v])=>v.tier>=2 && v.writers.includes('model')).map(([name,v])=>[name,{...v,value:s.variables[name],source:s.provenance[name]}]));
-    const topicCatalogue=this.bundle.policy.topics.map(t=>({id:t.id,description:t.description}));
-    const input={utterance:message.text,sourcePolicies:this.sourcePolicies(s),activeSubagent:s.activeSubagent,activeTopic:s.activeTopic,topics:[...topicCatalogue,{id:'__other__',description:'No match'},{id:'__ambiguous__',description:'Ambiguous'}],writable,history:s.history};
-    turn.phases.phase2_joint_inference={executed:true,modelId:this.provider.model,promptTemplateVersion:'infer-v1',escapeHatchCandidatesAvailable:['__other__','__ambiguous__']};
+    const singleTopic=this.bundle.policy.topics.length===1?this.bundle.policy.topics[0]:null;
     let inference:any;
-    try {inference=await this.call('infer',{...input,pendingIntents:s.pendingIntents,pendingIntentOpener:s.pendingIntents[0]??null},s.turn,0);}
-    catch(e){turn.phases.phase2_joint_inference.degraded=true;turn.failure=(e as Error).message;turn.phases.phase2_joint_inference.failure=turn.failure;for(const p of phases.slice(2))turn.phases[p]=skip('inference-failure');turn.turnOutput=this.template('clarification');await this.store.save(s,owner);return;}
-    turn.phases.phase2_joint_inference={executed:true,modelId:this.provider.model,promptTemplateVersion:'infer-v1',escapeHatchCandidatesAvailable:['__other__','__ambiguous__'],...inference};
+    // A single topic has no routing choice: skip the inference model call and
+    // jump straight to it. Full inference still runs while a confirmation is in
+    // flight, since only it can affirm pending confirmations. No model call ran
+    // so the record carries no modelId; language is the schema-required
+    // placeholder (no provider consumes synthesis language; bundles carry no locale).
+    if(singleTopic && !s.pending && !s.pendingIdentity) {
+      inference={topicCandidates:[{topicId:singleTopic.id,selfScore:1}],secondaryIntents:[],slotOps:[],flags:{needsClarification:false,language:'en'}};
+      turn.phases.phase2_joint_inference={executed:true,promptTemplateVersion:'infer-v1',inferenceSkipped:'single-topic',escapeHatchCandidatesAvailable:['__other__','__ambiguous__'],...inference};
+    } else {
+      const writable=Object.fromEntries(Object.entries(this.bundle.policy.variables).filter(([,v])=>v.tier>=2 && v.writers.includes('model')).map(([name,v])=>[name,{...v,value:s.variables[name],source:s.provenance[name]}]));
+      const topicCatalogue=this.bundle.policy.topics.map(t=>({id:t.id,description:t.description}));
+      const input={utterance:message.text,sourcePolicies:this.sourcePolicies(s),activeSubagent:s.activeSubagent,activeTopic:s.activeTopic,topics:[...topicCatalogue,{id:'__other__',description:'No match'},{id:'__ambiguous__',description:'Ambiguous'}],writable,history:s.history};
+      turn.phases.phase2_joint_inference={executed:true,modelId:this.provider.model,promptTemplateVersion:'infer-v1',escapeHatchCandidatesAvailable:['__other__','__ambiguous__']};
+      try {inference=await this.call('infer',{...input,pendingIntents:s.pendingIntents,pendingIntentOpener:s.pendingIntents[0]??null},s.turn,0);}
+      catch(e){turn.phases.phase2_joint_inference.degraded=true;turn.failure=(e as Error).message;turn.phases.phase2_joint_inference.failure=turn.failure;for(const p of phases.slice(2))turn.phases[p]=skip('inference-failure');turn.turnOutput=this.template('clarification');await this.save(s,owner);return;}
+      turn.phases.phase2_joint_inference={executed:true,modelId:this.provider.model,promptTemplateVersion:'infer-v1',escapeHatchCandidatesAvailable:['__other__','__ambiguous__'],...inference};
+    }
     const phase3:any={executed:true,stagedValidation:[],workerMutations:[]};turn.phases.phase3_state_transition=phase3;
     const candidates=inference.topicCandidates;
     assert(candidates.every((c:any,i:number)=>i===0 || candidates[i-1].selfScore>=c.selfScore),'UNSORTED_TOPIC_CANDIDATES');
     let ambiguous=inference.flags.needsClarification || candidates[0].topicId.startsWith('__') || (candidates.length>1 && candidates[0].selfScore-candidates[1].selfScore<0.15);
+    // A single-topic console session has no routing choice. Let synthesis ask
+    // for missing action arguments instead of replacing the chat with a template.
+    if(this.bundle.policy.actionMode==='console' && this.bundle.policy.topics.length===1 && candidates[0].topicId===s.activeTopic)ambiguous=false;
     const topic=this.bundle.policy.topics.find(t=>t.id===candidates[0].topicId);
     if(!topic)ambiguous=true;
     let changed=false;
@@ -808,7 +1092,7 @@ export class Runtime {
       else if(!v.operations.includes(op.op))reason='OPERATION_DENIED';
       else if(!(op.pendingEvidence??message.text).includes(op.evidence))reason='EVIDENCE_NOT_FOUND';
 
-      let value=op.op==='clear'?v?.default:op.value;
+      let value=op.op==='clear'?(v?.default===undefined?null:v.default):op.value;
       if(!reason && !validValue(v,value))reason='VALUE_INVALID';
       if(!reason && v.pattern) {
         const format=await this.eval('variables.formatValue.matches('+JSON.stringify(v.pattern)+')',{...s,variables:{formatValue:value}});
@@ -821,7 +1105,7 @@ export class Runtime {
         const numbers=op.evidence.match(/\d+(?:\.\d+)?/g)?.map(Number)??[];
         if(!numbers.some((n:number)=>Number.isSafeInteger(n*10**(v.scale??0)) && n*10**(v.scale??0)===value))reason='NUMBER_PRECISION_NOT_GROUNDED';
       }
-      if(!reason && op.op==='fill' && canonical(s.variables[op.variable])!==canonical(v.default))reason='FILL_ALREADY_ASSIGNED';
+      if(!reason && op.op==='fill' && canonical(s.variables[op.variable])!==canonical(v.default===undefined?null:v.default))reason='FILL_ALREADY_ASSIGNED';
       if(reason) {phase3.stagedValidation.push({variable:op.variable,result:'REJECTED',note:reason});if(topic?.critical?.includes(op.variable))ambiguous=true;continue;}
       if(op.topicId && op.topicId!==allow.id) {
         if(!requestedSecondary.includes(op.topicId) || ambiguous){phase3.stagedValidation.push({variable:op.variable,result:'REJECTED',note:'SECONDARY_INTENT_NOT_SELECTED'});continue;}
@@ -870,10 +1154,10 @@ export class Runtime {
     if(topic && !agent.topics.includes(topic.id))ambiguous=true;
     if(!ambiguous && topic && agent.topics.includes(topic.id) && phase3.routingEvaluations?.actionTaken!=='FAIL_STAY')s.activeTopic=topic.id;
     phase3.activeSubagentPostEvaluation=s.activeSubagent;phase3.activeTopicPostEvaluation=s.activeTopic;
-    await this.store.save(s,owner);
+    await this.save(s,owner);
     if(inference.flags.escalationRequest) {
       const completed=clone(turn.phases);
-      await this.intercept(s,owner,'handoff',turn);
+      await this.runIntercept(s,owner,'handoff',turn);
       for(const key of phases.slice(0,3))turn.phases[key]=completed[key];
       turn.phases.phase4_action_gating=skip('semantic-escalation');
       turn.phases.phase5_execution_synthesis={executed:true,synthesisMode:'TEMPLATE',semanticEscalation:turn.phases.intercept_procedure};
@@ -886,37 +1170,57 @@ export class Runtime {
     if(this.nativeAgent(s)) {
       const frame=nativeFrame;
       await this.nativeSynthesis(s,owner,message,p5,frame);
-      if(frame.control?.kind==='escalate'){const completed=clone(turn.phases);await this.intercept(s,owner,'handoff',turn);for(const key of phases)turn.phases[key]=completed[key];p5.semanticEscalation=turn.phases.intercept_procedure;delete turn.phases.intercept_procedure;}
+      if(frame.control?.kind==='escalate'){const completed=clone(turn.phases);await this.runIntercept(s,owner,'handoff',turn);for(const key of phases)turn.phases[key]=completed[key];p5.semanticEscalation=turn.phases.intercept_procedure;delete turn.phases.intercept_procedure;}
       else if(frame.control?.kind==='confirmation')turn.turnOutput=frame.control.reply;
       else if(frame.control?.kind==='end'){assert(this.bundle.policy.templates['end-session'],'END_SESSION_TEMPLATE_REQUIRED');s.ended=true;turn.turnOutput=this.template('end-session');}
       else turn.turnOutput={conversationalText:frame.reply??'',conversationalTextGenerator:'model:'+this.provider.provider+':'+this.provider.model,reasoning:'Native Agent Script synthesis',conversationalTextProvenance:this.bundle.policy.executionMode==='local-live'?'live':'mock'};
       return;
     }
+    await this.synthesisLoop(s,owner,message,turn,p5,gating,inference.flags.language,[]);
+  }
+  private async synthesisLoop(s:Session,owner:string,message:{text:string},turn:any,p5:any,gating:any,language:string,groundedResults:any[]) {
+    const agent=this.bundle.policy.subagents.find(a=>a.id===s.activeSubagent)!;
     await this.steps(agent.instructions,s,owner,p5);
+    const priorRequirements=[...this.retryMergeRequirements(s),...[...(turn.phases.phase1_intercept.directives??[]),...(p5.directives??[])].flatMap((directive:any)=>directive.invocation?.verbatimMergeRequirements??[])];
+    if(priorRequirements.length)groundedResults.push({verbatimMergeRequirements:priorRequirements});
     const seen=new Set<string>();let classA=0;
-    let groundedResults:any[]=[];
     for(let round=0;round<=Math.min(2,this.bundle.policy.budgets?.maxToolRounds??2);round++) {
       const activeTopic=this.bundle.policy.topics.find(t=>t.id===s.activeTopic)!;
       const facts=Object.fromEntries(activeTopic.visible.filter(name=>this.bundle.policy.variables[name]?.tier>0).map(name=>[name,{value:s.variables[name],source:s.provenance[name]}]));
-      const tools=gating.availableActions.map(id=>{const a=this.action(id);return {id,inputs:a.inputs,bindings:a.bindings};});
-      const reply=await this.synthesis({utterance:message.text,sourcePolicies:this.sourcePolicies(s),instructions:activeTopic.instructions,facts,results:groundedResults,tools,history:s.history,language:inference.flags.language,simulation:this.bundle.policy.executionMode!=='local-live'},s,round,async reply=>{
-        if(reply.reply!==undefined){assert(this.grounded(reply.reply,facts,groundedResults),'UNGROUNDED_REPLY');return;}
-        assert(gating.availableActions.includes(reply.action),'ACTION_NOT_EXPOSED');
-        await this.validateArguments(this.action(reply.action),s,reply.arguments??{});
+      const tools=gating.availableActions.map((id:string)=>{const a=this.action(id),f=actionFunction(this.bundle,id);return {id,description:f.description,parameters:f.parameters,outputs:f.outputs,inputs:a.inputs,bindings:a.bindings};});
+      if(this.bundle.parsedSource.planner && (this.bundle.policy.agentforceProfile??suppliedAgentforceProfile).userInput)tools.push({id:'userInput',description:userInputFunction.description,parameters:userInputFunction.parameters,outputs:{},inputs:{},bindings:{}});
+      const requirements=mergeRequirements(groundedResults);
+      const reply=await this.synthesisWithVerbatim({utterance:message.text,sourcePolicies:this.sourcePolicies(s),instructions:activeTopic.instructions,facts,results:groundedResults,tools,history:s.history,language},s,round,requirements,async reply=>{
+        try {
+          if(reply.reply!==undefined){assert(this.grounded(reply.reply,facts,groundedResults),'UNGROUNDED_REPLY');return;}
+          if(reply.action==='userInput'){await this.inputForm(reply.arguments,gating.availableActions);return;}
+          assert(gating.availableActions.includes(reply.action),'ACTION_NOT_EXPOSED');
+          await this.validateArguments(this.action(reply.action),s,reply.arguments??{});
+        } catch(e) {(p5.synthesisDecisions??=[]).push({round,kind:'rejected',action:reply.action??'(reply)',arguments:clone(reply.arguments??(reply.reply!==undefined?{reply:reply.reply}:{})),rejectionCode:(e as Error).message});throw e;}
       });
+      (p5.synthesisDecisions??=[]).push(reply.reply!==undefined?{round,kind:'reply'}:reply.action==='userInput'?{round,kind:'userInput',arguments:clone(reply.arguments??{})}:{round,kind:'action',action:reply.action,arguments:clone(reply.arguments??{})});
       if(reply.reply!==undefined) {
         assert(this.grounded(reply.reply,facts,groundedResults),'UNGROUNDED_REPLY');
         turn.turnOutput={conversationalText:reply.reply,conversationalTextGenerator:'model:'+this.provider.provider+':'+this.provider.model,reasoning:'Grounded synthesis',conversationalTextProvenance:this.bundle.policy.executionMode==='local-live'?'live':'mock'};break;
+      }
+      if(reply.action==='userInput'){
+        const form=await this.inputForm(reply.arguments,gating.availableActions);s.inputForm={functionName:form.functionName,properties:form.properties,caption:form.caption};
+        turn.userInput=form;turn.turnOutput={conversationalText:form.caption,conversationalTextGenerator:'form:userInput',conversationalTextProvenance:'source'};break;
       }
       assert(round<Math.min(2,this.bundle.policy.budgets?.maxToolRounds??2),'TOOL_BUDGET_EXHAUSTED');
       assert(gating.availableActions.includes(reply.action),'ACTION_NOT_EXPOSED');
       const a=this.action(reply.action),args=this.arguments(a,s,reply.arguments??{}),key=hash([a.id,args]);
       assert(!seen.has(key),'REPEATED_ACTION_BUDGET_EXHAUSTED');seen.add(key);if(a.class==='A')assert(++classA<=1,'CLASS_A_BUDGET_EXHAUSTED');
       const invocation=await this.dispatch(s,owner,a,reply.arguments??{});
-      p5.toolRounds.push({round:round+1,selectedAction:a.id,argumentsBuiltBy:'worker-from-state',arguments:invocation.arguments,preDispatchGateRecheck:invocation.preDispatchGateRecheck,idempotencyKey:invocation.idempotencyKey,invocation:{function:a.target,result:invocation.result},setBindingsApplied:invocation.setBindingsApplied});
+      const stubUsed=invocation.result.mockStubUsed===true;
+      if(s.inputForm?.functionName===a.id)delete s.inputForm;
+      p5.toolRounds.push({round:round+1,selectedAction:a.id,argumentsBuiltBy:'worker-from-state',arguments:invocation.arguments,preDispatchGateRecheck:invocation.preDispatchGateRecheck,idempotencyKey:invocation.idempotencyKey,invocation:{function:a.target,result:invocation.result},setBindingsApplied:invocation.setBindingsApplied,...(stubUsed?{mockStubUsed:true}:{})});
+      if(invocation.result.status==='LOGGED'){
+        turn.turnOutput={conversationalText:invocation.result.message+'\nNo action output was generated.',conversationalTextGenerator:'console-action',conversationalTextProvenance:'mock'};break;
+      }
       if(invocation.result.status!=='SUCCESS') {turn.turnOutput=this.template('action-fault');break;}
       if(a.ownershipFromOutput && invocation.result.outputs[a.ownershipFromOutput]!==s.variables.contact_id) {turn.turnOutput=this.template('ownership-denied');break;}
-      groundedResults.push({action:a.id,actionClass:a.class,status:'SUCCESS',outputs:Object.fromEntries(Object.entries(invocation.result.outputs).filter(([name])=>a.outputs[name]?.visible===true))});
+      groundedResults.push({action:a.id,actionClass:a.class,status:'SUCCESS',arguments:clone(invocation.arguments),outputs:Object.fromEntries(Object.entries(invocation.result.outputs).filter(([name])=>a.outputs[name]?.visible===true)),...(invocation.verbatimMergeRequirements?.length?{verbatimMergeRequirements:invocation.verbatimMergeRequirements}:{})});
       gating=await this.gating(s);p5.toolRounds.at(-1).postActionRegating=gating.actionEvaluations;
       for(const id of this.bundle.policy.topics.find(t=>t.id===s.activeTopic)!.canAccess) {
         const a=this.action(id);
@@ -926,7 +1230,7 @@ export class Runtime {
           s.pending={action:id,arguments:argumentsBuilt,argumentsHash:hash(argumentsBuilt),presentedTurn:s.turn,expiresAfterTurn:s.turn+(a.confirmation?.windowTurns??2)};
           if(this.bundle.policy.variables.pending_confirmation)this.write(s,'pending_confirmation',s.pending,'worker',p5.workerStateWrites);
           turn.turnOutput=this.template('confirmation',{action:id,parameters:canonical(argumentsBuilt)});
-          await this.store.save(s,owner);break;
+          await this.save(s,owner);break;
         }
       }
       if(turn.turnOutput.conversationalText)break;
@@ -944,20 +1248,28 @@ export class Runtime {
     return {planner:prose(source.planner??{}),topics:(source.topics??[]).map(prose)};
   }
   private grounded(text:string,facts:any,results:any[]) {
+    const hasNumber=(value:any,target:number,depth=0):boolean=>{
+      if(depth>16)return false;
+      if(typeof value==='number')return Number.isFinite(value)&&value===target;
+      if(typeof value==='string')return /^-?\d+(?:\.\d+)?$/.test(value.trim())&&Number(value)===target;
+      if(Array.isArray(value))return value.some(item=>hasNumber(item,target,depth+1));
+      if(value&&typeof value==='object')return Object.values(value).some(item=>hasNumber(item,target,depth+1));
+      return false;
+    };
     for(const [name,v] of Object.entries(this.bundle.policy.variables))if(v.tier===0) {
       const value=this.activeState?.variables[name];
       if(typeof value==='string' && value.length>=4 && text.includes(value))return false;
     }
     const evidence=canonical([facts,results]);
+    const temporalEvidence=canonical([this.activeState?.working?.turn?.clientInput??'',turnClock(this.clock||this.started,this.activeState?.timeZone??'UTC')]);
     const tokens=text.match(/\$\d+(?:\.\d{2})?|\b\d{4}-\d{2}-\d{2}\b|\b[A-Z]{2,}-[\w-]+\b/g)??[];
     for(const token of tokens) {
-      if(token.startsWith('$')) {const cents=Math.round(Number(token.slice(1))*100);if(!evidence.includes(String(cents)))return false;}
-      else if(!evidence.includes(token))return false;
+      if(token.startsWith('$')) {if(!hasNumber([facts,results],Number(token.slice(1))))return false;}
+      else if(!evidence.includes(token) && !(/^\d{4}-\d{2}-\d{2}$/.test(token) && temporalEvidence.includes(token)))return false;
     }
     const stateWrite=Object.values<any>(facts).some(f=>f.source?.writer==='model');
     if(/\b(refunded|issued|completed|created|updated)\b/i.test(text) && !results.length && !stateWrite)return false;
     if(/\b(refunded|refund issued)\b/i.test(text) && !results.some(r=>r.actionClass==='A'))return false;
-    if(results.length && this.bundle.policy.executionMode!=='local-live' && !/simulat/i.test(text))return false;
     return text.length<=8000;
   }
   private decision(turn:any,s:Session) {
@@ -967,9 +1279,9 @@ export class Runtime {
     const scan=(v:any)=>{
       if(Array.isArray(v)){v.forEach(scan);return;}if(!v||typeof v!=='object')return;
       if(v.celRule && v.celOutcome)evaluations.push({ruleHash:this.store.token(v.celRule),outcome:v.celOutcome,snapshotVersion:v.snapshotVersion??null,errorCode:v.errorCode??null,durationUs:v.durationUs??null,action:v.action??null,status:v.status??null,workerChecks:v.workerChecks??[]});
-      if(v.idempotencyKey)invocations.push({action:v.action??v.selectedAction??null,key:v.idempotencyKey,status:v.result?.status??v.invocation?.result?.status??v.result?.transferStatus??null,provenance:this.bundle.policy.executionMode??'simulated-mock'});
+      if(v.idempotencyKey)invocations.push({action:v.action??v.selectedAction??null,key:v.idempotencyKey,status:v.result?.status??v.invocation?.result?.status??v.result?.transferStatus??null,provenance:this.bundle.policy.executionMode});
       if((v.variable||v.target)&&Object.hasOwn(v,'newValue')) {const name=v.variable??v.target;mutations.push({variable:name,tier:this.bundle.policy.variables[name]?.tier??null,writer:v.writer??v.logicUsed??null});}
-      for(const [key,child] of Object.entries(v))if(!['clientInput','conversationalText','newValue','outputs','arguments','evidence','value'].includes(key))scan(child);
+      for(const [key,child] of Object.entries(v))if(!['clientInput','conversationalText','newValue','outputs','arguments','evidence','value','request'].includes(key))scan(child);
     };scan(turn.phases);
     return {turn:turn.turnId,kind:turn.kind,bundleHash:s.bundleHash,session:this.store.token(s.id),provider:this.provider.provider,model:this.calls?this.provider.model:null,phaseStatuses:Object.fromEntries(Object.entries<any>(turn.phases).map(([k,v])=>[k,{executed:v.executed,reason:v.reason??null}])),evaluations,invocations,mutations,generator:turn.turnOutput.conversationalTextGenerator??null,contentHash:this.store.token(canonical(turn)),outcome:turn.failure?'FAILED':'COMPLETED'};
   }

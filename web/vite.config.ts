@@ -1,0 +1,9 @@
+import { defineConfig } from 'vite';
+import solid from 'vite-plugin-solid';
+
+export default defineConfig({
+  root: new URL('.', import.meta.url).pathname,
+  plugins: [solid()],
+  build: { outDir: 'dist', emptyOutDir: true },
+  server: { proxy: { '/api': 'http://127.0.0.1:3107' } },
+});

@@ -10,12 +10,13 @@ export default {
       if(input.error)throw Object.assign(new Error(input.error.message??'synthetic provider error'),input.error);
       return input.response;
     }};
+    let provider:WorkersAiProvider|null=null;
     try {
-      const provider=new WorkersAiProvider(ai);
+      provider=new WorkersAiProvider(ai);
       const result=await provider.call(input.operation??'infer',input.context??{});
-      return Response.json({result,usage:provider.lastUsage,invocation});
+      return Response.json({result,usage:provider.lastUsage,exchange:provider.lastExchange??null,invocation});
     } catch(error) {
-      return Response.json({error:(error as Error).message,invocation},{status:400});
+      return Response.json({error:(error as Error).message,exchange:provider?.lastExchange??null,invocation},{status:400});
     }
   }
 };

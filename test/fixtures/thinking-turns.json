@@ -1,0 +1,837 @@
+{
+  "init": {
+    "clientInput": null,
+    "kind": "session-init",
+    "llmCallsThisTurn": 0,
+    "phases": {
+      "init_gating_and_actions": {
+        "executed": true,
+        "steps": []
+      },
+      "init_hydration": {
+        "executed": true,
+        "stateSnapshot": "genesisState"
+      },
+      "init_routing": {
+        "actionTaken": "FAIL_STAY",
+        "evaluations": [
+          {
+            "celOutcome": "ERROR",
+            "celRule": "true",
+            "durationUs": 6000,
+            "errorCode": "CEL_EVALUATION_TIME_BUDGET",
+            "failingConjuncts": [
+              "CEL_EVALUATION_TIME_BUDGET:6000"
+            ],
+            "priority": 2,
+            "snapshotVersion": 0,
+            "targetSubagent": "Customer_Service_Assistant_16jg500000150Ob"
+          }
+        ],
+        "executed": true,
+        "snapshotVersion": 0,
+        "topicAssignment": {
+          "activeTopic": "Customer_Service_Assistant_16jg500000150Ob",
+          "source": "system-topic-at-session-start"
+        },
+        "winner": "Customer_Service_Assistant_16jg500000150Ob"
+      }
+    },
+    "stateAfter": {
+      "activeSubagent": "Customer_Service_Assistant_16jg500000150Ob",
+      "activeTopic": "Customer_Service_Assistant_16jg500000150Ob",
+      "message_counter": 0
+    },
+    "timestamp": "2026-10-07T00:01:58.733Z",
+    "turnId": 0,
+    "turnOutput": {
+      "conversationalText": null,
+      "reasoning": "SessionInit"
+    }
+  },
+  "chat": {
+    "clientInput": "hello",
+    "durationMs": 4955,
+    "kind": "user-turn",
+    "llmCallsThisTurn": 2,
+    "modelCalls": [
+      {
+        "durationMs": 3025,
+        "model": "@cf/nvidia/nemotron-3-120b-a12b",
+        "operation": "infer",
+        "promptTemplateVersion": "infer-v1",
+        "provider": "cloudflare-workers-ai",
+        "requestHash": "sha256:fea59207b0c96ffac43fb3a1e93307548ae2b4ee260c4db07b58699341eee174",
+        "responseHash": "sha256:69e0656f1ac8bbaaa6aba8c99c42a7d29cf5e788b8f1593da3e085619408bf82",
+        "status": "SUCCESS",
+        "usage": {
+          "inputTokens": 703,
+          "outputTokens": 130
+        }
+      },
+      {
+        "durationMs": 1834,
+        "model": "@cf/nvidia/nemotron-3-120b-a12b",
+        "operation": "synthesize",
+        "promptTemplateVersion": "synthesize-v1",
+        "provider": "cloudflare-workers-ai",
+        "requestHash": "sha256:1896de652e0c436b469c6ba967508c82cbff612c4c1254aa331ee2f63f6f7d61",
+        "responseHash": "sha256:f357a36444fda27ed219dfeddc27c8c41acf4884d0b9703b92759e920e701568",
+        "status": "SUCCESS",
+        "usage": {
+          "inputTokens": 2056,
+          "outputTokens": 35
+        },
+        "validation": "ACCEPTED"
+      }
+    ],
+    "modelId": "@cf/nvidia/nemotron-3-120b-a12b",
+    "phases": {
+      "phase1_intercept": {
+        "directives": [],
+        "executed": true,
+        "matched": false,
+        "matchedWords": [],
+        "workerMutations": [
+          {
+            "logicUsed": "worker-phase1",
+            "newValue": 1,
+            "target": "message_counter"
+          }
+        ]
+      },
+      "phase2_joint_inference": {
+        "callRecords": [
+          {
+            "durationMs": 3025,
+            "model": "@cf/nvidia/nemotron-3-120b-a12b",
+            "operation": "infer",
+            "promptTemplateVersion": "infer-v1",
+            "provider": "cloudflare-workers-ai",
+            "requestHash": "sha256:fea59207b0c96ffac43fb3a1e93307548ae2b4ee260c4db07b58699341eee174",
+            "responseHash": "sha256:69e0656f1ac8bbaaa6aba8c99c42a7d29cf5e788b8f1593da3e085619408bf82",
+            "status": "SUCCESS",
+            "usage": {
+              "inputTokens": 703,
+              "outputTokens": 130
+            }
+          }
+        ],
+        "escapeHatchCandidatesAvailable": [
+          "__other__",
+          "__ambiguous__"
+        ],
+        "executed": true,
+        "flags": {
+          "affirmationOfPendingConfirmation": false,
+          "escalationRequest": false,
+          "language": "en",
+          "needsClarification": false
+        },
+        "modelId": "@cf/nvidia/nemotron-3-120b-a12b",
+        "promptTemplateVersion": "infer-v1",
+        "slotOps": [],
+        "topicCandidates": [
+          {
+            "selfScore": 0.85,
+            "topicId": "Customer_Service_Assistant_16jg500000150Ob"
+          },
+          {
+            "selfScore": 0.15,
+            "topicId": "__other__"
+          }
+        ]
+      },
+      "phase3_state_transition": {
+        "activeSubagentPostEvaluation": "Customer_Service_Assistant_16jg500000150Ob",
+        "activeTopicPostEvaluation": "Customer_Service_Assistant_16jg500000150Ob",
+        "executed": true,
+        "pendingIntents": [],
+        "stagedValidation": [],
+        "workerMutations": []
+      },
+      "phase4_action_gating": {
+        "actionEvaluations": [
+          {
+            "action": "AnswerQuestionsWithKnowledge",
+            "celOutcome": "TRUE",
+            "celRule": "true",
+            "durationUs": 0,
+            "snapshotVersion": 3,
+            "status": "EXPOSED",
+            "workerChecks": [
+              {
+                "check": "transfer-not-pending",
+                "result": "TRUE"
+              }
+            ]
+          },
+          {
+            "action": "QueryRecords",
+            "celOutcome": "TRUE",
+            "celRule": "true",
+            "durationUs": 0,
+            "snapshotVersion": 3,
+            "status": "EXPOSED",
+            "workerChecks": [
+              {
+                "check": "transfer-not-pending",
+                "result": "TRUE"
+              }
+            ]
+          },
+          {
+            "action": "Issue_Resort_Credit",
+            "celOutcome": "TRUE",
+            "celRule": "true",
+            "durationUs": 0,
+            "snapshotVersion": 3,
+            "status": "EXPOSED",
+            "workerChecks": [
+              {
+                "check": "transfer-not-pending",
+                "result": "TRUE"
+              }
+            ]
+          },
+          {
+            "action": "Get_Customer_From_Email_or_Membership_Number",
+            "celOutcome": "TRUE",
+            "celRule": "true",
+            "durationUs": 0,
+            "snapshotVersion": 3,
+            "status": "EXPOSED",
+            "workerChecks": [
+              {
+                "check": "transfer-not-pending",
+                "result": "TRUE"
+              }
+            ]
+          },
+          {
+            "action": "SummarizeRecord",
+            "celOutcome": "TRUE",
+            "celRule": "true",
+            "durationUs": 0,
+            "snapshotVersion": 3,
+            "status": "EXPOSED",
+            "workerChecks": [
+              {
+                "check": "transfer-not-pending",
+                "result": "TRUE"
+              }
+            ]
+          },
+          {
+            "action": "Check_Weather",
+            "celOutcome": "TRUE",
+            "celRule": "true",
+            "durationUs": 0,
+            "snapshotVersion": 3,
+            "status": "EXPOSED",
+            "workerChecks": [
+              {
+                "check": "transfer-not-pending",
+                "result": "TRUE"
+              }
+            ]
+          },
+          {
+            "action": "Issue_Bulk_Resort_Credits",
+            "celOutcome": "TRUE",
+            "celRule": "true",
+            "durationUs": 0,
+            "snapshotVersion": 3,
+            "status": "EXPOSED",
+            "workerChecks": [
+              {
+                "check": "transfer-not-pending",
+                "result": "TRUE"
+              }
+            ]
+          },
+          {
+            "action": "GetRecordDetails",
+            "celOutcome": "TRUE",
+            "celRule": "true",
+            "durationUs": 0,
+            "snapshotVersion": 3,
+            "status": "EXPOSED",
+            "workerChecks": [
+              {
+                "check": "transfer-not-pending",
+                "result": "TRUE"
+              }
+            ]
+          },
+          {
+            "action": "Generate_Personalized_Schedule_EA",
+            "celOutcome": "TRUE",
+            "celRule": "true",
+            "durationUs": 1000,
+            "snapshotVersion": 3,
+            "status": "EXPOSED",
+            "workerChecks": [
+              {
+                "check": "transfer-not-pending",
+                "result": "TRUE"
+              }
+            ]
+          }
+        ],
+        "availableActions": [
+          "AnswerQuestionsWithKnowledge",
+          "QueryRecords",
+          "Issue_Resort_Credit",
+          "Get_Customer_From_Email_or_Membership_Number",
+          "SummarizeRecord",
+          "Check_Weather",
+          "Issue_Bulk_Resort_Credits",
+          "GetRecordDetails",
+          "Generate_Personalized_Schedule_EA"
+        ],
+        "excludedActions": [],
+        "executed": true,
+        "intersection": {
+          "effectiveCandidateActions": [
+            "AnswerQuestionsWithKnowledge",
+            "QueryRecords",
+            "Issue_Resort_Credit",
+            "Get_Customer_From_Email_or_Membership_Number",
+            "SummarizeRecord",
+            "Check_Weather",
+            "Issue_Bulk_Resort_Credits",
+            "GetRecordDetails",
+            "Generate_Personalized_Schedule_EA"
+          ],
+          "subagentActionsAllowed": [
+            "AnswerQuestionsWithKnowledge",
+            "QueryRecords",
+            "Issue_Resort_Credit",
+            "Get_Customer_From_Email_or_Membership_Number",
+            "SummarizeRecord",
+            "Check_Weather",
+            "Issue_Bulk_Resort_Credits",
+            "GetRecordDetails",
+            "Generate_Personalized_Schedule_EA"
+          ],
+          "topicCanAccess": [
+            "AnswerQuestionsWithKnowledge",
+            "QueryRecords",
+            "Issue_Resort_Credit",
+            "Get_Customer_From_Email_or_Membership_Number",
+            "SummarizeRecord",
+            "Check_Weather",
+            "Issue_Bulk_Resort_Credits",
+            "GetRecordDetails",
+            "Generate_Personalized_Schedule_EA"
+          ]
+        }
+      },
+      "phase5_execution_synthesis": {
+        "callRecords": [
+          {
+            "durationMs": 1834,
+            "model": "@cf/nvidia/nemotron-3-120b-a12b",
+            "operation": "synthesize",
+            "promptTemplateVersion": "synthesize-v1",
+            "provider": "cloudflare-workers-ai",
+            "requestHash": "sha256:1896de652e0c436b469c6ba967508c82cbff612c4c1254aa331ee2f63f6f7d61",
+            "responseHash": "sha256:f357a36444fda27ed219dfeddc27c8c41acf4884d0b9703b92759e920e701568",
+            "status": "SUCCESS",
+            "usage": {
+              "inputTokens": 2056,
+              "outputTokens": 35
+            },
+            "validation": "ACCEPTED"
+          }
+        ],
+        "directives": [],
+        "executed": true,
+        "modelId": "@cf/nvidia/nemotron-3-120b-a12b",
+        "promptTemplateVersion": "synthesize-v1",
+        "synthesisMode": "LLM",
+        "toolRounds": [],
+        "workerStateWrites": []
+      }
+    },
+    "preTurnSubagent": "Customer_Service_Assistant_16jg500000150Ob",
+    "preTurnTopic": "Customer_Service_Assistant_16jg500000150Ob",
+    "provider": "cloudflare-workers-ai",
+    "stateAfter": {
+      "activeSubagent": "Customer_Service_Assistant_16jg500000150Ob",
+      "activeTopic": "Customer_Service_Assistant_16jg500000150Ob",
+      "message_counter": 1
+    },
+    "timestamp": "2026-10-07T00:02:01.542Z",
+    "turnId": 1,
+    "turnOutput": {
+      "conversationalText": "Hello! How can I assist you today?",
+      "conversationalTextGenerator": "model:cloudflare-workers-ai:@cf/nvidia/nemotron-3-120b-a12b",
+      "conversationalTextProvenance": "live",
+      "reasoning": "Grounded synthesis"
+    }
+  },
+  "action": {
+    "clientInput": "2026-10-08",
+    "datetime": {
+      "instant": "2026-10-07T00:21:36.074Z",
+      "localDate": "2026-10-07",
+      "localTime": "00:21:36",
+      "relativeDates": {
+        "today": "2026-10-07",
+        "tomorrow": "2026-10-08",
+        "yesterday": "2026-10-06"
+      },
+      "timeZone": "UTC",
+      "utcOffset": "+00:00",
+      "weekday": "Wednesday"
+    },
+    "durationMs": 4445,
+    "kind": "user-turn",
+    "llmCallsThisTurn": 3,
+    "modelCalls": [
+      {
+        "datetime": {
+          "instant": "2026-10-07T00:21:36.074Z",
+          "localDate": "2026-10-07",
+          "localTime": "00:21:36",
+          "relativeDates": {
+            "today": "2026-10-07",
+            "tomorrow": "2026-10-08",
+            "yesterday": "2026-10-06"
+          },
+          "timeZone": "UTC",
+          "utcOffset": "+00:00",
+          "weekday": "Wednesday"
+        },
+        "durationMs": 1431,
+        "model": "@cf/nvidia/nemotron-3-120b-a12b",
+        "operation": "infer",
+        "promptTemplateVersion": "infer-v1",
+        "provider": "cloudflare-workers-ai",
+        "requestHash": "sha256:cd69b04a60c378d1bc26192ff583a05cfa23818d964bc2a2f89e3e8f9467f572",
+        "responseHash": "sha256:ac0b9f6c1abc036f5952577f11fd319b45461b1912d60677ed3a4e0a442bd91c",
+        "status": "SUCCESS",
+        "usage": {
+          "inputTokens": 1994,
+          "outputTokens": 106
+        }
+      },
+      {
+        "datetime": {
+          "instant": "2026-10-07T00:21:36.074Z",
+          "localDate": "2026-10-07",
+          "localTime": "00:21:36",
+          "relativeDates": {
+            "today": "2026-10-07",
+            "tomorrow": "2026-10-08",
+            "yesterday": "2026-10-06"
+          },
+          "timeZone": "UTC",
+          "utcOffset": "+00:00",
+          "weekday": "Wednesday"
+        },
+        "durationMs": 1534,
+        "model": "@cf/nvidia/nemotron-3-120b-a12b",
+        "operation": "synthesize",
+        "promptTemplateVersion": "synthesize-v1",
+        "provider": "cloudflare-workers-ai",
+        "rejectionCode": "ACTION_ARGUMENT_SCHEMA_INVALID",
+        "requestHash": "sha256:8734e1652bdeb0394d87da16aadf708fca95ef1b0610c9a9c77448dfcb3ab9af",
+        "responseHash": "sha256:83b7e29f0642a83bbc3626fee3a1fd1e835f9291e2db4ea5d7e339a694543a17",
+        "status": "SUCCESS",
+        "usage": {
+          "inputTokens": 11034,
+          "outputTokens": 50
+        },
+        "validation": "REJECTED"
+      },
+      {
+        "datetime": {
+          "instant": "2026-10-07T00:21:36.074Z",
+          "localDate": "2026-10-07",
+          "localTime": "00:21:36",
+          "relativeDates": {
+            "today": "2026-10-07",
+            "tomorrow": "2026-10-08",
+            "yesterday": "2026-10-06"
+          },
+          "timeZone": "UTC",
+          "utcOffset": "+00:00",
+          "weekday": "Wednesday"
+        },
+        "durationMs": 1211,
+        "model": "@cf/nvidia/nemotron-3-120b-a12b",
+        "operation": "synthesize",
+        "promptTemplateVersion": "synthesize-v1",
+        "provider": "cloudflare-workers-ai",
+        "requestHash": "sha256:ccd7d7ceeec04604b88878a1ec066e4cbc1b867b90474d627317e46aac8f036d",
+        "responseHash": "sha256:83b7e29f0642a83bbc3626fee3a1fd1e835f9291e2db4ea5d7e339a694543a17",
+        "status": "SUCCESS",
+        "usage": {
+          "inputTokens": 11040,
+          "outputTokens": 50
+        },
+        "validation": "ACCEPTED"
+      }
+    ],
+    "modelId": "@cf/nvidia/nemotron-3-120b-a12b",
+    "phases": {
+      "phase1_intercept": {
+        "directives": [],
+        "executed": true,
+        "matched": false,
+        "matchedWords": [],
+        "workerMutations": [
+          {
+            "logicUsed": "worker-phase1",
+            "newValue": 5,
+            "target": "message_counter"
+          }
+        ]
+      },
+      "phase2_joint_inference": {
+        "callRecords": [
+          {
+            "datetime": {
+              "instant": "2026-10-07T00:21:36.074Z",
+              "localDate": "2026-10-07",
+              "localTime": "00:21:36",
+              "relativeDates": {
+                "today": "2026-10-07",
+                "tomorrow": "2026-10-08",
+                "yesterday": "2026-10-06"
+              },
+              "timeZone": "UTC",
+              "utcOffset": "+00:00",
+              "weekday": "Wednesday"
+            },
+            "durationMs": 1431,
+            "model": "@cf/nvidia/nemotron-3-120b-a12b",
+            "operation": "infer",
+            "promptTemplateVersion": "infer-v1",
+            "provider": "cloudflare-workers-ai",
+            "requestHash": "sha256:cd69b04a60c378d1bc26192ff583a05cfa23818d964bc2a2f89e3e8f9467f572",
+            "responseHash": "sha256:ac0b9f6c1abc036f5952577f11fd319b45461b1912d60677ed3a4e0a442bd91c",
+            "status": "SUCCESS",
+            "usage": {
+              "inputTokens": 1994,
+              "outputTokens": 106
+            }
+          }
+        ],
+        "escapeHatchCandidatesAvailable": [
+          "__other__",
+          "__ambiguous__"
+        ],
+        "executed": true,
+        "flags": {
+          "affirmationOfPendingConfirmation": false,
+          "escalationRequest": false,
+          "language": "en-US",
+          "needsClarification": true
+        },
+        "modelId": "@cf/nvidia/nemotron-3-120b-a12b",
+        "promptTemplateVersion": "infer-v1",
+        "slotOps": [],
+        "topicCandidates": [
+          {
+            "selfScore": 0.8,
+            "topicId": "Customer_Service_Assistant_16jg500000150Ob"
+          }
+        ]
+      },
+      "phase3_state_transition": {
+        "activeSubagentPostEvaluation": "Customer_Service_Assistant_16jg500000150Ob",
+        "activeTopicPostEvaluation": "Customer_Service_Assistant_16jg500000150Ob",
+        "executed": true,
+        "pendingIntents": [],
+        "stagedValidation": [],
+        "workerMutations": []
+      },
+      "phase4_action_gating": {
+        "actionEvaluations": [
+          {
+            "action": "AnswerQuestionsWithKnowledge",
+            "celOutcome": "TRUE",
+            "celRule": "true",
+            "durationUs": 0,
+            "snapshotVersion": 15,
+            "status": "EXPOSED",
+            "workerChecks": [
+              {
+                "check": "transfer-not-pending",
+                "result": "TRUE"
+              }
+            ]
+          },
+          {
+            "action": "QueryRecords",
+            "celOutcome": "TRUE",
+            "celRule": "true",
+            "durationUs": 1000,
+            "snapshotVersion": 15,
+            "status": "EXPOSED",
+            "workerChecks": [
+              {
+                "check": "transfer-not-pending",
+                "result": "TRUE"
+              }
+            ]
+          },
+          {
+            "action": "Issue_Resort_Credit",
+            "celOutcome": "TRUE",
+            "celRule": "true",
+            "durationUs": 0,
+            "snapshotVersion": 15,
+            "status": "EXPOSED",
+            "workerChecks": [
+              {
+                "check": "transfer-not-pending",
+                "result": "TRUE"
+              }
+            ]
+          },
+          {
+            "action": "Get_Customer_From_Email_or_Membership_Number",
+            "celOutcome": "TRUE",
+            "celRule": "true",
+            "durationUs": 0,
+            "snapshotVersion": 15,
+            "status": "EXPOSED",
+            "workerChecks": [
+              {
+                "check": "transfer-not-pending",
+                "result": "TRUE"
+              }
+            ]
+          },
+          {
+            "action": "SummarizeRecord",
+            "celOutcome": "TRUE",
+            "celRule": "true",
+            "durationUs": 0,
+            "snapshotVersion": 15,
+            "status": "EXPOSED",
+            "workerChecks": [
+              {
+                "check": "transfer-not-pending",
+                "result": "TRUE"
+              }
+            ]
+          },
+          {
+            "action": "Check_Weather",
+            "celOutcome": "TRUE",
+            "celRule": "true",
+            "durationUs": 0,
+            "snapshotVersion": 15,
+            "status": "EXPOSED",
+            "workerChecks": [
+              {
+                "check": "transfer-not-pending",
+                "result": "TRUE"
+              }
+            ]
+          },
+          {
+            "action": "Issue_Bulk_Resort_Credits",
+            "celOutcome": "TRUE",
+            "celRule": "true",
+            "durationUs": 0,
+            "snapshotVersion": 15,
+            "status": "EXPOSED",
+            "workerChecks": [
+              {
+                "check": "transfer-not-pending",
+                "result": "TRUE"
+              }
+            ]
+          },
+          {
+            "action": "GetRecordDetails",
+            "celOutcome": "TRUE",
+            "celRule": "true",
+            "durationUs": 0,
+            "snapshotVersion": 15,
+            "status": "EXPOSED",
+            "workerChecks": [
+              {
+                "check": "transfer-not-pending",
+                "result": "TRUE"
+              }
+            ]
+          },
+          {
+            "action": "Generate_Personalized_Schedule_EA",
+            "celOutcome": "TRUE",
+            "celRule": "true",
+            "durationUs": 0,
+            "snapshotVersion": 15,
+            "status": "EXPOSED",
+            "workerChecks": [
+              {
+                "check": "transfer-not-pending",
+                "result": "TRUE"
+              }
+            ]
+          }
+        ],
+        "availableActions": [
+          "AnswerQuestionsWithKnowledge",
+          "QueryRecords",
+          "Issue_Resort_Credit",
+          "Get_Customer_From_Email_or_Membership_Number",
+          "SummarizeRecord",
+          "Check_Weather",
+          "Issue_Bulk_Resort_Credits",
+          "GetRecordDetails",
+          "Generate_Personalized_Schedule_EA"
+        ],
+        "excludedActions": [],
+        "executed": true,
+        "intersection": {
+          "effectiveCandidateActions": [
+            "AnswerQuestionsWithKnowledge",
+            "QueryRecords",
+            "Issue_Resort_Credit",
+            "Get_Customer_From_Email_or_Membership_Number",
+            "SummarizeRecord",
+            "Check_Weather",
+            "Issue_Bulk_Resort_Credits",
+            "GetRecordDetails",
+            "Generate_Personalized_Schedule_EA"
+          ],
+          "subagentActionsAllowed": [
+            "AnswerQuestionsWithKnowledge",
+            "QueryRecords",
+            "Issue_Resort_Credit",
+            "Get_Customer_From_Email_or_Membership_Number",
+            "SummarizeRecord",
+            "Check_Weather",
+            "Issue_Bulk_Resort_Credits",
+            "GetRecordDetails",
+            "Generate_Personalized_Schedule_EA"
+          ],
+          "topicCanAccess": [
+            "AnswerQuestionsWithKnowledge",
+            "QueryRecords",
+            "Issue_Resort_Credit",
+            "Get_Customer_From_Email_or_Membership_Number",
+            "SummarizeRecord",
+            "Check_Weather",
+            "Issue_Bulk_Resort_Credits",
+            "GetRecordDetails",
+            "Generate_Personalized_Schedule_EA"
+          ]
+        }
+      },
+      "phase5_execution_synthesis": {
+        "callRecords": [
+          {
+            "datetime": {
+              "instant": "2026-10-07T00:21:36.074Z",
+              "localDate": "2026-10-07",
+              "localTime": "00:21:36",
+              "relativeDates": {
+                "today": "2026-10-07",
+                "tomorrow": "2026-10-08",
+                "yesterday": "2026-10-06"
+              },
+              "timeZone": "UTC",
+              "utcOffset": "+00:00",
+              "weekday": "Wednesday"
+            },
+            "durationMs": 1534,
+            "model": "@cf/nvidia/nemotron-3-120b-a12b",
+            "operation": "synthesize",
+            "promptTemplateVersion": "synthesize-v1",
+            "provider": "cloudflare-workers-ai",
+            "rejectionCode": "ACTION_ARGUMENT_SCHEMA_INVALID",
+            "requestHash": "sha256:8734e1652bdeb0394d87da16aadf708fca95ef1b0610c9a9c77448dfcb3ab9af",
+            "responseHash": "sha256:83b7e29f0642a83bbc3626fee3a1fd1e835f9291e2db4ea5d7e339a694543a17",
+            "status": "SUCCESS",
+            "usage": {
+              "inputTokens": 11034,
+              "outputTokens": 50
+            },
+            "validation": "REJECTED"
+          },
+          {
+            "datetime": {
+              "instant": "2026-10-07T00:21:36.074Z",
+              "localDate": "2026-10-07",
+              "localTime": "00:21:36",
+              "relativeDates": {
+                "today": "2026-10-07",
+                "tomorrow": "2026-10-08",
+                "yesterday": "2026-10-06"
+              },
+              "timeZone": "UTC",
+              "utcOffset": "+00:00",
+              "weekday": "Wednesday"
+            },
+            "durationMs": 1211,
+            "model": "@cf/nvidia/nemotron-3-120b-a12b",
+            "operation": "synthesize",
+            "promptTemplateVersion": "synthesize-v1",
+            "provider": "cloudflare-workers-ai",
+            "requestHash": "sha256:ccd7d7ceeec04604b88878a1ec066e4cbc1b867b90474d627317e46aac8f036d",
+            "responseHash": "sha256:83b7e29f0642a83bbc3626fee3a1fd1e835f9291e2db4ea5d7e339a694543a17",
+            "status": "SUCCESS",
+            "usage": {
+              "inputTokens": 11040,
+              "outputTokens": 50
+            },
+            "validation": "ACCEPTED"
+          }
+        ],
+        "directives": [],
+        "executed": true,
+        "modelId": "@cf/nvidia/nemotron-3-120b-a12b",
+        "promptTemplateVersion": "synthesize-v1",
+        "synthesisMode": "LLM",
+        "toolRounds": [
+          {
+            "arguments": {
+              "dateToCheck": "2026-10-08"
+            },
+            "argumentsBuiltBy": "worker-from-state",
+            "idempotencyKey": "sha256:0f616acce0f01d752a55e6360c079741da36e7330cacc80dd24efc5697e93402",
+            "invocation": {
+              "function": "apex://tubot__CheckWeather",
+              "result": {
+                "message": "calling action://Check_Weather (mock; target apex://tubot__CheckWeather)",
+                "outputs": {},
+                "provenance": "mock",
+                "status": "LOGGED"
+              }
+            },
+            "preDispatchGateRecheck": "TRUE",
+            "round": 1,
+            "selectedAction": "Check_Weather",
+            "setBindingsApplied": []
+          }
+        ],
+        "workerStateWrites": []
+      }
+    },
+    "preTurnSubagent": "Customer_Service_Assistant_16jg500000150Ob",
+    "preTurnTopic": "Customer_Service_Assistant_16jg500000150Ob",
+    "provider": "cloudflare-workers-ai",
+    "stateAfter": {
+      "activeSubagent": "Customer_Service_Assistant_16jg500000150Ob",
+      "activeTopic": "Customer_Service_Assistant_16jg500000150Ob",
+      "message_counter": 5
+    },
+    "timestamp": "2026-10-07T00:21:36.074Z",
+    "turnId": 5,
+    "turnOutput": {
+      "conversationalText": "calling action://Check_Weather (mock; target apex://tubot__CheckWeather)\nNo action output was generated.",
+      "conversationalTextGenerator": "console-action",
+      "conversationalTextProvenance": "mock"
+    }
+  }
+}

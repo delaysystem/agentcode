@@ -1,0 +1,21 @@
+{
+  "$schema": "node_modules/wrangler/config-schema.json",
+  "name": "agentcode-web-local",
+  "main": "web/worker.ts",
+  "tsconfig": "web/tsconfig.json",
+  "compatibility_date": "2026-10-05",
+  "compatibility_flags": ["nodejs_compat"],
+  "workers_dev": false,
+  "assets": { "directory": "web/dist", "binding": "ASSETS" },
+  "ai": { "binding": "AI", "remote": true },
+  "d1_databases": [
+    {
+      "binding": "STATE",
+      "database_name": "agentcode-simulation",
+      "database_id": "00000000-0000-0000-0000-000000000001",
+      "migrations_dir": "migrations"
+    }
+  ],
+  "vars": { "SIMULATION_LOCAL": "true" },
+  "dev": { "ip": "127.0.0.1", "port": 3107 }
+}

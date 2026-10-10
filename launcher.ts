@@ -1,4 +1,4 @@
-// Terminal/file transport only. Compilation, CEL, reasoning, storage, replay and
+// Terminal/file transport only. Compilation, CEL, reasoning, storage and
 // verification execute inside Workers. No Bun HTTP or database APIs are used.
 import { readFile, writeFile, mkdir, readdir } from 'node:fs/promises';
 import { resolve, join, dirname } from 'node:path';
@@ -14,16 +14,16 @@ const secret=Buffer.from(randomBytes(32)).toString('hex');
 export async function read(path:string) {const text=await readFile(path,'utf8');return path.endsWith('.json')?JSON.parse(text):YAML.parse(text,{uniqueKeys:true,maxAliasCount:0});}
 export async function write(dir:string,name:string,value:any) {await mkdir(dir,{recursive:true,mode:0o700});const path=join(dir,name);await writeFile(path,name.endsWith('.yaml')?YAML.stringify(value):JSON.stringify(value,null,2)+'\n',{mode:0o600});return path;}
 async function walk(root:string):Promise<string[]> {const result:string[]=[];for(const e of await readdir(root,{withFileTypes:true})){if(['node_modules','.git','.wrangler','.agentcode-tests'].includes(e.name))continue;const path=join(root,e.name);if(e.isDirectory())result.push(...await walk(path));else if(e.isFile())result.push(path);}return result.sort();}
-export async function metadataFiles(metadataRoot:string,source:string) {
+export async function metadataFiles(metadataRoot:string,source?:string) {
   const paths=(await walk(metadataRoot)).filter(p=>/\.(agent|xml|json|legacyagent|genAiPlugin|genAiFunction|botVersion|genAiPlannerBundle|genAiPromptTemplate|plugin)$/.test(p));
   const metadata=Object.fromEntries(await Promise.all(paths.map(async p=>[p,await readFile(p,'utf8')])));
-  metadata[source]??=await readFile(source,'utf8');return metadata;
+  if(source)metadata[source]??=await readFile(source,'utf8');return metadata;
 }
 export async function loadSettings() {
   let settings:Record<string,string>={};
   try {settings=Object.fromEntries(Object.entries(parseEnv(await readFile(join(project,'.dev.vars'),'utf8'))).filter((entry):entry is [string,string]=>typeof entry[1]==='string'));}
   catch(e){if((e as NodeJS.ErrnoException).code!=='ENOENT')throw e;}
-  for(const name of ['AGENTCODE_STATE_KEY','CLOUDFLARE_ACCOUNT_ID'])if(settings[name]!==undefined)process.env[name]=settings[name];
+  for(const name of ['AGENTCODE_STATE_KEY','CLOUDFLARE_ACCOUNT_ID','GOOGLE_API_KEY','CLOUDFLARE_AI_GATEWAY_ID'])if(settings[name]!==undefined)process.env[name]=settings[name];
   return settings;
 }
 export class Harness {
@@ -54,10 +54,11 @@ export class Harness {
   }
   async command(name:string,input:any):Promise<any> {
     const response=await fetch(this.endpoint+'/'+name,{method:'POST',headers:{'Content-Type':'application/json','X-Harness-Secret':secret},body:JSON.stringify(input),signal:AbortSignal.timeout(240000)});
+    if(!response.headers.get('content-type')?.includes('application/json')){await response.body?.cancel();throw new Error('HARNESS_HTTP_'+response.status+'_NON_JSON');}
     const result=await response.json() as any;
     if(!response.ok)throw new Error(result.error??'WORKER_COMMAND_FAILED');return result;
   }
-  async close() {if(this.child){const child=this.child;await new Promise<void>(done=>{child.once('exit',()=>done());child.kill('SIGTERM');setTimeout(()=>{child.kill('SIGKILL');done();},5000).unref();});this.child=null;}}
+  async close() {if(this.child){const child=this.child;if(child.exitCode!==null || child.signalCode!==null){this.child=null;return;}await new Promise<void>(done=>{child.once('exit',()=>done());child.kill('SIGTERM');setTimeout(()=>{child.kill('SIGKILL');done();},5000).unref();});this.child=null;}}
 }
 async function main() {
   // Read launcher settings from the same local file Wrangler uses for bindings.
@@ -66,11 +67,10 @@ async function main() {
   const argv=process.argv.slice(2).filter(a=>a!=='--'),command=argv.shift();const args:Record<string,string>={};
   while(argv.length){const name=argv.shift()!;if(!name.startsWith('--')||!argv.length)throw new Error('EXPECTED_NAMED_ARGUMENT');args[name.slice(2)]=argv.shift()!;}
   const required=(name:string)=>{if(!args[name])throw new Error('MISSING --'+name);return args[name];};
-  if(!command||command==='help') {console.log('Commands: compile, run, action, workflow, event, cron, serve, replay, corpus, validate-trace, compare-traces, erase-subject. See agentcode/README.simulator.md for exact arguments.');return;}
+  if(!command||command==='help') {console.log('Commands: compile, run, action, workflow, event, cron, serve, corpus, erase-subject. See agentcode/README.simulator.md for exact arguments.');return;}
   const out=resolve(required('out')),stateDir=resolve(args['state-dir']??join(out,'local-state'));
   const runBundle=['run','action','workflow','event','cron','serve'].includes(command)?await read(required('bundle')):undefined;
-  const replayFixture=command==='replay'?await read(required('fixture')):undefined;
-  const hosted=(runBundle??replayFixture?.bundle)?.policy?.provider?.kind==='workers-ai';
+  const hosted=['workers-ai','google'].includes(runBundle?.policy?.provider?.kind);
   let serving:any,connectionSecret:string|undefined;
   if(command==='serve') {
     const secretName=required('secret-env');connectionSecret=localSettings[secretName]??process.env[secretName];
@@ -84,17 +84,16 @@ async function main() {
   try {
     if(command==='compile'||command==='corpus') {
       const metadataRoot=resolve(required('metadata-root'));
-      const paths=(await walk(metadataRoot)).filter(p=>/\.(agent|xml|json|legacyagent|genAiPlugin|genAiFunction|botVersion|genAiPlannerBundle|genAiPromptTemplate|plugin)$/.test(p));
-      const metadata=Object.fromEntries(await Promise.all(paths.map(async p=>[p,await readFile(p,'utf8')])));
+      const metadata=await metadataFiles(metadataRoot,command==='compile'?resolve(required('source')):undefined);
       const policy=args.policy?await read(args.policy):undefined;
       if(command==='compile') {
-        const source=resolve(required('source'));metadata[source]??=await readFile(source,'utf8');
+        const source=resolve(required('source'));
         const result=await harness.command(command,{source,metadataRoot,metadata,policy,policyPath:args.policy?resolve(args.policy):null});
         await write(out,'diagnostics.json',result.diagnostics);await write(out,'loss-report.json',result.lossReport);
         if(!result.bundle)throw new Error('COMPILATION_REJECTED: see '+join(out,'diagnostics.json'));
         console.log(await write(out,'bundle.json',result.bundle));
       } else {
-        const sources=paths.filter(p=>p.endsWith('.agent')||p.endsWith('.legacyagent')||/genAiPlannerBundle.*\.xml$|botVersion.*\.xml$/.test(p));
+        const sources=Object.keys(metadata).filter(p=>p.endsWith('.agent')||p.endsWith('.legacyagent')||/genAiPlannerBundle.*\.xml$|botVersion.*\.xml$/.test(p));
         const result=await harness.command('corpus',{metadataRoot,metadata,sources,policy});console.log(await write(out,'corpus-report.json',result));
       }
     } else if(command==='serve') {
@@ -118,15 +117,14 @@ async function main() {
     } else if(['run','action','workflow'].includes(command)) {
       if(!/^[0-9a-f]{64}$/i.test(process.env.AGENTCODE_STATE_KEY??''))throw new Error('AGENTCODE_STATE_KEY_REQUIRED_32_BYTE_HEX');
       bundle=runBundle;tenant=required('tenant');const context=await read(required('context'));
-      if(bundle.policy.executionMode==='local-live' && args.actions)throw new Error('LIVE_FIXTURES_FORBIDDEN');
-      const actions=bundle.policy.executionMode==='local-live'?{mode:'local-live'}:await read(required('actions'));
-      const reasoning=args.reasoning?await read(args.reasoning):context.reasoning??{};
-      let result=await harness.command('run',{bundle,tenant,context,actions,reasoning,resume:args.resume,messages:[]});sessionId=result.sessionId;
+      if(args.actions||args.reasoning)throw new Error('SCRIPTED_SIMULATION_REMOVED');
+      const actions={mode:'local-live'};
+      let result=await harness.command('run',{bundle,tenant,context,actions,resume:args.resume,messages:[]});sessionId=result.sessionId;
       // Resume must survive failed user turns; only a failed session-init refuses to continue.
       if(result.summary.outcome==='FAILED'&&(!args.resume||result.summary.conversation[0]?.failure))throw new Error('SESSION_INIT_FAILED');
       const send=async(message:any)=>{
         for(let retry=0;retry<100;retry++) {
-          try {result=await harness.command('run',{bundle,tenant,context,actions,reasoning,resume:sessionId,messages:[message]});sessionId=result.sessionId;break;}
+          try {result=await harness.command('run',{bundle,tenant,context,actions,resume:sessionId,messages:[message]});sessionId=result.sessionId;break;}
           catch(e){if((e as Error).message!=='SESSION_BUSY'||retry===99)throw e;await new Promise(r=>setTimeout(r,100));}
         }
         const turn=result.turns.at(-1);console.log(turn.turnOutput.conversationalText??'[no outbound message]');
@@ -140,19 +138,12 @@ async function main() {
       }
       if(interrupted)result.summary.outcome='INTERRUPTED';
       if(result.summary.outcome==='FAILED')process.exitCode=1;
-      if(result.ledger)await write(out,'audit-ledger.yaml',result.ledger);
       console.log('Session: '+sessionId);console.log(await write(out,'conversation-summary.yaml',result.summary));
-    } else if(command==='replay') {
-      const result=await harness.command('replay',{fixture:replayFixture});await write(out,'validation.json',result.validation);if(result.ledger)await write(out,'audit-ledger.yaml',result.ledger);console.log(await write(out,'conversation-summary.yaml',result.summary));if(result.summary.outcome==='FAILED' || result.validation && !result.validation.valid)process.exitCode=1;
     } else if(command==='erase-subject'){console.log(await write(out,'erasure-result.json',await harness.command(command,{tenant:required('tenant'),subject:required('subject')})));
-    } else if(command==='validate-trace') {
-      const result=await harness.command(command,{ledger:await read(required('trace'))});console.log(await write(out,'validation.json',result));if(!result.valid)process.exitCode=1;
-    } else if(command==='compare-traces') {
-      const result=await harness.command(command,{actual:await read(required('actual')),expected:await read(required('expected'))});console.log(await write(out,'comparison.json',result));if(!result.equal)process.exitCode=1;
     } else throw new Error('UNKNOWN_COMMAND');
   } catch(e) {
     if(sessionId && tenant && bundle) {const result=await harness.command('export',{tenant,sessionId,bundle});result.summary.outcome=interrupted?'INTERRUPTED':'FAILED';result.summary.failure=(e as Error).message;console.log(await write(out,'conversation-summary.yaml',result.summary));}
-    else if(command==='run'||command==='replay')console.log(await write(out,'conversation-summary.yaml',{summaryVersion:'1',executionMode:'simulated-mock',outcome:'FAILED',failure:(e as Error).message,conversation:[]}));
+    else if(command==='run')console.log(await write(out,'conversation-summary.yaml',{summaryVersion:'1',executionMode:'local-live',outcome:'FAILED',failure:(e as Error).message,conversation:[]}));
     throw e;
   } finally {await harness.close();process.off('SIGINT',abort);process.off('SIGTERM',abort);}
 }

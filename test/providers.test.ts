@@ -66,3 +66,29 @@ test('Hosted tool-choice transport normalizes only valid exclusive decisions',as
   for(const wire of [{kind:'reply',action:'SyntheticAction',arguments:{},reply:'Bad'},{kind:'action',action:'SyntheticAction',arguments:{},reply:'Bad'},{kind:'reply',action:null,arguments:{hidden:1},reply:'Bad'}])
     expect((await call({operation:'synthesize',context,response:{response:wire}})).error).toBe('REASONING_SCHEMA_INVALID');
 });
+
+test('Hosted tool-choice instruction forbids repeating answered calls once results exist',async()=>{
+  const reply={kind:'reply',action:null,arguments:{},reply:'synthetic reply'};
+  const withResults=await call({operation:'synthesize',context:{tools:[{id:'SyntheticAction'}],results:[{action:'SyntheticAction',actionClass:'C',status:'SUCCESS',arguments:{value:1},outputs:{value:1}}]},response:{response:reply}});
+  expect(withResults.invocation.body.messages[0].content).toContain('never repeat the same call with identical arguments');
+  const withoutResults=await call({operation:'synthesize',context:{tools:[{id:'SyntheticAction'}],results:[]},response:{response:reply}});
+  expect(withoutResults.invocation.body.messages[0].content).not.toContain('never repeat the same call with identical arguments');
+});
+test('Hosted repair instruction forbids inventing arguments after ungrounded rejection',async()=>{
+  const reply={kind:'reply',action:null,arguments:{},reply:'synthetic reply'};
+  const result=await call({operation:'synthesize',context:{tools:[{id:'SyntheticAction'}],semanticRepair:'ACTION_ARGUMENT_UNGROUNDED:amount'},response:{response:reply}});
+  expect(result.invocation.body.messages[0].content).toContain('never invent argument values');
+});
+test('Provider records the raw exchange: prompt parameters in, raw response out',async()=>{
+  const response={response:'{"topicCandidates":[],"slotOps":[],"flags":{"language":"en","needsClarification":false}}',usage:{prompt_tokens:12,completion_tokens:4}};
+  const ok=await call({context:{text:'synthetic input'},response});
+  expect(ok.error).toBeUndefined();
+  expect(ok.exchange.parameters.messages.map((m:any)=>m.role)).toEqual(['system','user']);
+  expect(ok.exchange.parameters.messages[1].content).toContain('synthetic input');
+  expect(ok.exchange.parameters.response_format.json_schema.name).toBe('infer');
+  expect(ok.exchange.raw).toEqual(response);
+  const failed=await call({context:{text:'synthetic input'},error:{status:429}});
+  expect(failed.error).toBe('PROVIDER_RATE_LIMIT');
+  expect(failed.exchange.parameters.messages[1].content).toContain('synthetic input');
+  expect(failed.exchange.raw).toBeNull();
+});
