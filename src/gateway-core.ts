@@ -6,7 +6,7 @@ import { executeCommand } from '../cli/commands.ts';
 import { Store, sessionView } from '../cli/store.ts';
 import { readBounded } from '../cli/prompts.ts';
 import { assert, hash } from '../cli/common.ts';
-import { GEMINI_3_5_FLASH_LITE_MODEL, GROQ_QWEN_27B_MODEL } from '../cli/providers.ts';
+import { GEMINI_3_5_FLASH_LITE_MODEL, GROQ_QWEN_27B_MODEL, WORKERS_AI_MODELS } from '../cli/providers.ts';
 import { validateTimeZone } from '../cli/time-context.ts';
 import { evaluateCel, precompileCel } from '../../n-cel/src/index.ts';
 import { CEL_ENGINE_VERSION, PROMPT_FILES, SOURCES, FILES, type CorpusSource } from '../web/corpora.gen.ts';
@@ -140,7 +140,7 @@ function sourceMetadata(found: CorpusSource) {
 export type ActionMode = 'auto' | 'console' | 'live';
 
 export async function compileFor(env: GatewayEnv, found: CorpusSource, requestedMode?: string) {
-  const providerKind = env.GATEWAY_PROVIDER ?? 'google';
+  const providerKind: string = env.GATEWAY_PROVIDER ?? 'google';
   if (providerKind !== 'google' && providerKind !== 'groq' && providerKind !== 'workers-ai') throw httpError(500, 'GATEWAY_PROVIDER_INVALID');
   const bundled = found.policy ? structuredClone(found.policy) : undefined;
   const actionMode = (requestedMode ?? (bundled ? (bundled.actionMode === 'console' ? 'console' : 'live') : 'auto')) as ActionMode;
@@ -160,6 +160,10 @@ export async function compileFor(env: GatewayEnv, found: CorpusSource, requested
   if (actionMode === 'console') { policy.actionMode = 'console'; policy.synthetic = true; }
   if (actionMode === 'live') { delete policy.actionMode; policy.synthetic = false; }
   policy.budgets = { ...policy.budgets, phaseTimeoutMs: policy.budgets?.phaseTimeoutMs ?? 180_000 };
+  if (providerKind === 'workers-ai' && !policy.provider.model && env.WORKERS_AI_MODEL) {
+    if (!(WORKERS_AI_MODELS as readonly string[]).includes(env.WORKERS_AI_MODEL)) throw httpError(500, 'WORKERS_AI_MODEL_INVALID');
+    policy = { ...policy, provider: { ...policy.provider, model: env.WORKERS_AI_MODEL } };
+  }
   policy.provider = providerKind === 'google'
     ? { ...policy.provider, kind: 'google', model: GEMINI_3_5_FLASH_LITE_MODEL }
     : providerKind === 'groq'

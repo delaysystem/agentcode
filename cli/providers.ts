@@ -3,6 +3,8 @@ export type ModelOperation='infer'|'synthesize'|'plan';
 export interface ModelExchange {parameters:any;raw:any;transport?:{request:any;response:any;status:number|null}}
 export interface ReasoningProvider { provider: string; model: string; call(operation: ModelOperation,input: any, turn: number,round: number): Promise<any>; lastUsage?:{inputTokens:number;outputTokens:number}|null; lastExchange?:ModelExchange|null }
 export const WORKERS_AI_MODEL='@cf/nvidia/nemotron-3-120b-a12b';
+export const WORKERS_AI_GEMMA_4_MODEL='@cf/google/gemma-4-26b-a4b-it';
+export const WORKERS_AI_MODELS=[WORKERS_AI_MODEL,WORKERS_AI_GEMMA_4_MODEL] as const;
 abstract class JsonReasoningProvider implements ReasoningProvider {
   abstract provider:string;
   abstract readonly model:string;
@@ -83,8 +85,8 @@ abstract class JsonReasoningProvider implements ReasoningProvider {
 }
 export class WorkersAiProvider extends JsonReasoningProvider {
   provider='cloudflare-workers-ai';
-  readonly model=WORKERS_AI_MODEL;
-  constructor(private ai:Pick<Ai,"run">|undefined){super();assert(ai && typeof ai.run==='function','WORKERS_AI_BINDING_REQUIRED');}
+  readonly model:string;
+  constructor(private ai:Pick<Ai,"run">|undefined,model=WORKERS_AI_MODEL){super();assert(ai && typeof ai.run==='function','WORKERS_AI_BINDING_REQUIRED');assert((WORKERS_AI_MODELS as readonly string[]).includes(model),'WORKERS_AI_MODEL_REJECTED');this.model=model;}
   protected request(parameters:any){return this.ai!.run(this.model,parameters);}
 }
 export const GEMINI_3_5_FLASH_LITE_MODEL='gemini-3.5-flash-lite';
@@ -143,7 +145,7 @@ export function liveProvider(policy:any,env:{AI?:Ai;GOOGLE_API_KEY?:string;GROQ_
   if(policy.provider.kind==='google')return new GoogleProvider(env.GOOGLE_API_KEY,policy.provider.model??GEMINI_3_5_FLASH_LITE_MODEL,env.AI,env.CLOUDFLARE_AI_GATEWAY_ID??'default');
   if(policy.provider.kind==='groq')return new GroqProvider(env.GROQ_API_KEY,policy.provider.model??GROQ_QWEN_27B_MODEL,env.AI,env.CLOUDFLARE_AI_GATEWAY_ID??'default');
   assert(policy.provider.kind==='workers-ai','REASONING_PROVIDER_UNSUPPORTED');
-  return new WorkersAiProvider(env.AI);
+  return new WorkersAiProvider(env.AI,policy.provider.model??WORKERS_AI_MODEL);
 }
 export const inferenceSchema={type:'object',additionalProperties:false,required:['topicCandidates','slotOps','flags'],properties:{topicCandidates:{type:'array',minItems:1,maxItems:3,items:{type:'object',additionalProperties:false,required:['topicId','selfScore'],properties:{topicId:{type:'string'},selfScore:{type:'number',minimum:0,maximum:1}}}},secondaryIntents:{type:'array',maxItems:3,items:{type:'string'}},slotOps:{type:'array',maxItems:32,items:{type:'object',additionalProperties:false,required:['variable','op','evidence'],properties:{topicId:{type:'string'},variable:{type:'string'},op:{enum:['fill','overwrite','clear','append']},value:{},evidence:{type:'string',minLength:1}}}},flags:{type:'object',additionalProperties:false,required:['needsClarification','language'],properties:{needsClarification:{type:'boolean'},language:{type:'string'},retractedIntents:{type:'array',maxItems:3,items:{type:'string'}},affirmationOfPendingConfirmation:{type:'boolean'},escalationRequest:{type:'boolean'}}}}};
 export const synthesisSchema={type:'object',additionalProperties:false,properties:{action:{type:'string'},arguments:{type:'object'},reply:{type:'string'}},oneOf:[{required:['action']},{required:['reply']}]};

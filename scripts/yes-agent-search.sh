@@ -9,16 +9,18 @@
 #              (server model calls + client request round trips)
 #   --legacy   send callSaving:false (legacy 5-call path, optimizations off)
 #   --provider reasoning provider for the gateway: google (default), groq, workers-ai
+#   --workers-model Workers AI model id (with --provider workers-ai)
 #   --keep     leave panel/gateway running and print the token + session id
 #   --reuse    skip boot; use an already-running panel+gateway pair
 set -euo pipefail
 
-SLOWEST=0; KEEP=0; LEGACY=0; REUSE=""; MESSAGE="search for john and louie"; PROVIDER="google"
+SLOWEST=0; KEEP=0; LEGACY=0; REUSE=""; MESSAGE="search for john and louie"; PROVIDER="google"; WORKERS_MODEL=""
 while [ $# -gt 0 ]; do
   case "$1" in
     --slowest) SLOWEST=1; shift ;;
     --legacy) LEGACY=1; shift ;;
     --provider) PROVIDER="$2"; shift 2 ;;
+    --workers-model) WORKERS_MODEL="$2"; shift 2 ;;
     --keep) KEEP=1; shift ;;
     --message) MESSAGE="$2"; shift 2 ;;
     --reuse) REUSE="$2"; shift 2 ;;
@@ -159,7 +161,7 @@ fi
   --var "KINDE_CLIENT_ID:yes-agent-test" --var "KINDE_CLIENT_SECRET:yes-agent-test" >"$TMP/panel.log" 2>&1 &
   echo $! > "$TMP/panel.pid")
 (cd "$PROJECT" && bun run dev -- --port "$GW_PORT" --ip 127.0.0.1 --inspector-port "$((GW_PORT+10000))" --persist-to "$TMP/gw-state" \
-  --var "PANEL_BASE_URL:$PANEL" --var "GATEWAY_PROVIDER:$PROVIDER" >"$TMP/gateway.log" 2>&1 &
+  --var "PANEL_BASE_URL:$PANEL" --var "GATEWAY_PROVIDER:$PROVIDER" ${WORKERS_MODEL:+--var WORKERS_AI_MODEL:$WORKERS_MODEL} >"$TMP/gateway.log" 2>&1 &
   echo $! > "$TMP/gw.pid")
 PANEL_PID="$(cat "$TMP/panel.pid")"; GW_PID="$(cat "$TMP/gw.pid")"
 fi
