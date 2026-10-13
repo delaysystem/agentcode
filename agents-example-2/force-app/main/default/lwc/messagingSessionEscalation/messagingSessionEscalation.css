@@ -1,0 +1,20 @@
+.escalation-card {
+    border-radius: 0.5rem;
+    box-shadow: 0 1px 3px rgba(0, 0, 0, 0.08);
+}
+
+.opacity-90 {
+    opacity: 0.9;
+}
+
+.text-xxs {
+    font-size: 0.65rem;
+}
+
+.gap-1 {
+    gap: 0.25rem;
+}
+
+.gap-2 {
+    gap: 0.5rem;
+}

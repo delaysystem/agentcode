@@ -1,0 +1,7 @@
+{
+  "extends": "./cli/tsconfig.json",
+  "compilerOptions": {
+    "types": ["node", "@cloudflare/workers-types"]
+  },
+  "include": ["src/*.ts", "web/corpora.gen.ts", "../n-cel/src/wasm.d.ts", "worker-configuration.d.ts"]
+}

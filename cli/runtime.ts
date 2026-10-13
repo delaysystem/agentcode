@@ -43,13 +43,25 @@ export function validValue(v: Variable,value: any): boolean {
   return true;
 }
 // Retry every model failure, including provider, transport and response-schema
-// errors. The call loop caps this at three attempts so persistent config errors
-// do not hold the conversation open indefinitely.
-export function modelRetryDelayMs(code:string,attempt:number):number|null {
-  if(attempt<0||attempt>1)return null;
-  if(code==='PROVIDER_RATE_LIMIT'||/^GOOGLE_HTTP_429(?:_[A-Z_]+)?$/.test(code))return attempt===0?2000:5000;
-  if(/(?:TIMEOUT|NETWORK|HTTP_5\d\d|GATEWAY)/.test(code))return attempt===0?500:1500;
-  return attempt===0?250:1000;
+// errors. Transient failures absorb blips with exponential backoff and equal
+// jitter (bounded at five attempts); classified permanent failures keep two
+// short retries; budget exhaustion never retries.
+export function modelRetryDelayMs(code:string,attempt:number,rand:()=>number=Math.random):number|null {
+  if(attempt<0)return null;
+  if(code==='MODEL_BUDGET_EXHAUSTED'||code==='TURN_TIME_BUDGET_EXHAUSTED')return null;
+  const backoff=(base:number)=>{if(attempt>3)return null;const half=Math.min(4000,base*2**attempt);return half+Math.floor(rand()*(half+1));};
+  if(code==='PROVIDER_RATE_LIMIT'||code==='GOOGLE_HTTP_429'||code==='WORKERS_AI_HTTP_429')return backoff(1000);
+  const transient=code==='GOOGLE_HTTP_400'
+    ||/^GOOGLE_HTTP_(408|5\d\d)$/.test(code)
+    ||code==='GOOGLE_TIMEOUT'||code==='GOOGLE_GATEWAY_NETWORK_ERROR'||code==='GOOGLE_RESPONSE_MISSING'
+    ||code.startsWith('GOOGLE_GENERATION_INCOMPLETE_')
+    ||code==='PROVIDER_TIMEOUT'
+    ||code==='REASONING_SCHEMA_INVALID'||code==='REASONING_JSON_INVALID'
+    ||/^WORKERS_AI_HTTP_(400|408|5\d\d)$/.test(code)
+    ||code.startsWith('WORKERS_AI_CALL_FAILED_')||code.startsWith('WORKERS_AI_ERROR_')
+    ||code==='UNKNOWN_PROVIDER_FAILURE';
+  if(!transient)return attempt>1?null:attempt===0?250:1000;
+  return backoff(250);
 }
 export class Runtime {
   private trace=new TraceRecorder();
@@ -184,10 +196,17 @@ export class Runtime {
     await this.validateDependencyOutput(s,pending,value);
     return clone(value);
   }
+  /** A single slow sample is retried once: transient tail latency passes, genuinely slow expressions still fail closed. */
+  private async celSample<T>(sample:()=>Promise<T>,slow:(value:T)=>boolean):Promise<T> {
+    const first=await sample();
+    if(!slow(first))return first;
+    if(++this.evaluations>(this.bundle.policy.budgets?.maxEvaluations ?? 200)) throw new Error('CEL_BUDGET_EXHAUSTED');
+    return sample();
+  }
   private async eval(source:string,s:Session,outputs:any={}) {
     if(++this.evaluations>(this.bundle.policy.budgets?.maxEvaluations ?? 200)) throw new Error('CEL_BUDGET_EXHAUSTED');
     assert(Date.now()-this.started<this.timeLimit,'TURN_TIME_BUDGET_EXHAUSTED');
-    const result=await this.cel.evaluate(source,clone(s.variables),s.version,outputs);
+    const result=await this.celSample(()=>this.cel.evaluate(source,clone(s.variables),s.version,outputs),r=>r.durationUs>5000);
     if(result.durationUs>5000)return {...result,celOutcome:'ERROR',errorCode:'CEL_EVALUATION_TIME_BUDGET',failingConjuncts:['CEL_EVALUATION_TIME_BUDGET:'+result.durationUs]};
     return result;
   }
@@ -209,7 +228,7 @@ export class Runtime {
   private nativeAgent(s:Session) {return this.bundle.nativeProgram?.agents[s.activeSubagent];}
   private async nativeValue(expression:NativeExpression,s:Session,outputs:any={}) {
     assert(++this.evaluations<=(this.bundle.policy.budgets?.maxEvaluations??200),'CEL_BUDGET_EXHAUSTED');
-    const result=await this.cel.value(expression.cel,s.variables,outputs);
+    const result=await this.celSample(()=>this.cel.value(expression.cel,s.variables,outputs),r=>r.success&&(r.execution_time_us??0)>5000);
     assert(result.success && (result.execution_time_us??0)<=5000,'SOURCE_EXPRESSION_EVALUATION_FAILED');
     return result.value;
   }
@@ -426,10 +445,11 @@ export class Runtime {
         const requirements=mergeRequirements(frame.results);
         const reply=await this.synthesisWithVerbatim({utterance:message.text,activeSubagent:s.activeSubagent,sourcePolicies:this.sourcePolicies(s),instructions:frame.fragments,facts,results:frame.results,tools,history:s.history},s,round,requirements,async reply=>{
           try {
-            if(reply.reply!==undefined){assert(this.grounded(reply.reply,facts,frame.results),'UNGROUNDED_REPLY');return;}
+            if(reply.reply!==undefined){assert(this.grounded(reply.reply,facts,frame.results),'UNGROUNDED_REPLY');assert(this.coversResults(reply.reply,frame.results),'RESULT_COVERAGE_INCOMPLETE');return;}
             assert(tools.some(t=>t.id===reply.action),'ACTION_NOT_EXPOSED');
             const tool=native.tools.find(t=>t.id===reply.action)!;
             if(tool.kind==='action'){
+              assert(!this.hasMergedArguments(reply.arguments) || this.mergedOverride(reply),'MERGED_ACTION_ARGUMENTS');
               const base=this.action(tool.action!);const values=await this.nativeBindings(tool.bindings,s,reply.arguments??{},frame.outputs,base.inputs);
               await this.validateArguments({...base,bindings:{...base.bindings,...Object.fromEntries(Object.entries(values).map(([name,value])=>[name,{literal:value}]))}},s,{});
             }
@@ -719,10 +739,13 @@ export class Runtime {
     return this.execution?this.execution.run('model',[operation,input,turn,round],execute):execute();
   }
   private async modelCall(operation:ModelOperation,input:any,turn:number,round:number) {
+    // The turn budget gates logical calls; attempts inside the bounded retry
+    // sequence below must not consume it, so transient blips can never
+    // surface as budget errors. Every attempt is still recorded for observability.
+    assert(this.calls<this.modelLimit,'MODEL_BUDGET_EXHAUSTED');
+    this.calls++;
     let error:Error|null=null;
-    for(let attempt=0;attempt<3;attempt++) {
-      assert(this.calls<this.modelLimit,'MODEL_BUDGET_EXHAUSTED');
-      this.calls++;
+    for(let attempt=0;;attempt++) {
       let request:any=null,response:any,projected=false;
       const span=this.trace.start('model-attempt',operation+' · attempt '+(attempt+1),{operation,input,round});
       const callStarted=Date.now();
@@ -752,7 +775,6 @@ export class Runtime {
         if(delay>0)await this.trace.run('retry','Automatic model retry',{error:error.message,nextAttempt:attempt+2,delayMs:delay},()=>new Promise(resolve=>setTimeout(()=>resolve({waitMs:delay}),delay)));
       }
     }
-    throw error!;
   }
   private async synthesis(input:any,s:Session,round:number,validate:(reply:any)=>Promise<void>) {
     let repair:string|null=null;
@@ -764,7 +786,11 @@ export class Runtime {
         this.modelRecords.at(-1).validation='REJECTED';this.modelRecords.at(-1).rejectionCode=reason;
         repair=reason==='UNGROUNDED_REPLY'
           ? 'The previous reply was not grounded in the supplied facts and results. Use only that evidence, report action status from returned results, and do not add facts absent from the evidence.'
-          : reason;
+          : reason==='RESULT_COVERAGE_INCOMPLETE'
+            ? 'The previous reply omitted prior call findings. Summarize every prior call output so each call is represented.'
+            : reason==='MERGED_ACTION_ARGUMENTS'
+              ? 'An argument joins several items with and/or. If these are separate items, call now with only the first item and continue with the rest in later rounds; if it is genuinely one indivisible term, repeat this exact call unchanged.'
+              : reason;
         if(attempt===1)throw e;
       }
     }
@@ -1365,6 +1391,48 @@ export class Runtime {
     if(/\b(refunded|issued|completed|created|updated)\b/i.test(text) && !results.length && !stateWrite)return false;
     if(/\b(refunded|refund issued)\b/i.test(text) && !results.some(r=>r.actionClass==='A'))return false;
     return text.length<=8000;
+  }
+  // A reply fully contained in one call's output while other calls returned
+  // drops findings. Short and combined replies are unaffected: only a reply
+  // that adds nothing beyond a single result is rejected for repair.
+  private coversResults(reply:string,results:any[]) {
+    const outputs=results.filter(r=>r && typeof r==='object' && r.outputs && typeof r.outputs==='object').map(r=>r.outputs);
+    if(outputs.length<2)return true;
+    const leaves=(value:any,depth=0):string[]=>{
+      if(depth>16)return [];
+      if(typeof value==='string')return [value];
+      if(typeof value==='number'||typeof value==='boolean')return [String(value)];
+      if(Array.isArray(value))return value.flatMap(item=>leaves(item,depth+1));
+      if(value&&typeof value==='object')return Object.values(value).flatMap(item=>leaves(item,depth+1));
+      return [];
+    };
+    const normalize=(value:string)=>value.replace(/\s+/g,' ').trim();
+    const needle=normalize(reply);
+    if(!needle)return true;
+    return !outputs.some(output=>normalize(leaves(output).join(' ')).includes(needle));
+  }
+  // Split "a and b" style multi-entity conjunctions in a single argument
+  // value. Single-token parts only: prose and multiword phrases are never
+  // flagged, and neither are numeric lists or &-joined codes without spaces.
+  private splitConjoined(value:string):string[]|null {
+    if(!/\s+(?:and|or)\s+|\s*,\s*|\s+&\s+/i.test(value))return null;
+    const parts=value.split(/\s+&\s+|\s*,\s*|\s+(?:and|or)\s+/i).map(part=>part.trim()).filter(part=>part.length>0);
+    if(parts.length<2||parts.some(part=>/\s/.test(part))||!parts.some(part=>/[A-Za-z]/.test(part)))return null;
+    return parts;
+  }
+  private hasMergedArguments(value:any,depth=0):boolean {
+    if(depth>4)return false;
+    if(typeof value==='string')return this.splitConjoined(value)!==null;
+    if(Array.isArray(value))return value.some(item=>this.hasMergedArguments(item,depth+1));
+    if(value&&typeof value==='object')return Object.values(value).some(item=>this.hasMergedArguments(item,depth+1));
+    return false;
+  }
+  // The model may insist a flagged value is one indivisible term by repeating
+  // the identical call after a merge rejection.
+  private mergedOverride(reply:any) {
+    const previous=[...this.modelRecords].reverse().find(r=>r.validation!==undefined);
+    if(previous?.validation!=='REJECTED'||previous.rejectionCode!=='MERGED_ACTION_ARGUMENTS')return false;
+    return !!previous.response && previous.response.action===reply.action && hash(previous.response.arguments??{})===hash(reply.arguments??{});
   }
   private decision(turn:any,s:Session) {
     // Values and free text are deliberately absent; only fixed enums, variable names,

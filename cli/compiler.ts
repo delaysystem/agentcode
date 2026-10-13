@@ -94,7 +94,7 @@ export class Compiler {
         const links = [...text.matchAll(/<genAiPlannerName\s*>([^<]+)<\/genAiPlannerName>/g)].map(m => m[1].trim());
         if (!links.length) { engine = 'einstein'; parsedSource = document; }
         else {
-          const matches = corpus.filter(p => /\.genAiPlannerBundle(?:-meta\.xml)?$/.test(p) && basename(p).split('.')[0] === links[0]);
+          const matches = corpus.filter(p => /\.genAiPlannerBundle(?:-meta\.xml|\.xml)?$/.test(p) && basename(p).split('.')[0] === links[0]);
           if (matches.length !== 1) this.diagnostic('PLANNER_REFERENCE_NOT_FOUND',source,'Linked planner must resolve uniquely: '+links[0],'Supply an unambiguous metadata root.');
           else { source = matches[0]; text = await this.read(source); }
         }
@@ -170,7 +170,7 @@ export class Compiler {
         await this.validatePolicy(policy,source,sourceActions,sourceVars);
         for(const [id,action] of Object.entries(policy.actions))if(action.target?.startsWith('prompt://')) {
           const name=action.target.slice(9);
-          const templateFiles=corpus.filter(p=>/\.genAiPromptTemplate(?:-meta\.xml)?$/.test(p));
+          const templateFiles=corpus.filter(p=>/\.genAiPromptTemplate(?:-meta\.xml|\.xml)?$/.test(p));
           let matches=templateFiles.filter(p=>basename(p).split('.')[0]===name);
           const unqualified=name.includes('__')?name.slice(name.indexOf('__')+2):'';
           if(!matches.length&&unqualified)matches=templateFiles.filter(p=>basename(p).split('.')[0]===unqualified);
@@ -221,7 +221,7 @@ export class Compiler {
     const links = [...array(planner.genAiPlugins),...array(planner.localTopicLinks)].map(l=>l.genAiPluginName ?? l.pluginName).filter(Boolean);
     for (const link of links) {
       if (topics.some(t=>[t.fullName,t.developerName,t.localDeveloperName].includes(link))) continue;
-      const matches = corpus.filter(p=>/\.genAiPlugin(?:-meta\.xml)?$/.test(p) && basename(p).split('.')[0] === link);
+      const matches = corpus.filter(p=>/\.genAiPlugin(?:-meta\.xml|\.xml)?$/.test(p) && basename(p).split('.')[0] === link);
       if (matches.length !== 1) this.diagnostic('PLUGIN_REFERENCE_NOT_FOUND',source,'Plugin must resolve uniquely: '+link,'Supply the referenced plugin metadata.');
       else topics.push((await this.readXml(matches[0])).GenAiPlugin);
     }
@@ -231,7 +231,7 @@ export class Compiler {
       const links = [...array(topic.genAiFunctions),...array(topic.localActionLinks)].map(f=>f.functionName??f.genAiFunctionName).filter(Boolean);
       for (const link of links) {
         if (local.some(a=>[a.fullName,a.developerName,a.localDeveloperName].includes(link))) continue;
-        const matches = corpus.filter(p=>/\.genAiFunction(?:-meta\.xml)?$/.test(p) && basename(p).split('.')[0] === link);
+        const matches = corpus.filter(p=>/\.genAiFunction(?:-meta\.xml|\.xml)?$/.test(p) && basename(p).split('.')[0] === link);
         if (matches.length !== 1) this.diagnostic('FUNCTION_REFERENCE_NOT_FOUND',source,'Function must resolve uniquely: '+link,'Supply the referenced function metadata.');
         else { const doc = await this.readXml(matches[0]); local.push({...doc.GenAiFunction,fullName:doc.GenAiFunction?.fullName??link,__file:matches[0]}); }
       }

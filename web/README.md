@@ -22,7 +22,8 @@ JSON remains available separately.
 Individual steps (run automatically by `preweb`):
 
 - `bun run web:corpora` — regenerates `web/corpora.gen.ts` from the example
-  corpora (61 sources) plus the n-cel WASM version pin
+  corpora (every `.agent`, `.legacyagent`, `genAiPlannerBundle` and
+  `botVersion` file found dynamically, plus the n-cel WASM version pin)
 - `bun run web:build` — builds the SolidJS UI into `web/dist/`
 - `bun run web:migrate` — applies D1 migrations to the local database
 

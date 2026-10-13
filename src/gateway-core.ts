@@ -1,0 +1,578 @@
+// Shared gateway logic: panel auth, script compilation, sessions, stubs,
+// channels and webhook delivery. Transport adapters (HTTP, Queue, PartyKit
+// room) authenticate callers; everything here is tenant-scoped.
+import { timingSafeEqual, createHmac } from 'node:crypto';
+import { executeCommand } from '../cli/commands.ts';
+import { Store, sessionView } from '../cli/store.ts';
+import { readBounded } from '../cli/prompts.ts';
+import { assert, hash } from '../cli/common.ts';
+import { GEMINI_3_5_FLASH_LITE_MODEL } from '../cli/providers.ts';
+import { validateTimeZone } from '../cli/time-context.ts';
+import { evaluateCel, precompileCel } from '../../n-cel/src/index.ts';
+import { CEL_ENGINE_VERSION, PROMPT_FILES, SOURCES, FILES, type CorpusSource } from '../web/corpora.gen.ts';
+import { httpError, type GatewayEnv, type PanelIdentity } from './gateway-env.ts';
+
+export { readBounded };
+
+const localCel = {
+  precompile: (source: string, id?: string) => Promise.resolve(precompileCel(source, id)),
+  evaluate: (source: string, context: Record<string, unknown>) => Promise.resolve(evaluateCel(source, context)),
+};
+const parseOptions = { sourcePreference: 'auto', decodeBase64: true, warningsAsErrors: false };
+
+export function stateKey(env: GatewayEnv): string {
+  const key = env.AGENTCODE_STATE_KEY ?? env.STATE_ENCRYPTION_KEY ?? '';
+  if (!/^[0-9a-f]{64}$/i.test(key)) throw httpError(500, 'GATEWAY_STATE_KEY_NOT_CONFIGURED');
+  return key;
+}
+
+function simEnv(env: GatewayEnv) {
+  return {
+    ...env, CEL: localCel, CEL_ENGINE_VERSION, HARNESS_SECRET: '', SIMULATION_LOCAL: 'true',
+    STATE_ENCRYPTION_KEY: stateKey(env), CONNECTED_CONFIG: 'null', LIVE_CONNECTION_SECRET: '',
+  } as unknown as Parameters<typeof executeCommand>[2];
+}
+
+async function cmd(env: GatewayEnv, name: string, input: unknown) {
+  return executeCommand('/' + name, input, simEnv(env));
+}
+
+export const store = (env: GatewayEnv) => new Store(env.STATE, stateKey(env), 'latest');
+
+/* ------------------------------------------------------------------ auth */
+
+const authCache = new Map<string, { identity: PanelIdentity; expires: number }>();
+
+async function tokenCacheKey(token: string) {
+  const digest = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(token));
+  return [...new Uint8Array(digest)].map((b) => b.toString(16).padStart(2, '0')).join('');
+}
+
+/** Verify a panel Bearer token against the panel userinfo endpoint. */
+export async function verifyPanelToken(env: GatewayEnv, token: string): Promise<PanelIdentity | null> {
+  if (!token || token.length > 512) return null;
+  const cacheKey = await tokenCacheKey(token);
+  const cached = authCache.get(cacheKey);
+  if (cached && cached.expires > Date.now()) return cached.identity;
+  const base = (env.PANEL_BASE_URL ?? 'https://panel.tubot.lat').replace(/\/+$/, '');
+  let response: Response;
+  try {
+    response = await fetch(base + '/api/oauth/userinfo', {
+      headers: { Authorization: 'Bearer ' + token, Accept: 'application/json' },
+      signal: AbortSignal.timeout(10_000),
+    });
+  } catch {
+    throw httpError(503, 'PANEL_AUTH_UNAVAILABLE');
+  }
+  if (!response.ok) {
+    await response.body?.cancel();
+    return null;
+  }
+  const body = (await response.json().catch(() => null)) as Record<string, unknown> | null;
+  if (!body || typeof body.team_id !== 'string' || !body.team_id || typeof body.sub !== 'string' || !body.sub) return null;
+  const identity: PanelIdentity = {
+    userId: body.sub,
+    email: typeof body.email === 'string' ? body.email : '',
+    name: typeof body.name === 'string' ? body.name : '',
+    teamId: body.team_id,
+    teamName: typeof body.team_name === 'string' ? body.team_name : '',
+  };
+  if (authCache.size > 500) authCache.clear();
+  authCache.set(cacheKey, { identity, expires: Date.now() + 60_000 });
+  return identity;
+}
+
+export function bearerToken(request: Request): string | null {
+  const header = request.headers.get('Authorization');
+  const match = header?.match(/^Bearer\s+(.+)$/i);
+  if (match) return match[1].trim();
+  return new URL(request.url).searchParams.get('access_token');
+}
+
+export async function requireAuth(env: GatewayEnv, request: Request): Promise<PanelIdentity> {
+  const token = bearerToken(request);
+  if (!token) throw httpError(401, 'UNAUTHORIZED');
+  const identity = await verifyPanelToken(env, token);
+  if (!identity) throw httpError(401, 'UNAUTHORIZED');
+  return identity;
+}
+
+/* ---------------------------------------------------------- rate limiting */
+
+export async function checkRateLimit(env: GatewayEnv, key: string, limit: number) {
+  const windowStart = Math.floor(Date.now() / 60_000);
+  const row = await env.STATE.prepare(
+    `INSERT INTO gateway_rate_limits(rate_key, window_start, count) VALUES(?,?,1)
+     ON CONFLICT(rate_key) DO UPDATE SET
+       count = CASE WHEN window_start = excluded.window_start THEN count + 1 ELSE 1 END,
+       window_start = excluded.window_start
+     RETURNING count`
+  ).bind(key, windowStart).first<{ count: number }>();
+  if ((row?.count ?? 1) === 1) {
+    await env.STATE.prepare('DELETE FROM gateway_rate_limits WHERE window_start < ?').bind(windowStart - 60).run();
+  }
+  if ((row?.count ?? 1) > limit) throw httpError(429, 'RATE_LIMITED');
+}
+
+/* -------------------------------------------------------------- scripts */
+
+export function resolveScript(raw: unknown): CorpusSource {
+  const id = typeof raw === 'string' ? raw.trim() : '';
+  if (!id || id.length > 512 || id.includes('\\') || id.startsWith('/') || id.split('/').some((p) => p === '..' || p === '')) {
+    throw httpError(400, 'AGENT_SCRIPT_INVALID');
+  }
+  const found = SOURCES.find((s) => s.id === id);
+  if (!found) throw httpError(404, 'AGENT_SCRIPT_NOT_FOUND');
+  return found;
+}
+
+export const listScripts = () => SOURCES.map((s) => s.id);
+
+function sourceMetadata(found: CorpusSource) {
+  const metadata = Object.fromEntries(Object.entries(FILES).filter(([path]) => path === found.file || path.startsWith(found.root + '/')));
+  const localNames = new Set(Object.keys(metadata).map((path) => path.split('/').at(-1)));
+  for (const [path, content] of Object.entries(PROMPT_FILES[found.id.split('/')[0]] ?? {})) {
+    if (!localNames.has(path.split('/').at(-1))) metadata[found.root + '/_promptTemplates/' + path] = content;
+  }
+  return metadata;
+}
+
+export type ActionMode = 'auto' | 'console' | 'live';
+
+export async function compileFor(env: GatewayEnv, found: CorpusSource, requestedMode?: string) {
+  const providerKind = env.GATEWAY_PROVIDER ?? 'google';
+  if (providerKind !== 'google' && providerKind !== 'workers-ai') throw httpError(500, 'GATEWAY_PROVIDER_INVALID');
+  const bundled = found.policy ? structuredClone(found.policy) : undefined;
+  const actionMode = (requestedMode ?? (bundled ? (bundled.actionMode === 'console' ? 'console' : 'live') : 'auto')) as ActionMode;
+  if (!['auto', 'console', 'live'].includes(actionMode)) throw httpError(400, 'ACTION_MODE_INVALID');
+  const cacheKey = hash({ source: found.id, content: hash(FILES[found.file] ?? ''), actionMode, provider: providerKind });
+  const cached = await env.STATE.prepare('SELECT bundle, description FROM gateway_bundles WHERE cache_key = ?').bind(cacheKey)
+    .first<{ bundle: string; description: string }>().catch(() => null);
+  if (cached) return { bundle: JSON.parse(cached.bundle), description: JSON.parse(cached.description), actionMode };
+  let policy = bundled;
+  const description0 = await cmd(env, 'describe-source', {
+    source: found.file, metadataRoot: found.root, metadata: sourceMetadata(found),
+    policy, parseOptions, actionMode,
+  });
+  if (!description0.description) throw httpError(400, 'SOURCE_PARSE_REJECTED');
+  policy ??= description0.policy;
+  if (!policy) throw httpError(400, (description0.policyError ?? 'EXPLICIT_POLICY_REQUIRED') + ': source has no bundled policy');
+  if (actionMode === 'console') { policy.actionMode = 'console'; policy.synthetic = true; }
+  if (actionMode === 'live') { delete policy.actionMode; policy.synthetic = false; }
+  policy.budgets = { ...policy.budgets, phaseTimeoutMs: policy.budgets?.phaseTimeoutMs ?? 180_000 };
+  policy.provider = providerKind === 'google'
+    ? { ...policy.provider, kind: 'google', model: GEMINI_3_5_FLASH_LITE_MODEL }
+    : { ...policy.provider, kind: 'workers-ai' };
+  const compiled = await cmd(env, 'compile', { source: found.file, metadataRoot: found.root, metadata: sourceMetadata(found), policy, parseOptions });
+  if (!compiled.bundle) {
+    throw httpError(400, 'COMPILATION_REJECTED: ' + JSON.stringify(compiled.diagnostics?.filter((d: { severity: string }) => d.severity === 'error') ?? []));
+  }
+  await env.STATE.prepare('INSERT OR REPLACE INTO gateway_bundles(cache_key, source_id, bundle_hash, bundle, description, updated) VALUES(?,?,?,?,?,?)')
+    .bind(cacheKey, found.id, compiled.bundle.bundleHash, JSON.stringify(compiled.bundle), JSON.stringify(description0.description), Date.now()).run();
+  return { bundle: compiled.bundle, description: description0.description, actionMode };
+}
+
+/* ------------------------------------------------------------- sessions */
+
+function linkedContext(variables: Record<string, any>, supplied: unknown) {
+  assert(supplied === undefined || (supplied !== null && typeof supplied === 'object' && !Array.isArray(supplied)), 'LINKED_CONTEXT_INVALID');
+  const definitions = Object.entries(variables).filter(([, v]) => v.kind === 'linked');
+  const sources = new Set(definitions.map(([name, v]) => v.linkedTo || name));
+  const values = (supplied ?? {}) as Record<string, unknown>;
+  assert(Object.keys(values).every((name) => sources.has(name)), 'LINKED_CONTEXT_UNKNOWN');
+  const parsed: Record<string, unknown> = {};
+  for (const [name, variable] of definitions) {
+    const source = variable.linkedTo || name;
+    if (!Object.hasOwn(values, source)) {
+      if (variable.default !== undefined) { parsed[source] = variable.default; continue; }
+      throw new Error('LINKED_BINDING_OR_DEFAULT_INVALID:' + name);
+    }
+    const value = values[source];
+    if (value === null) { parsed[source] = null; continue; }
+    if (typeof value !== 'string') { parsed[source] = value; continue; }
+    if (variable.type === 'boolean') {
+      assert(value === 'true' || value === 'false', 'LINKED_CONTEXT_INVALID:' + name);
+      parsed[source] = value === 'true';
+    } else if (['number', 'integer', 'money', 'basis-points'].includes(variable.type)) {
+      const number = Number(value);
+      assert(Number.isFinite(number), 'LINKED_CONTEXT_INVALID:' + name);
+      parsed[source] = number;
+    } else if (variable.type === 'object' || variable.type.startsWith('list')) {
+      try { parsed[source] = JSON.parse(value); } catch { throw new Error('LINKED_CONTEXT_INVALID:' + name); }
+    } else parsed[source] = value;
+  }
+  return parsed;
+}
+
+const describeBundle = (bundle: any) => ({
+  source: bundle.source, actions: Object.keys(bundle.policy.actions),
+  subagents: (bundle.policy.subagents ?? []).map((s: any) => s.id),
+  topics: (bundle.policy.topics ?? []).map((t: any) => t.id),
+  actionMode: bundle.policy.actionMode, provider: bundle.policy.provider,
+});
+
+export interface GatewaySession {
+  id: string; workerSession: string; bundle: any; tenant: string; context: any; request: any; agentScript: string;
+}
+
+export async function getGatewaySession(env: GatewayEnv, identity: PanelIdentity, id: string): Promise<GatewaySession> {
+  let saved;
+  try {
+    saved = await store(env).registration(id);
+  } catch {
+    throw httpError(404, 'SESSION_NOT_FOUND');
+  }
+  if (saved.tenant !== identity.teamId) throw httpError(403, 'TENANT_FORBIDDEN');
+  const request = saved.value.request;
+  return { id, workerSession: saved.session, tenant: saved.tenant, bundle: request.bundle, context: request.context, request, agentScript: saved.value.agentScript };
+}
+
+async function snapshot(env: GatewayEnv, session: GatewaySession) {
+  const s = await store(env).load(session.tenant, session.workerSession);
+  return {
+    id: session.id, sessionId: session.workerSession, agentScript: session.agentScript,
+    bundle: describeBundle(session.bundle), ...sessionView(s, session.bundle),
+  };
+}
+
+function updateView(session: GatewaySession, result: any) {
+  const turn = result.turns?.at(-1) ?? result.initTurn;
+  const { turns, initTurn, sessionId, ...view } = result;
+  return {
+    id: session.id, sessionId: session.workerSession, agentScript: session.agentScript,
+    bundle: describeBundle(session.bundle), ...view, ...(turn ? { turn } : {}),
+    ...(turns ? { turns } : {}), ...(initTurn ? { initTurn } : {}),
+  };
+}
+
+export interface CreateSessionInput {
+  agentScript?: unknown; actionMode?: string; subject?: string; channel?: string;
+  timeZone?: string; linked?: unknown; mockWait?: boolean; initialVariables?: Record<string, unknown>;
+}
+
+export async function createSession(env: GatewayEnv, identity: PanelIdentity, input: CreateSessionInput, scriptFromHeader?: string | null) {
+  const found = resolveScript(input.agentScript ?? scriptFromHeader ?? undefined);
+  const subject = typeof input.subject === 'string' && input.subject.trim() ? input.subject.trim().slice(0, 256) : identity.userId;
+  const channel = typeof input.channel === 'string' && input.channel.trim() ? input.channel.trim().slice(0, 128) : 'curl';
+  const { bundle, description } = await compileFor(env, found, input.actionMode);
+  const context = {
+    mode: 'local-live', subject, channel,
+    timeZone: validateTimeZone(typeof input.timeZone === 'string' ? input.timeZone : 'UTC'),
+    initialVariables: input.initialVariables ?? {}, linked: linkedContext(description.variables, input.linked), promptContext: {},
+  };
+  if (bundle.parsedSource.planner) {
+    const variables = Object.fromEntries(Object.entries<any>(bundle.policy.variables).map(([n, v]) => [n, v.kind === 'linked' ? context.linked[v.linkedTo ?? n] : context.initialVariables[n] ?? v.default]));
+    await cmd(env, 'prompt-preview', { bundle, timeZone: context.timeZone, variables });
+  }
+  const request = {
+    bundle, tenant: identity.teamId, context, responseMode: 'turn',
+    actions: { mode: 'local-live', ...(bundle.policy.actionMode === 'console' ? { actionMode: 'console' } : {}) },
+  };
+  const result = await cmd(env, 'run', { ...request, resume: undefined, messages: [], ...(input.mockWait === true ? { mockWait: true } : {}) });
+  if (result.summary?.outcome === 'FAILED') throw httpError(500, 'SESSION_INIT_FAILED');
+  const id = crypto.randomUUID();
+  const session: GatewaySession = { id, workerSession: result.sessionId, bundle, tenant: identity.teamId, context, request, agentScript: found.id };
+  await store(env).register(id, identity.teamId, result.sessionId, {
+    request, agentScript: found.id, subject, channel, userId: identity.userId, createdAt: Date.now(),
+  });
+  const view = updateView(session, result);
+  return { ...view, status: 201 as const };
+}
+
+export async function runMessage(env: GatewayEnv, identity: PanelIdentity, session: GatewaySession, input: { id?: string; text: unknown; entry?: unknown; retryOf?: string }) {
+  if (typeof input.text !== 'string' || !input.text.trim() || new TextEncoder().encode(input.text).length > 16_384) throw httpError(400, 'MESSAGE_TEXT_INVALID');
+  const id = input.id ?? crypto.randomUUID();
+  if (typeof id !== 'string' || !id.length || id.length > 256) throw httpError(400, 'MESSAGE_ID_INVALID');
+  let entry: Record<string, unknown> | undefined;
+  if (input.entry !== undefined) {
+    const e = input.entry as Record<string, unknown>;
+    if (!e || typeof e !== 'object' || !['workflow', 'action'].includes(String(e.kind)) || typeof e.target !== 'string' || !e.target) throw httpError(400, 'MESSAGE_ENTRY_INVALID');
+    entry = { kind: e.kind, target: e.target, inputs: (e.inputs as Record<string, unknown>) ?? {} };
+  }
+  const result = await cmd(env, 'run', {
+    ...session.request, resume: session.workerSession,
+    messages: [{ id, text: input.text, ...(entry ? { entry } : {}), ...(input.retryOf ? { retryOf: input.retryOf } : {}) }],
+  });
+  return updateView(session, result);
+}
+
+export async function continueStub(env: GatewayEnv, identity: PanelIdentity, session: GatewaySession, input: { pendingId: unknown; output?: unknown }) {
+  if (typeof input.pendingId !== 'string' || !input.pendingId) throw httpError(400, 'CONTINUATION_REQUIRED');
+  const result = await cmd(env, 'continue', {
+    ...session.request, resume: session.workerSession, pendingId: input.pendingId,
+    ...(Object.hasOwn(input, 'output') ? { output: input.output } : {}),
+  });
+  return updateView(session, result);
+}
+
+export async function configureSession(env: GatewayEnv, identity: PanelIdentity, session: GatewaySession, input: Record<string, unknown>) {
+  if (!Object.keys(input).every((k) => k === 'mockWait' || k === 'allowExtraOutputKeys')) throw httpError(400, 'SESSION_PATCH_INVALID');
+  const result = await cmd(env, 'configure', { tenant: session.tenant, resume: session.workerSession, bundle: session.bundle, responseMode: 'turn', ...input });
+  return { ...(await snapshot(env, session)), ...result };
+}
+
+export async function getSnapshot(env: GatewayEnv, identity: PanelIdentity, session: GatewaySession) {
+  return snapshot(env, session);
+}
+
+export async function getTurns(env: GatewayEnv, identity: PanelIdentity, session: GatewaySession, after: number) {
+  const result = await cmd(env, 'turns', { tenant: session.tenant, resume: session.workerSession, after });
+  return { ...(await snapshot(env, session)), ...result, turns: result.turns.map((turn: any) => ({ turn })) };
+}
+
+export async function closeSession(env: GatewayEnv, identity: PanelIdentity, session: GatewaySession) {
+  await store(env).unregister(session.id);
+  return { closed: session.id };
+}
+
+export async function eraseSubject(env: GatewayEnv, identity: PanelIdentity, subject: unknown) {
+  if (typeof subject !== 'string' || !subject.trim()) throw httpError(400, 'TENANT_SUBJECT_REQUIRED');
+  return cmd(env, 'erase-subject', { tenant: identity.teamId, subject: subject.trim() });
+}
+
+export async function deliverEvent(env: GatewayEnv, identity: PanelIdentity, input: { agentScript?: unknown; subject?: string; channel?: string; event: unknown; trigger?: string; linked?: unknown }) {
+  const found = resolveScript(input.agentScript);
+  const { bundle, description } = await compileFor(env, found);
+  const context = {
+    mode: 'local-live',
+    subject: typeof input.subject === 'string' && input.subject.trim() ? input.subject.trim().slice(0, 256) : identity.userId,
+    channel: typeof input.channel === 'string' && input.channel.trim() ? input.channel.trim().slice(0, 128) : 'curl',
+    timeZone: 'UTC', initialVariables: {}, linked: linkedContext(description.variables, input.linked), promptContext: {},
+  };
+  const result = await cmd(env, 'event', { bundle, tenant: identity.teamId, context, event: input.event, ...(input.trigger ? { trigger: input.trigger } : {}) });
+  return { matched: result.matched, deliveries: result.deliveries.map((d: any) => ({ trigger: d.trigger, turn: d.turn })) };
+}
+
+/* ------------------------------------------------------------- channels */
+
+const b64 = (bytes: Uint8Array) => Buffer.from(bytes).toString('base64');
+const unb64 = (text: string) => new Uint8Array(Buffer.from(text, 'base64'));
+
+async function channelSecretKey(env: GatewayEnv) {
+  return crypto.subtle.importKey('raw', Buffer.from(stateKey(env), 'hex'), 'AES-GCM', false, ['encrypt', 'decrypt']);
+}
+
+async function encryptChannelSecret(env: GatewayEnv, secret: string) {
+  const iv = crypto.getRandomValues(new Uint8Array(12));
+  const ct = await crypto.subtle.encrypt({ name: 'AES-GCM', iv, additionalData: new TextEncoder().encode('gateway-channel-secret') }, await channelSecretKey(env), new TextEncoder().encode(secret));
+  return b64(iv) + '.' + b64(new Uint8Array(ct));
+}
+
+async function decryptChannelSecret(env: GatewayEnv, ciphertext: string) {
+  const [iv, body] = ciphertext.split('.');
+  const plain = await crypto.subtle.decrypt({ name: 'AES-GCM', iv: unb64(iv), additionalData: new TextEncoder().encode('gateway-channel-secret') }, await channelSecretKey(env), unb64(body));
+  return new TextDecoder().decode(plain);
+}
+
+export interface ChannelRow {
+  id: string; tenant: string; name: string; agent_script: string; action_mode: string;
+  default_subject: string; callback_url: string | null; secret_ciphertext: string; cron_enabled: number;
+}
+
+const getChannelById = (env: GatewayEnv, id: string) =>
+  env.STATE.prepare('SELECT * FROM gateway_channels WHERE id = ?').bind(id).first<ChannelRow>();
+
+export async function createChannel(env: GatewayEnv, identity: PanelIdentity, input: {
+  channel?: unknown; agentScript?: unknown; actionMode?: string; callbackUrl?: unknown; subject?: unknown; webhookSecret?: unknown;
+}) {
+  const name = typeof input.channel === 'string' ? input.channel.trim() : '';
+  if (!/^[A-Za-z0-9_-]{1,64}$/.test(name)) throw httpError(400, 'CHANNEL_NAME_INVALID');
+  const found = resolveScript(input.agentScript);
+  let callbackUrl: string | null = null;
+  if (input.callbackUrl !== undefined && input.callbackUrl !== null && input.callbackUrl !== '') {
+    if (typeof input.callbackUrl !== 'string') throw httpError(400, 'CALLBACK_URL_INVALID');
+    let url: URL;
+    try { url = new URL(input.callbackUrl); } catch { throw httpError(400, 'CALLBACK_URL_INVALID'); }
+    const local = ['127.0.0.1', 'localhost', '[::1]'].includes(url.hostname);
+    if (url.protocol !== 'https:' && !(url.protocol === 'http:' && local)) throw httpError(400, 'CALLBACK_URL_INVALID');
+    callbackUrl = url.toString();
+  }
+  let secret: string; let generated = false;
+  if (input.webhookSecret !== undefined) {
+    if (typeof input.webhookSecret !== 'string' || input.webhookSecret.length < 32) throw httpError(400, 'WEBHOOK_SECRET_TOO_SHORT');
+    secret = input.webhookSecret;
+  } else {
+    secret = [...crypto.getRandomValues(new Uint8Array(24))].map((b) => b.toString(16).padStart(2, '0')).join('');
+    generated = true;
+  }
+  const { bundle } = await compileFor(env, found, input.actionMode);
+  const cronEnabled = Object.values<any>(bundle.nativeProgram?.triggers ?? {}).some((t) => t.schedule) ? 1 : 0;
+  const id = crypto.randomUUID();
+  try {
+    await env.STATE.prepare('INSERT INTO gateway_channels(id, tenant, name, agent_script, action_mode, default_subject, callback_url, secret_ciphertext, cron_enabled, created) VALUES(?,?,?,?,?,?,?,?,?,?)')
+      .bind(id, identity.teamId, name, found.id, bundle.policy.actionMode === 'console' ? 'console' : 'live',
+        typeof input.subject === 'string' && input.subject.trim() ? input.subject.trim().slice(0, 256) : identity.userId,
+        callbackUrl, await encryptChannelSecret(env, secret), cronEnabled, Date.now()).run();
+  } catch {
+    throw httpError(409, 'CHANNEL_EXISTS');
+  }
+  return {
+    id, channel: name, agentScript: found.id, cronEnabled: cronEnabled === 1,
+    webhookPath: '/v1/webhooks/' + id,
+    ...(generated ? { webhookSecret: secret } : { webhookSecretProvided: true }),
+  };
+}
+
+export async function listChannels(env: GatewayEnv, identity: PanelIdentity) {
+  const rows = await env.STATE.prepare('SELECT id, name, agent_script, action_mode, default_subject, callback_url, cron_enabled, created FROM gateway_channels WHERE tenant = ? ORDER BY created')
+    .bind(identity.teamId).all<Record<string, unknown>>();
+  return rows.results.map((row) => ({ ...row, webhookPath: '/v1/webhooks/' + row.id }));
+}
+
+export async function deleteChannel(env: GatewayEnv, identity: PanelIdentity, id: string) {
+  const result = await env.STATE.prepare('DELETE FROM gateway_channels WHERE id = ? AND tenant = ?').bind(id, identity.teamId).run();
+  if (!result.meta.changes) throw httpError(404, 'CHANNEL_NOT_FOUND');
+  await env.STATE.prepare('DELETE FROM gateway_conversations WHERE channel_id = ? AND tenant = ?').bind(id, identity.teamId).run();
+  return { deleted: id };
+}
+
+/* ------------------------------------------------------------- realtime */
+
+export async function publishSessionEvent(env: GatewayEnv, gatewaySessionId: string, payload: Record<string, unknown>) {
+  const stub = env.SESSION_ROOM.getByName(gatewaySessionId);
+  const response = await stub.fetch('https://session-room/publish', {
+    method: 'POST', headers: { 'Content-Type': 'application/json', 'X-Gateway-Publish': '1' },
+    body: JSON.stringify(payload),
+  });
+  if (!response.ok) throw new Error('REALTIME_PUBLISH_FAILED_' + response.status);
+}
+
+/* ------------------------------------------------------------- webhooks */
+
+const hmacHex = (secret: string, data: string) =>
+  createHmac('sha256', secret).update(data).digest('hex');
+
+export async function verifyWebhook(env: GatewayEnv, channelId: string, request: Request, rawBody: string) {
+  const channel = await getChannelById(env, channelId);
+  if (!channel) throw httpError(404, 'CHANNEL_NOT_FOUND');
+  const timestamp = request.headers.get('X-Webhook-Timestamp') ?? '';
+  const signature = (request.headers.get('X-Webhook-Signature') ?? '').replace(/^sha256=/, '');
+  const ts = Number(timestamp);
+  if (!Number.isFinite(ts) || Math.abs(Date.now() / 1000 - ts) > 300 || !/^[a-f0-9]{64}$/i.test(signature)) throw httpError(401, 'WEBHOOK_SIGNATURE_INVALID');
+  const secret = await decryptChannelSecret(env, channel.secret_ciphertext);
+  const expected = hmacHex(secret, timestamp + '.' + rawBody);
+  const a = Buffer.from(signature); const b = Buffer.from(expected);
+  if (a.length !== b.length || !timingSafeEqual(a, b)) throw httpError(401, 'WEBHOOK_SIGNATURE_INVALID');
+  return { channel, secret };
+}
+
+export interface WebhookEvent { id: string; type: string; occurredAt: string; payload: Record<string, unknown>; subject?: string }
+
+export async function acceptWebhook(env: GatewayEnv, channel: ChannelRow, event: WebhookEvent) {
+  const inserted = await env.STATE.prepare('INSERT INTO gateway_webhook_events(tenant, channel_id, event_id, status, created, updated) VALUES(?,?,?,?,?,?) ON CONFLICT(tenant, channel_id, event_id) DO NOTHING')
+    .bind(channel.tenant, channel.id, event.id, 'QUEUED', Date.now(), Date.now()).run();
+  if (!inserted.meta.changes) return { duplicate: true as const };
+  try {
+    await env.GATEWAY_QUEUE.send({ kind: 'webhook', tenant: channel.tenant, channelId: channel.id, event });
+  } catch {
+    await env.STATE.prepare("UPDATE gateway_webhook_events SET status = 'FAILED', updated = ? WHERE tenant = ? AND channel_id = ? AND event_id = ?")
+      .bind(Date.now(), channel.tenant, channel.id, event.id).run();
+    throw httpError(500, 'WEBHOOK_ENQUEUE_FAILED');
+  }
+  return { queued: true as const, eventId: event.id };
+}
+
+async function conversationSession(env: GatewayEnv, identity: PanelIdentity, channel: ChannelRow, subject: string) {
+  const existing = await env.STATE.prepare('SELECT gateway_session_id FROM gateway_conversations WHERE tenant = ? AND channel_id = ? AND subject = ?')
+    .bind(channel.tenant, channel.id, subject).first<{ gateway_session_id: string }>();
+  if (existing) return getGatewaySession(env, identity, existing.gateway_session_id);
+  const created = await createSession(env, identity, {
+    agentScript: channel.agent_script, actionMode: channel.action_mode, subject, channel: channel.name,
+  });
+  await env.STATE.prepare('INSERT INTO gateway_conversations(tenant, channel_id, subject, gateway_session_id, worker_session, created, updated) VALUES(?,?,?,?,?,?,?)')
+    .bind(channel.tenant, channel.id, subject, created.id, created.sessionId, Date.now(), Date.now()).run();
+  return getGatewaySession(env, identity, created.id);
+}
+
+async function sendCallback(env: GatewayEnv, channel: ChannelRow, secret: string, bodyValue: Record<string, unknown>, idempotencySeed: string) {
+  if (!channel.callback_url) return;
+  const body = JSON.stringify(bodyValue);
+  const timestamp = String(Math.floor(Date.now() / 1000));
+  const response = await fetch(channel.callback_url, {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json', 'X-Webhook-Timestamp': timestamp,
+      'X-Webhook-Signature': 'sha256=' + hmacHex(secret, timestamp + '.' + body),
+      'Idempotency-Key': 'sha256:' + hash(idempotencySeed).slice('sha256:'.length),
+    },
+    body, signal: AbortSignal.timeout(15_000), redirect: 'manual',
+  });
+  if (!response.ok) {
+    await response.body?.cancel();
+    throw new Error('CALLBACK_HTTP_' + response.status);
+  }
+}
+
+const turnReply = (view: any) => view?.turn?.turnOutput?.conversationalText ?? view?.turn?.reply ?? null;
+
+export async function processWebhook(env: GatewayEnv, message: { tenant: string; channelId: string; event: WebhookEvent }) {
+  const channel = await getChannelById(env, message.channelId);
+  if (!channel || channel.tenant !== message.tenant) throw httpError(404, 'CHANNEL_NOT_FOUND');
+  const secret = await decryptChannelSecret(env, channel.secret_ciphertext);
+  const identity: PanelIdentity = { userId: channel.default_subject, email: '', name: '', teamId: channel.tenant, teamName: '' };
+  const setStatus = (status: string, result?: unknown) => env.STATE.prepare('UPDATE gateway_webhook_events SET status = ?, result = ?, updated = ? WHERE tenant = ? AND channel_id = ? AND event_id = ?')
+    .bind(status, result === undefined ? null : JSON.stringify(result), Date.now(), channel.tenant, channel.id, message.event.id).run();
+  await setStatus('PROCESSING');
+  try {
+    const payload = message.event.payload ?? {};
+    const subject = (typeof message.event.subject === 'string' && message.event.subject.trim()) || (typeof payload.subject === 'string' && payload.subject.trim()) || channel.default_subject;
+    const session = await conversationSession(env, identity, channel, subject.slice(0, 256));
+    let view: any; let status: string;
+    const continuation = payload.continuation as Record<string, unknown> | undefined;
+    if (continuation && typeof continuation.pendingId === 'string') {
+      view = await continueStub(env, identity, session, { pendingId: continuation.pendingId, output: continuation.output });
+      status = view.sessionStatus;
+    } else if (typeof payload.text === 'string' && payload.text.trim()) {
+      view = await runMessage(env, identity, session, { id: message.event.id, text: payload.text });
+      status = view.sessionStatus;
+    } else {
+      const { bundle } = await compileFor(env, resolveScript(channel.agent_script), channel.action_mode);
+      const result = await cmd(env, 'event', {
+        bundle, tenant: channel.tenant,
+        context: session.context,
+        event: { id: message.event.id, type: message.event.type, occurredAt: message.event.occurredAt, payload },
+      });
+      status = result.matched ? 'DELIVERED' : 'IGNORED';
+      view = { sessionStatus: status, turn: result.deliveries?.[0]?.turn ?? null, deliveries: result.deliveries?.map((d: any) => ({ trigger: d.trigger })) };
+    }
+    await publishSessionEvent(env, session.id, {
+      type: 'turn', source: 'webhook', eventId: message.event.id, sessionId: session.id,
+      sessionStatus: status, turn: view.turn ?? null,
+    }).catch((e) => console.error(JSON.stringify({ level: 'error', event: 'realtime_publish_failed', error: String(e) })));
+    await sendCallback(env, channel, secret, {
+      eventId: message.event.id, channel: channel.name, sessionId: session.id,
+      status, reply: turnReply(view), pendingAction: view.pendingAction ?? null,
+    }, message.event.id + ':' + session.id);
+    await setStatus('PROCESSED', { sessionId: session.id, sessionStatus: status });
+  } catch (e) {
+    await setStatus('FAILED', { error: (e as Error).message }).catch(() => {});
+    throw e;
+  }
+}
+
+export async function processCron(env: GatewayEnv, message: { tenant: string; channelId: string }) {
+  const channel = await getChannelById(env, message.channelId);
+  if (!channel || channel.tenant !== message.tenant || !channel.cron_enabled) return;
+  const secret = await decryptChannelSecret(env, channel.secret_ciphertext);
+  const identity: PanelIdentity = { userId: channel.default_subject, email: '', name: '', teamId: channel.tenant, teamName: '' };
+  const conversations = await env.STATE.prepare('SELECT gateway_session_id FROM gateway_conversations WHERE tenant = ? AND channel_id = ?')
+    .bind(channel.tenant, channel.id).all<{ gateway_session_id: string }>();
+  for (const row of conversations.results) {
+    const session = await getGatewaySession(env, identity, row.gateway_session_id);
+    const result = await cmd(env, 'cron', { bundle: session.bundle, tenant: channel.tenant, context: session.context, inputs: {} });
+    for (const delivery of result.deliveries ?? []) {
+      await publishSessionEvent(env, session.id, { type: 'turn', source: 'cron', sessionId: session.id, turn: delivery.turn }).catch(() => {});
+      await sendCallback(env, channel, secret, {
+        channel: channel.name, sessionId: session.id, status: delivery.turn?.failure ? 'FAILURE' : 'DELIVERED',
+        trigger: delivery.trigger, reply: delivery.turn?.turnOutput?.conversationalText ?? null,
+      }, 'cron:' + delivery.trigger + ':' + session.id + ':' + Math.floor(Date.now() / 60_000));
+    }
+  }
+}
+
+export async function enqueueCronChannels(env: GatewayEnv) {
+  const rows = await env.STATE.prepare('SELECT id, tenant FROM gateway_channels WHERE cron_enabled = 1 LIMIT 100').all<{ id: string; tenant: string }>();
+  for (const row of rows.results) await env.GATEWAY_QUEUE.send({ kind: 'cron', tenant: row.tenant, channelId: row.id });
+  return rows.results.length;
+}
+

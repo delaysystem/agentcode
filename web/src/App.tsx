@@ -7,6 +7,8 @@ import type { CreateSessionInput } from '../contracts';
 export default function App() {
   const [sources]=createResource(listSources);
   const [source,setSource]=createSignal(''),[customSource,setCustomSource]=createSignal('');
+  const [sourceFilter,setSourceFilter]=createSignal('');
+  const visibleSources=()=>{const query=sourceFilter().trim().toLowerCase(),list=sources()?.sources??[];return query?list.filter(s=>s.toLowerCase().includes(query)):list;};
   const activeSource=()=>customSource().trim()||source();
   const [sourceSetup]=createResource(activeSource,id=>id?getSourceSetup(id):Promise.resolve({source:'',linkedVariables:[]}));
   const [linkedValues,setLinkedValues]=createSignal<Record<string,string>>({}),[emptyLinked,setEmptyLinked]=createSignal<Record<string,boolean>>({});
@@ -19,6 +21,7 @@ export default function App() {
   let scrollBox:HTMLDivElement|undefined,messageInput:HTMLInputElement|undefined,customSourceInput:HTMLInputElement|undefined;
   let previousSource='';
   createEffect(()=>{const list=sources()?.sources??[];if(list.length && !source())setSource(list[0]);});
+  createEffect(()=>{const list=visibleSources();if(list.length && source() && !list.includes(source()))setSource(list[0]);});
   createEffect(()=>{const current=activeSource();if(current!==previousSource){previousSource=current;setLinkedValues({});setEmptyLinked({});}});
   createEffect(()=>{turns();if(follow()&&scrollBox)scrollBox.scrollTop=scrollBox.scrollHeight;});
   createEffect(()=>{
@@ -87,9 +90,12 @@ export default function App() {
           </div>
         </Show>
         <Show when={error() && !isTransportError(error())}><div class="alert bad">{friendlyError(error())} <code>{error()}</code><button class="btn" disabled={busy()} onClick={() => { void editSetup(); }}>Edit setup</button></div></Show>
+        <label>Filter sources ({visibleSources().length} of {sources()?.sources.length ?? 0})
+          <input class="textin" aria-label="Filter sources" value={sourceFilter()} onInput={e => setSourceFilter(e.currentTarget.value)} placeholder="Type to filter, e.g. yes.agent" disabled={starting()} />
+        </label>
         <label>Agent source
           <select aria-label="Agent source" value={source()} onChange={e => setSource(e.currentTarget.value)} disabled={starting()}>
-            <For each={sources()?.sources ?? []}>{s => <option value={s}>{s}</option>}</For>
+            <For each={visibleSources()}>{s => <option value={s}>{s}</option>}</For>
           </select>
         </label>
         <label>Custom source path (overrides selection)

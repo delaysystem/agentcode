@@ -1,6 +1,6 @@
 import { createSignal, onCleanup, onMount } from 'solid-js';
 import { createStore, reconcile } from 'solid-js/store';
-import { closeSession, continueSession as continueAction, createSession, getTurns, patchSession, sendMessage } from './api';
+import { closeSession, continueSession as continueAction, createSession, getTurns, isTransportError, patchSession, sendMessage } from './api';
 import type { CreateSessionInput, SessionSnapshot, SessionUpdate, TurnEntry, TurnsPage } from '../contracts';
 
 export function useSession() {
@@ -36,8 +36,18 @@ export function useSession() {
       const current=session();if(!current)return;
       if(current.pendingAction)throw new Error('SESSION_AWAITING_INPUT: complete the pending request to continue.');
       const text=input().trim();if(!text)return;
-      const result=await sendMessage(current.id,{id:crypto.randomUUID(),text});if(seq!==generation)return;
-      apply(result);setInput(result.turn?.failure?text:'');
+      try {
+        const result=await sendMessage(current.id,{id:crypto.randomUUID(),text});if(seq!==generation)return;
+        apply(result);setInput(result.turn?.failure?text:'');
+      } catch(e) {
+        const message=e instanceof Error?e.message:String(e);
+        if(!isTransportError(message))throw e;
+        try {
+          const refreshed=await getTurns(current.id);if(seq!==generation)return;
+          apply(refreshed);setInput(text);
+          setNotice(refreshed.pendingAction?'Connection dropped during send. Session refreshed — complete the pending action to continue.':'Connection dropped during send. Session refreshed — resend if your message is missing.');
+        } catch { throw e; }
+      }
     });
   };
   const continueSession=async()=>{
@@ -58,9 +68,18 @@ export function useSession() {
   const continueWithOutput=(outputs:unknown)=>run('continuing',async seq=>{
     const current=session();if(!current)return;
     const pending=current.pendingAction;if(!pending)return;
-    const result=await continueAction(current.id,pending.id,outputs);if(seq!==generation)return;
-    const next=result.pendingAction,fields=next?.kind==='context'&&Array.isArray(next.arguments.fields)?next.arguments.fields.join(', '):'';
-    apply(result);setNotice(next?(fields?'Waiting for prompt variables: '+fields+'.':'Waiting for output from '+(next.target??next.action)+'.'):'Output accepted and the agent continued.');
+    try {
+      const result=await continueAction(current.id,pending.id,outputs);if(seq!==generation)return;
+      const next=result.pendingAction,fields=next?.kind==='context'&&Array.isArray(next.arguments.fields)?next.arguments.fields.join(', '):'';
+      apply(result);setNotice(next?(fields?'Waiting for prompt variables: '+fields+'.':'Waiting for output from '+(next.target??next.action)+'.'):'Output accepted and the agent continued.');
+    } catch(e) {
+      const message=e instanceof Error?e.message:String(e);
+      if(!isTransportError(message))throw e;
+      try {
+        const refreshed=await getTurns(current.id);if(seq!==generation)return;
+        apply(refreshed);setNotice(refreshed.pendingAction?'Connection dropped while submitting output. Session refreshed — resubmit if the action is still pending.':'Connection dropped while submitting output. The output landed — session refreshed.');
+      } catch { throw e; }
+    }
   });
   const flipExtraOutputKeys=(allowExtraOutputKeys:boolean)=>run('settings',async seq=>{
     const current=session();if(!current)return;

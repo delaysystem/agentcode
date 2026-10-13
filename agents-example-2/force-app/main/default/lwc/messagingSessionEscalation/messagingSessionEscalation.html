@@ -1,0 +1,171 @@
+<template>
+    <article class="slds-card slds-box slds-theme_default slds-m-bottom_small escalation-card">
+        <!-- Header -->
+        <div class="slds-card__header slds-grid">
+            <header class="slds-media slds-media_center slds-has-flexi-truncate">
+                <div class="slds-media__figure">
+                    <lightning-icon icon-name="standard:bot" size="small" alternative-text="AI Agent"></lightning-icon>
+                </div>
+                <div class="slds-media__body">
+                    <h2 class="slds-card__header-title">
+                        <span class="slds-truncate font-bold text-sm">Agentforce &amp; Omni-Channel Control</span>
+                    </h2>
+                </div>
+            </header>
+            <div class="slds-no-flex">
+                <lightning-button-icon icon-name="utility:refresh" alternative-text="Refresh" onclick={handleRefresh} size="small"></lightning-button-icon>
+            </div>
+        </div>
+
+        <div class="slds-card__body slds-card__body_inner">
+            <lightning-spinner if:true={isLoading} alternative-text="Loading..." size="small"></lightning-spinner>
+
+            <!-- Metadata Pills -->
+            <div class="slds-grid slds-wrap slds-m-bottom_small gap-1">
+                <div class="slds-col slds-size_1-of-1 slds-m-bottom_xx-small">
+                    <span class="slds-badge slds-theme_shade text-xs font-mono">
+                        Session: {sessionName}
+                    </span>
+                    <span class="slds-badge slds-theme_alt-inverse slds-m-left_xx-small text-xs">
+                        Agent: {agentName}
+                    </span>
+                    <span class="slds-badge slds-theme_default slds-m-left_xx-small text-xs text-gray-500">
+                        {deploymentName}
+                    </span>
+                </div>
+            </div>
+
+            <!-- STATE 1: AI Handled & Queue Suppressed -->
+            <template if:true={isAiSuppressed}>
+                <div class="slds-box slds-theme_info slds-m-bottom_small p-3">
+                    <div class="slds-grid slds-grid_vertical-align-center">
+                        <lightning-icon icon-name="utility:shield" size="x-small" class="slds-m-right_x-small slds-icon-text-inverse"></lightning-icon>
+                        <div class="text-xs font-semibold text-white">
+                            AI Handled (Omni-Channel Queue Suppressed)
+                        </div>
+                    </div>
+                    <p class="text-xs text-white slds-m-top_xx-small opacity-90">
+                        This session is handled autonomously by <strong>{agentName}</strong>. Human agents in Omni-Channel will not see this session until escalated.
+                    </p>
+                </div>
+
+                <!-- Action Buttons -->
+                <div class="slds-grid slds-grid_vertical-align-center slds-wrap gap-2 slds-m-top_x-small">
+                    <lightning-button 
+                        variant="brand" 
+                        label="Escalate to Human Agent" 
+                        icon-name="utility:forward_up" 
+                        onclick={handleOpenEscalateModal}
+                        class="slds-m-right_x-small">
+                    </lightning-button>
+                    <lightning-button 
+                        variant="neutral" 
+                        label="Evaluate with Hermes 2 Pro" 
+                        icon-name="utility:einstein" 
+                        onclick={handleEvaluateHermes}>
+                    </lightning-button>
+                </div>
+            </template>
+
+            <!-- STATE 2: Escalated to Human Queue -->
+            <template if:true={isEscalated}>
+                <div class="slds-box slds-theme_success slds-m-bottom_small p-3">
+                    <div class="slds-grid slds-grid_vertical-align-center">
+                        <lightning-icon icon-name="utility:success" size="x-small" class="slds-m-right_x-small slds-icon-text-inverse"></lightning-icon>
+                        <div class="text-xs font-semibold text-white">
+                            Escalated to Human Omni-Channel Queue
+                        </div>
+                    </div>
+                    <div class="text-xs text-white slds-m-top_x-small space-y-1">
+                        <div><strong>Escalated By:</strong> {escalatedBy}</div>
+                        <div><strong>Reason:</strong> {escalationReason}</div>
+                        <div if:true={escalatedAt}><strong>Time:</strong> {escalatedAt}</div>
+                    </div>
+                    <p class="text-xs text-white slds-m-top_x-small opacity-90">
+                        Omni-Channel routing is active. Work item has been dispatched to human agents in Chat Queue.
+                    </p>
+                </div>
+            </template>
+
+            <!-- Hermes 2 Pro AI Evaluation Card -->
+            <template if:true={hermesResult}>
+                <div class="slds-box slds-m-top_small bg-slate-50 border border-indigo-100 p-3 rounded">
+                    <div class="slds-grid slds-grid_align-spread slds-m-bottom_xx-small">
+                        <div class="slds-grid slds-grid_vertical-align-center">
+                            <lightning-icon icon-name="utility:einstein" size="xx-small" class="slds-m-right_xx-small"></lightning-icon>
+                            <span class="font-bold text-xs text-indigo-900">Hermes 2 Pro Evaluation</span>
+                        </div>
+                        <span class="slds-badge slds-theme_shade text-xxs font-mono">{hermesResult.model}</span>
+                    </div>
+
+                    <div class="slds-m-top_xx-small text-xs">
+                        <div class="slds-grid slds-grid_align-spread slds-m-bottom_xx-small">
+                            <span class="text-gray-500">Verdict:</span>
+                            <template if:true={hermesResult.needsEscalation}>
+                                <span class="slds-badge slds-theme_error text-xs font-bold">Needs Human Escalation</span>
+                            </template>
+                            <template if:false={hermesResult.needsEscalation}>
+                                <span class="slds-badge slds-theme_success text-xs font-bold">Autonomous AI Handling Safe</span>
+                            </template>
+                        </div>
+                        <div class="slds-grid slds-grid_align-spread slds-m-bottom_xx-small">
+                            <span class="text-gray-500">Confidence:</span>
+                            <span class="font-bold text-gray-700">{hermesConfidencePercent}%</span>
+                        </div>
+                        <div if:true={hermesResult.matchedRule} class="slds-m-bottom_xx-small">
+                            <span class="text-gray-500">Matched Agentforce Rule:</span>
+                            <div class="font-medium text-gray-800 slds-p-left_x-small border-l-2 border-indigo-300">
+                                {hermesResult.matchedRule}
+                            </div>
+                        </div>
+                        <div class="slds-m-top_xx-small">
+                            <span class="text-gray-500">AI Reasoning:</span>
+                            <p class="text-gray-700 italic bg-white p-2 rounded border border-gray-200 slds-m-top_xxx-small">
+                                "{hermesResult.reason}"
+                            </p>
+                        </div>
+                    </div>
+                </div>
+            </template>
+        </div>
+
+        <!-- Manual Escalation Modal -->
+        <template if:true={showEscalateModal}>
+            <section role="dialog" tabindex="-1" class="slds-modal slds-fade-in-open slds-modal_small" aria-labelledby="modal-heading-01" aria-modal="true">
+                <div class="slds-modal__container">
+                    <header class="slds-modal__header">
+                        <button class="slds-button slds-button_icon slds-modal__close slds-button_icon-inverse" title="Close" onclick={handleCloseEscalateModal}>
+                            <lightning-icon icon-name="utility:close" alternative-text="close" variant="inverse" size="small"></lightning-icon>
+                        </button>
+                        <h2 id="modal-heading-01" class="slds-modal__title slds-hyphenate font-bold text-base">
+                            Escalate Session to Omni-Channel Human Queue
+                        </h2>
+                    </header>
+                    <div class="slds-modal__content slds-p-around_medium" id="modal-content-id-1">
+                        <p class="text-xs text-gray-600 slds-m-bottom_small">
+                            Unsuppress the Omni-Channel queue for <strong>{sessionName}</strong>. The work item will immediately be distributed to available agents in the human queue.
+                        </p>
+                        <lightning-combobox
+                            label="Escalation Category"
+                            value={selectedReasonCategory}
+                            options={reasonCategories}
+                            onchange={handleCategoryChange}
+                            class="slds-m-bottom_small">
+                        </lightning-combobox>
+                        <lightning-input 
+                            label="Escalation Notes / Specific Reason" 
+                            value={customReason} 
+                            onchange={handleReasonChange}
+                            placeholder="e.g. Customer requested a live representative for warranty verification">
+                        </lightning-input>
+                    </div>
+                    <footer class="slds-modal__footer">
+                        <lightning-button variant="neutral" label="Cancel" onclick={handleCloseEscalateModal} class="slds-m-right_x-small"></lightning-button>
+                        <lightning-button variant="brand" label="Confirm &amp; Escalate" onclick={handleConfirmEscalate}></lightning-button>
+                    </footer>
+                </div>
+            </section>
+            <div class="slds-backdrop slds-backdrop_open"></div>
+        </template>
+    </article>
+</template>

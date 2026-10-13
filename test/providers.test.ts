@@ -71,8 +71,27 @@ test('Hosted tool-choice instruction forbids repeating answered calls once resul
   const reply={kind:'reply',action:null,arguments:{},reply:'synthetic reply'};
   const withResults=await call({operation:'synthesize',context:{tools:[{id:'SyntheticAction'}],results:[{action:'SyntheticAction',actionClass:'C',status:'SUCCESS',arguments:{value:1},outputs:{value:1}}]},response:{response:reply}});
   expect(withResults.invocation.body.messages[0].content).toContain('never repeat the same call with identical arguments');
+  expect(withResults.invocation.body.messages[0].content).toContain('must account for every result');
   const withoutResults=await call({operation:'synthesize',context:{tools:[{id:'SyntheticAction'}],results:[]},response:{response:reply}});
   expect(withoutResults.invocation.body.messages[0].content).not.toContain('never repeat the same call with identical arguments');
+  expect(withoutResults.invocation.body.messages[0].content).not.toContain('must account for every result');
+});
+test('Hosted tool-choice instruction splits multi-item lookups across rounds',async()=>{
+  const reply={kind:'reply',action:null,arguments:{},reply:'synthetic reply'};
+  const withTools=await call({operation:'synthesize',context:{tools:[{id:'SyntheticAction'}]},response:{response:reply}});
+  expect(withTools.invocation.body.messages[0].content).toContain('never merge distinct names into a single argument');
+  const withoutTools=await call({operation:'synthesize',context:{},response:{response:reply}});
+  expect(withoutTools.invocation.body.messages[0].content).not.toContain('never merge distinct names into a single argument');
+});
+test('Hosted repair instruction surfaces omitted-findings repair',async()=>{
+  const reply={kind:'reply',action:null,arguments:{},reply:'synthetic reply'};
+  const result=await call({operation:'synthesize',context:{tools:[{id:'SyntheticAction'}],semanticRepair:'The previous reply omitted prior call findings. Summarize every prior call output.'},response:{response:reply}});
+  expect(result.invocation.body.messages[0].content).toContain('Summarize every prior call output');
+});
+test('Hosted repair instruction surfaces merged-argument split repair',async()=>{
+  const reply={kind:'reply',action:null,arguments:{},reply:'synthetic reply'};
+  const result=await call({operation:'synthesize',context:{tools:[{id:'SyntheticAction'}],semanticRepair:'An argument joins several items with and/or. Split it.'},response:{response:reply}});
+  expect(result.invocation.body.messages[0].content).toContain('An argument joins several items');
 });
 test('Hosted repair instruction forbids inventing arguments after ungrounded rejection',async()=>{
   const reply={kind:'reply',action:null,arguments:{},reply:'synthetic reply'};

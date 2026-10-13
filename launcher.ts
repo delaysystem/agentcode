@@ -14,6 +14,14 @@ const secret=Buffer.from(randomBytes(32)).toString('hex');
 export async function read(path:string) {const text=await readFile(path,'utf8');return path.endsWith('.json')?JSON.parse(text):YAML.parse(text,{uniqueKeys:true,maxAliasCount:0});}
 export async function write(dir:string,name:string,value:any) {await mkdir(dir,{recursive:true,mode:0o700});const path=join(dir,name);await writeFile(path,name.endsWith('.yaml')?YAML.stringify(value):JSON.stringify(value,null,2)+'\n',{mode:0o600});return path;}
 async function walk(root:string):Promise<string[]> {const result:string[]=[];for(const e of await readdir(root,{withFileTypes:true})){if(['node_modules','.git','.wrangler','.agentcode-tests'].includes(e.name))continue;const path=join(root,e.name);if(e.isDirectory())result.push(...await walk(path));else if(e.isFile())result.push(path);}return result.sort();}
+// Agent entry definitions: sources the simulator can describe or compile.
+// Suffix-driven so new exports are found without an allowlist. Referenced
+// component metadata (plugins, functions, prompt templates, bot headers,
+// bundles, local-action descriptors) resolves by reference, never as entries.
+export function isAgentSourceFile(path:string) {
+  const name=path.split('/').at(-1)??path;
+  return name.endsWith('.agent')||name.endsWith('.legacyagent')||/(^|\.)genAiPlannerBundle(-meta\.xml|\.xml)?$/.test(name)||/botVersion.*\.xml$/.test(name);
+}
 export async function metadataFiles(metadataRoot:string,source?:string) {
   const paths=(await walk(metadataRoot)).filter(p=>/\.(agent|xml|json|legacyagent|genAiPlugin|genAiFunction|botVersion|genAiPlannerBundle|genAiPromptTemplate|plugin)$/.test(p));
   const metadata=Object.fromEntries(await Promise.all(paths.map(async p=>[p,await readFile(p,'utf8')])));
@@ -93,7 +101,7 @@ async function main() {
         if(!result.bundle)throw new Error('COMPILATION_REJECTED: see '+join(out,'diagnostics.json'));
         console.log(await write(out,'bundle.json',result.bundle));
       } else {
-        const sources=Object.keys(metadata).filter(p=>p.endsWith('.agent')||p.endsWith('.legacyagent')||/genAiPlannerBundle.*\.xml$|botVersion.*\.xml$/.test(p));
+        const sources=Object.keys(metadata).filter(isAgentSourceFile);
         const result=await harness.command('corpus',{metadataRoot,metadata,sources,policy});console.log(await write(out,'corpus-report.json',result));
       }
     } else if(command==='serve') {

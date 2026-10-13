@@ -1,42 +1,68 @@
-/**
- * For more details on how to configure Wrangler, refer to:
- * https://developers.cloudflare.com/workers/wrangler/configuration/
- */
 {
 	"$schema": "node_modules/wrangler/config-schema.json",
 	"name": "agentcode",
 	"main": "src/index.ts",
+	"tsconfig": "tsconfig.gateway.json",
 	"compatibility_date": "2026-10-01",
+	"compatibility_flags": ["nodejs_compat"],
 	"observability": {
-		"enabled": true
+		"enabled": true,
+		"traces": { "enabled": true }
 	},
-	"upload_source_maps": true
-	/**
-	 * Smart Placement
-	 * https://developers.cloudflare.com/workers/configuration/smart-placement/#smart-placement
-	 */
-	// "placement": {  "mode": "smart" }
-	/**
-	 * Bindings
-	 * Bindings allow your Worker to interact with resources on the Cloudflare Developer Platform, including
-	 * databases, object storage, AI inference, real-time communication and more.
-	 * https://developers.cloudflare.com/workers/runtime-apis/bindings/
-	 */
-	/**
-	 * Environment Variables
-	 * https://developers.cloudflare.com/workers/wrangler/configuration/#environment-variables
-	 * Note: Use secrets to store sensitive data.
-	 * https://developers.cloudflare.com/workers/configuration/secrets/
-	 */
-	// "vars": {  "MY_VARIABLE": "production_value" }
-	/**
-	 * Static Assets
-	 * https://developers.cloudflare.com/workers/static-assets/binding/
-	 */
-	// "assets": {  "directory": "./public/",  "binding": "ASSETS" }
-	/**
-	 * Service Bindings (communicate between multiple Workers)
-	 * https://developers.cloudflare.com/workers/wrangler/configuration/#service-bindings
-	 */
-	// "services": [  {   "binding": "MY_SERVICE",   "service": "my-service"  } ]
+	"upload_source_maps": true,
+	"ai": { "binding": "AI", "remote": true },
+	"d1_databases": [
+		{
+			"binding": "STATE",
+			"database_name": "agentcode-gateway",
+			"database_id": "d9ddd932-84e4-48a1-a0a1-25584ea2b1b4",
+			"migrations_dir": "migrations"
+		}
+	],
+	"durable_objects": {
+		"bindings": [{ "name": "SESSION_ROOM", "class_name": "SessionRoom" }]
+	},
+	"migrations": [{ "tag": "v1", "new_sqlite_classes": ["SessionRoom"] }],
+	"queues": {
+		"producers": [{ "binding": "GATEWAY_QUEUE", "queue": "agentcode-gateway-events" }],
+		"consumers": [
+			{ "queue": "agentcode-gateway-events", "max_batch_size": 10, "max_retries": 3, "dead_letter_queue": "agentcode-gateway-dlq" },
+			{ "queue": "agentcode-gateway-dlq", "max_batch_size": 10, "max_retries": 1 }
+		]
+	},
+	"triggers": { "crons": ["* * * * *"] },
+	"vars": {
+		"PANEL_BASE_URL": "https://panel.tubot.lat",
+		"GATEWAY_PROVIDER": "google"
+	},
+	"env": {
+		"staging": {
+			"name": "agentcode-gateway-staging",
+			"ai": { "binding": "AI", "remote": true },
+			"d1_databases": [
+				{
+					"binding": "STATE",
+					"database_name": "agentcode-gateway-staging",
+					"database_id": "411122ef-4a99-4a0a-ba99-c15d7acffe27",
+					"migrations_dir": "migrations"
+				}
+			],
+			"durable_objects": {
+				"bindings": [{ "name": "SESSION_ROOM", "class_name": "SessionRoom" }]
+			},
+			"migrations": [{ "tag": "v1", "new_sqlite_classes": ["SessionRoom"] }],
+			"queues": {
+				"producers": [{ "binding": "GATEWAY_QUEUE", "queue": "agentcode-gateway-events-staging" }],
+				"consumers": [
+					{ "queue": "agentcode-gateway-events-staging", "max_batch_size": 10, "max_retries": 3, "dead_letter_queue": "agentcode-gateway-dlq-staging" },
+					{ "queue": "agentcode-gateway-dlq-staging", "max_batch_size": 10, "max_retries": 1 }
+				]
+			},
+			"triggers": { "crons": ["* * * * *"] },
+			"vars": {
+				"PANEL_BASE_URL": "https://tubot-new-panel-staging.emalteaproductions.workers.dev",
+				"GATEWAY_PROVIDER": "google"
+			}
+		}
+	}
 }

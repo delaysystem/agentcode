@@ -1,0 +1,8 @@
+/* Strictly scoped CSS: Only targets linkIconContainer inside rich link panels */
+.conversation-link-message__panel .linkIconContainer,
+.conversation-link-message__panel .defaultLinkImage .linkIconContainer {
+    display: none !important;
+    width: 0 !important;
+    height: 0 !important;
+    visibility: hidden !important;
+}

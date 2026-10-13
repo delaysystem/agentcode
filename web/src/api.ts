@@ -2,15 +2,15 @@ import type { CreateSessionInput, SessionPatch, SessionSnapshot, SessionUpdate, 
 export const isTransportError = (message:string) => message.startsWith('BACKEND_UNREACHABLE') || message.startsWith('BACKEND_TRUNCATED');
 export function friendlyError(message:string) {
   if(isTransportError(message))return 'The browser could not reach the worker.';
-  if(message.startsWith('SESSION_AWAITING_INPUT'))return 'Complete the pending action above before continuing.';
+  if(message.startsWith('SESSION_AWAITING_INPUT')||message.startsWith('SESSION_AWAITING_STUB'))return 'Complete the pending action above before continuing.';
   if(message.startsWith('ACTION_MOCK_OUTPUT_SCHEMA_INVALID'))return 'That result does not match the required fields. Review the required fields.';
   if(message.startsWith('INVALID_JSON')||message.startsWith('REQUEST_BODY_INVALID'))return 'The submitted values are invalid.';
   return "The worker couldn't complete this request.";
 }
-export async function api<T>(path: string, init?: RequestInit):Promise<T> {
+export async function api<T>(path: string, init?: RequestInit, timeoutMs = 240000):Promise<T> {
   let response: Response;
   try {
-    response = await fetch(path, { ...init, headers: { 'Content-Type': 'application/json', ...(init?.headers ?? {}) } });
+    response = await fetch(path, { ...init, signal: AbortSignal.timeout(timeoutMs), headers: { 'Content-Type': 'application/json', ...(init?.headers ?? {}) } });
   } catch {
     throw new Error('BACKEND_UNREACHABLE:' + path);
   }

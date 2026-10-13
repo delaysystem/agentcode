@@ -1,0 +1,37 @@
+// Gateway environment: generated bindings (worker-configuration.d.ts) plus
+// secrets and operator settings that are never committed to wrangler.jsonc.
+export interface GatewaySecrets {
+  /** 32-byte hex key encrypting all session content at rest (Wrangler secret). */
+  AGENTCODE_STATE_KEY?: string;
+  /** Fallback name accepted for the same key. */
+  STATE_ENCRYPTION_KEY?: string;
+  /** Google AI Studio key used through the AI Gateway binding (secret). */
+  GOOGLE_API_KEY?: string;
+  CLOUDFLARE_AI_GATEWAY_ID?: string;
+  GATEWAY_RATE_LIMIT_PER_MIN?: string;
+}
+
+export type GatewayEnv = Env & GatewaySecrets;
+
+export interface PanelIdentity {
+  userId: string;
+  email: string;
+  name: string;
+  teamId: string;
+  teamName: string;
+}
+
+export interface GatewayQueueMessage {
+  kind: 'webhook' | 'cron';
+  tenant: string;
+  channelId: string;
+  event?: { id: string; type: string; occurredAt: string; payload: Record<string, unknown>; subject?: string };
+}
+
+export class HttpError extends Error {
+  constructor(readonly status: number, code: string) {
+    super(code);
+  }
+}
+
+export const httpError = (status: number, code: string) => new HttpError(status, code);
