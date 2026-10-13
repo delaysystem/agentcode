@@ -31,6 +31,14 @@
 		]
 	},
 	"triggers": { "crons": ["* * * * *"] },
+	// Prod API origin. Staging must never inherit this: it declares "routes": []
+	// below, so a staging deploy can never steal the domain.
+	"routes": [
+		{
+			"pattern": "ai.tubot.lat",
+			"custom_domain": true
+		}
+	],
 	"vars": {
 		"PANEL_BASE_URL": "https://panel.tubot.lat",
 		"GATEWAY_PROVIDER": "google"
@@ -59,6 +67,9 @@
 				]
 			},
 			"triggers": { "crons": ["* * * * *"] },
+			// Explicitly no routes: overrides (never inherits) the top-level
+			// ai.tubot.lat custom domain, which is production-only.
+			"routes": [],
 			"vars": {
 				"PANEL_BASE_URL": "https://tubot-new-panel-staging.emalteaproductions.workers.dev",
 				"GATEWAY_PROVIDER": "google"
