@@ -443,8 +443,10 @@ export class Runtime {
           if(allowed && (tool.kind!=='action' || gate.availableActions.includes(tool.action!)))tools.push({id:tool.id,sourceAction:tool.action??null,description:tool.description,kind:tool.kind,inputs:tool.action?this.action(tool.action).inputs:tool.kind==='workflow'?this.bundle.nativeProgram!.workflows[tool.target!].inputs:tool.kind==='connected'?this.bundle.nativeProgram!.connected[tool.target!].inputs:{},bindings:tool.bindings});
         }
         const saving=s.working?.turn?.callSaving!==false;
-        if(saving&&moves===0&&round===0){
-          const target=resolveRouterBypass({tools:native.tools,subagents:this.bundle.policy.subagents,candidates:s.working?.turn?.phases?.phase2_joint_inference?.topicCandidates});
+        if(saving&&moves===0&&round===0&&native.tools.length&&native.tools.every(tool=>tool.kind==='transition')){
+          const allowed=[];
+          for(const tool of native.tools)if(!tool.condition||(await this.eval(tool.condition.cel,s)).celOutcome==='TRUE')allowed.push(tool);
+          const target=resolveRouterBypass({tools:allowed,subagents:this.bundle.policy.subagents,candidates:s.working?.turn?.phases?.phase2_joint_inference?.topicCandidates});
           if(target){const hop:any={round,activeSubagent:s.activeSubagent,autoTransition:{to:target}};record.calls??=[];record.calls.push(hop);await this.nativeTransition(target,s,owner,hop);break;}
         }
         let fanoutReply:any=null,fanoutSpecs:Array<{name:string;items:string[]}>|null=null;
@@ -457,19 +459,19 @@ export class Runtime {
         const topic=this.bundle.policy.topics.find(t=>t.id===s.activeTopic)!;
         const facts=Object.fromEntries(topic.visible.filter(name=>this.bundle.policy.variables[name]?.tier>0).map(name=>[name,{value:s.variables[name],source:s.provenance[name]}]));
         const requirements=mergeRequirements(frame.results);
-        if(!fanoutReply&&saving&&!this.execution?.replaying){const echo=composeEchoReply(frame.results);if(echo!==null){assert(this.grounded(echo,facts,frame.results),'UNGROUNDED_REPLY');assert(this.coversResults(echo,frame.results),'RESULT_COVERAGE_INCOMPLETE');frame.reply=echo;record.calls??=[];record.calls.push({round,activeSubagent:s.activeSubagent,echoReply:frame.results.length});break;}}
+        if(!fanoutReply&&saving&&!this.execution?.replaying){const echo=composeEchoReply(frame.results);if(echo!==null){let sound=false;try{assert(this.grounded(echo,facts,frame.results),'UNGROUNDED_REPLY');assert(this.coversResults(echo,frame.results),'RESULT_COVERAGE_INCOMPLETE');sound=true;}catch{/* fall through to the model path */}if(sound){frame.reply=echo;record.calls??=[];record.calls.push({round,activeSubagent:s.activeSubagent,echoReply:frame.results.length});break;}}}
         const reply=fanoutReply??await this.synthesisWithVerbatim({utterance:message.text,activeSubagent:s.activeSubagent,sourcePolicies:this.sourcePolicies(s),instructions:frame.fragments,facts,results:frame.results,tools,history:s.history,callSaving:saving},s,round,requirements,async reply=>{
           try {
             if(reply.reply!==undefined){assert(this.grounded(reply.reply,facts,frame.results),'UNGROUNDED_REPLY');assert(this.coversResults(reply.reply,frame.results),'RESULT_COVERAGE_INCOMPLETE');return;}
             assert(tools.some(t=>t.id===reply.action),'ACTION_NOT_EXPOSED');
             const tool=native.tools.find(t=>t.id===reply.action)!;
             if(tool.kind==='action'){
+              const base=this.action(tool.action!);
               if(this.hasMergedArguments(reply.arguments) && !this.mergedOverride(reply)) {
-                const split=saving?autosplitMergedArgs(this.action(tool.action!).inputs,reply.arguments??{}):null;
+                const split=saving&&base.class==='C'?autosplitMergedArgs(base.inputs,reply.arguments??{}):null;
                 assert(split!==null,'MERGED_ACTION_ARGUMENTS');
                 reply.arguments=split;
               }
-              const base=this.action(tool.action!);
               const specs=saving?fanoutItems({inputs:base.inputs,args:reply.arguments??{}}):null;
               if(specs){for(let index=0;index<specs[0].items.length;index++){const perItem:any={...(reply.arguments??{})};for(const spec of specs)perItem[spec.name]=spec.items[index];const itemValues=await this.nativeBindings(tool.bindings,s,perItem,frame.outputs,base.inputs);await this.validateArguments({...base,bindings:{...base.bindings,...Object.fromEntries(Object.entries(itemValues).map(([name,value])=>[name,{literal:value}]))}},s,{});}return;}
               const values=await this.nativeBindings(tool.bindings,s,reply.arguments??{},frame.outputs,base.inputs);
