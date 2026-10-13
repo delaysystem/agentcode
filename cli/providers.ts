@@ -100,7 +100,8 @@ export class GoogleProvider extends JsonReasoningProvider {
     const dynamic=JSON.parse(parameters.messages.findLast((m:any)=>m.role==='user').content);
     const systemInstruction=parameters.messages.filter((m:any)=>m.role==='system').map((m:any)=>m.content).join('\n\n');
     const contents=parameters.messages.filter((m:any)=>m.role!=='system').map((m:any)=>({role:m.role==='assistant'?'model':'user',parts:[{text:m.content}]}));
-    const body={systemInstruction:{parts:[{text:systemInstruction+'\nRequired JSON response schema: '+JSON.stringify(schema)}]},contents,generationConfig:{temperature:toolChoice?0:parameters.temperature,maxOutputTokens:parameters.max_completion_tokens,thinkingConfig:{thinkingLevel:'minimal'}}};
+    const structured=parameters.response_format.json_schema.name==='synthesize';
+    const body={systemInstruction:{parts:[{text:systemInstruction+'\nRequired JSON response schema: '+JSON.stringify(schema)}]},contents,generationConfig:{temperature:toolChoice?0:parameters.temperature,maxOutputTokens:parameters.max_completion_tokens,thinkingConfig:{thinkingLevel:'minimal'},...(structured?{responseMimeType:'application/json'}:{})}};
     const transport={request:body,response:null as any,status:null as number|null};
     if(this.lastExchange)this.lastExchange.transport=transport;
     let response:Response;

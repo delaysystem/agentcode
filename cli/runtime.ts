@@ -129,7 +129,7 @@ export class Runtime {
       return result;
     } finally {await this.store.release(tenant,id,owner);}
   }
-  private get modelLimit(){const maximum=this.bundle.nativeProgram?.orchestrator?24:5;return Math.min(maximum,this.bundle.policy.budgets?.maxLlmCalls??maximum,this.externalLimits?.maxCalls??24);}
+  private get modelLimit(){const maximum=this.bundle.nativeProgram?.orchestrator?24:8;return Math.min(maximum,this.bundle.policy.budgets?.maxLlmCalls??maximum,this.externalLimits?.maxCalls??24);}
   private get timeLimit(){const maximum=180000;return Math.min(maximum,this.bundle.policy.budgets?.phaseTimeoutMs??(this.bundle.nativeProgram?.orchestrator?maximum:60000));}
   constructor(private bundle:Bundle,private cel:Cel,private store:Store,private provider:ReasoningProvider,private fixtures:any,private services?:LiveServices,private externalLimits?:{maxCalls:number;depth:number}) {
     assert(bundle.engine==='agentforce','EINSTEIN_ENGINE_NOT_IMPLEMENTED');
@@ -744,7 +744,7 @@ export class Runtime {
     // surface as budget errors. Every attempt is still recorded for observability.
     assert(this.calls<this.modelLimit,'MODEL_BUDGET_EXHAUSTED');
     this.calls++;
-    let error:Error|null=null;
+    let error:Error|null=null,previousModelError:string|null=null;
     for(let attempt=0;;attempt++) {
       let request:any=null,response:any,projected=false;
       const span=this.trace.start('model-attempt',operation+' · attempt '+(attempt+1),{operation,input,round});
@@ -770,6 +770,9 @@ export class Runtime {
       } catch(e) {
         error=e as Error;this.trace.exchange(span!,this.provider.lastExchange);this.trace.end(span!,response,error);
         this.modelRecords.push({operation,provider:this.provider.provider,model:this.provider.model,status:'FAILURE',errorCode:error.message,durationMs:Date.now()-callStarted,...(response!==undefined?{response:clone(response)}:{}),...(request?{request:clone(request),projected}:{}),...(this.provider.lastExchange?{exchange:clone(this.provider.lastExchange)}:{})});
+        // Identical model-output failures repeat deterministically on identical input; transport errors keep full retries.
+        if(error.message===previousModelError && /^(GOOGLE_GENERATION_INCOMPLETE_|REASONING_JSON_INVALID|REASONING_SCHEMA_INVALID)/.test(error.message))throw error;
+        previousModelError=error.message;
         const delay=modelRetryDelayMs(error.message,attempt);
         if(delay===null)throw error;
         if(delay>0)await this.trace.run('retry','Automatic model retry',{error:error.message,nextAttempt:attempt+2,delayMs:delay},()=>new Promise(resolve=>setTimeout(()=>resolve({waitMs:delay}),delay)));
