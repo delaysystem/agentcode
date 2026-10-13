@@ -279,7 +279,7 @@ export async function createSession(env: GatewayEnv, identity: PanelIdentity, in
   return { ...view, status: 201 as const };
 }
 
-export async function runMessage(env: GatewayEnv, identity: PanelIdentity, session: GatewaySession, input: { id?: string; text: unknown; entry?: unknown; retryOf?: string }) {
+export async function runMessage(env: GatewayEnv, identity: PanelIdentity, session: GatewaySession, input: { id?: string; text: unknown; entry?: unknown; retryOf?: string; callSaving?: unknown }) {
   if (typeof input.text !== 'string' || !input.text.trim() || new TextEncoder().encode(input.text).length > 16_384) throw httpError(400, 'MESSAGE_TEXT_INVALID');
   const id = input.id ?? crypto.randomUUID();
   if (typeof id !== 'string' || !id.length || id.length > 256) throw httpError(400, 'MESSAGE_ID_INVALID');
@@ -289,9 +289,10 @@ export async function runMessage(env: GatewayEnv, identity: PanelIdentity, sessi
     if (!e || typeof e !== 'object' || !['workflow', 'action'].includes(String(e.kind)) || typeof e.target !== 'string' || !e.target) throw httpError(400, 'MESSAGE_ENTRY_INVALID');
     entry = { kind: e.kind, target: e.target, inputs: (e.inputs as Record<string, unknown>) ?? {} };
   }
+  if (input.callSaving !== undefined && typeof input.callSaving !== 'boolean') throw httpError(400, 'CALL_SAVING_FLAG_INVALID');
   const result = await cmd(env, 'run', {
     ...session.request, resume: session.workerSession,
-    messages: [{ id, text: input.text, ...(entry ? { entry } : {}), ...(input.retryOf ? { retryOf: input.retryOf } : {}) }],
+    messages: [{ id, text: input.text, ...(entry ? { entry } : {}), ...(input.retryOf ? { retryOf: input.retryOf } : {}), ...(typeof input.callSaving === 'boolean' ? { callSaving: input.callSaving } : {}) }],
   });
   return updateView(session, result);
 }

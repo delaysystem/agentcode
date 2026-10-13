@@ -40,11 +40,20 @@ test('splitConjoined flags entity lists, spares prose codes and numbers', () => 
 test('synthesis rejects a merged call and accepts the split retry', async () => {
   const { runtime: r, seen } = runtimeWith([merged({ searchQuery: 'john and louie' }), merged({ searchQuery: 'john' })]);
   const validate = async (value: any) => { assert(!r.hasMergedArguments(value.arguments) || r.mergedOverride(value), 'MERGED_ACTION_ARGUMENTS'); };
-  const result = await r.synthesis({}, { turn: 1 } as any, 0, validate);
+  const result = await r.synthesis({}, { turn: 1, working: { turn: { callSaving: false } } } as any, 0, validate);
   expect(result).toEqual(merged({ searchQuery: 'john' }));
   expect(r.modelRecords.map((m: any) => m.validation)).toEqual(['REJECTED', 'ACCEPTED']);
   expect(r.modelRecords[0].rejectionCode).toBe('MERGED_ACTION_ARGUMENTS');
   expect(seen[1].semanticRepair).toContain('only the first item');
+});
+
+test('synthesis guides a merged call toward an array when call saving is on', async () => {
+  const { runtime: r, seen } = runtimeWith([merged({ searchQuery: 'john and louie' }), merged({ searchQuery: ['john', 'louie'] })]);
+  const validate = async (value: any) => { assert(!r.hasMergedArguments(value.arguments) || r.mergedOverride(value), 'MERGED_ACTION_ARGUMENTS'); };
+  const result = await r.synthesis({}, { turn: 1 } as any, 0, validate);
+  expect(result).toEqual(merged({ searchQuery: ['john', 'louie'] }));
+  expect(r.modelRecords.map((m: any) => m.validation)).toEqual(['REJECTED', 'ACCEPTED']);
+  expect(seen[1].semanticRepair).toContain('an array of the separate items');
 });
 
 test('synthesis accepts an identical repeat as an indivisible term', async () => {

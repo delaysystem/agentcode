@@ -10,6 +10,7 @@ export interface PendingAction {
   outputSchema: Record<string, unknown>;
   outputKey: string;
   operation: string;
+  fanout?: { tool: string; action: string; specs: Array<{ name: string; items: string[] }> };
 }
 export const dependencyOutputKey=(kind:PendingAction['kind'],target:string,args:unknown)=>hash(['agentcode-output-v1',kind,target,args]);
 export class AwaitingStub extends Error {
@@ -38,6 +39,7 @@ export class Execution {
   private depth = 0;
   private lastReplayModel?:{value:any;state:ReturnType<typeof executionState>};
   replaying: boolean;
+  get prefixExhausted(): boolean { return this.cursor >= this.record.entries.length; }
   constructor(readonly record: ExecutionRecord, private s: Session, private meter: { read(): any; restore(value: any): void }, private pending?: PendingAction) {
     this.replaying = !!pending;
     if (pending) this.restore(record.base);

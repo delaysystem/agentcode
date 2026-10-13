@@ -78,10 +78,15 @@ test('Hosted tool-choice instruction forbids repeating answered calls once resul
 });
 test('Hosted tool-choice instruction splits multi-item lookups across rounds',async()=>{
   const reply={kind:'reply',action:null,arguments:{},reply:'synthetic reply'};
-  const withTools=await call({operation:'synthesize',context:{tools:[{id:'SyntheticAction'}]},response:{response:reply}});
+  const withTools=await call({operation:'synthesize',context:{tools:[{id:'SyntheticAction'}],callSaving:false},response:{response:reply}});
   expect(withTools.invocation.body.messages[0].content).toContain('never merge distinct names into a single argument');
   const withoutTools=await call({operation:'synthesize',context:{},response:{response:reply}});
   expect(withoutTools.invocation.body.messages[0].content).not.toContain('never merge distinct names into a single argument');
+});
+test('Hosted tool-choice instruction authorizes array arguments when call saving is on',async()=>{
+  const reply={kind:'reply',action:null,arguments:{},reply:'synthetic reply'};
+  const withTools=await call({operation:'synthesize',context:{tools:[{id:'SyntheticAction'}]},response:{response:reply}});
+  expect(withTools.invocation.body.messages[0].content).toContain('an array of the separate items');
 });
 test('Hosted repair instruction surfaces omitted-findings repair',async()=>{
   const reply={kind:'reply',action:null,arguments:{},reply:'synthetic reply'};

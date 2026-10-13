@@ -4,17 +4,19 @@
 # Self-contained: boots a local panel (staging test-login) + gateway, mints a
 # token, runs the flow, prints the reply and the total run time.
 #
-# Usage: yes-agent-search.sh [--slowest] [--keep] [--message "..."] [--reuse panel_port:gw_port:secret]
+# Usage: yes-agent-search.sh [--slowest] [--keep] [--legacy] [--message "..."] [--reuse panel_port:gw_port:secret]
 #   --slowest  after the run, print the execution trace ordered slowest-first
 #              (server model calls + client request round trips)
+#   --legacy   send callSaving:false (legacy 5-call path, optimizations off)
 #   --keep     leave panel/gateway running and print the token + session id
 #   --reuse    skip boot; use an already-running panel+gateway pair
 set -euo pipefail
 
-SLOWEST=0; KEEP=0; REUSE=""; MESSAGE="search for john and louie"
+SLOWEST=0; KEEP=0; LEGACY=0; REUSE=""; MESSAGE="search for john and louie"
 while [ $# -gt 0 ]; do
   case "$1" in
     --slowest) SLOWEST=1; shift ;;
+    --legacy) LEGACY=1; shift ;;
     --keep) KEEP=1; shift ;;
     --message) MESSAGE="$2"; shift 2 ;;
     --reuse) REUSE="$2"; shift 2 ;;
@@ -150,11 +152,11 @@ if ! port_free "$PANEL_PORT" || ! port_free "$GW_PORT"; then
   PANEL_PORT=$((PANEL_PORT + 2)); GW_PORT=$((GW_PORT + 2))
   pick_ports; sweep_ports; write_panel_config
 fi
-(cd "$ROOT/tubot-new-panel" && bunx wrangler dev --config "$TMP/wrangler.panel.jsonc" --port "$PANEL_PORT" --ip 127.0.0.1 --persist-to "$TMP/panel-state" \
+(cd "$ROOT/tubot-new-panel" && bunx wrangler dev --config "$TMP/wrangler.panel.jsonc" --port "$PANEL_PORT" --ip 127.0.0.1 --inspector-port "$((PANEL_PORT+10000))" --persist-to "$TMP/panel-state" \
   --var "TEST_AUTH_SECRET:$TEST_SECRET" --var "SESSION_SECRET:$(openssl rand -hex 32)" \
   --var "KINDE_CLIENT_ID:yes-agent-test" --var "KINDE_CLIENT_SECRET:yes-agent-test" >"$TMP/panel.log" 2>&1 &
   echo $! > "$TMP/panel.pid")
-(cd "$PROJECT" && bun run dev -- --port "$GW_PORT" --ip 127.0.0.1 --persist-to "$TMP/gw-state" \
+(cd "$PROJECT" && bun run dev -- --port "$GW_PORT" --ip 127.0.0.1 --inspector-port "$((GW_PORT+10000))" --persist-to "$TMP/gw-state" \
   --var "PANEL_BASE_URL:$PANEL" >"$TMP/gateway.log" 2>&1 &
   echo $! > "$TMP/gw.pid")
 PANEL_PID="$(cat "$TMP/panel.pid")"; GW_PID="$(cat "$TMP/gw.pid")"
@@ -194,15 +196,15 @@ curl -s -m 60 -X PATCH "$GW/v1/sessions/$ID" -H "Authorization: Bearer $TOKEN" \
 
 echo "== message: $MESSAGE =="
 MSG_ID="msg-$(openssl rand -hex 8)"
-jq -n --arg text "$MESSAGE" --arg id "$MSG_ID" \
-  '{id:$id,text:$text}' > "$TMP/msg.json"
+jq -n --arg text "$MESSAGE" --arg id "$MSG_ID" --argjson legacy "$LEGACY" \
+  '{id:$id,text:$text} + (if $legacy == 1 then {callSaving:false} else {} end)' > "$TMP/msg.json"
 RUN_START="$(date +%s.%N)"
 RESP="$(gw_call "message" POST "/v1/sessions/$ID/messages" "$TMP/msg.json")"
 # One retry when the model picks an unexposed action (engine-supported flow).
 if [ "$(printf '%s' "$RESP" | jq -r '.turn.failure // empty')" != "" ]; then
   echo "-- model misrouted, retrying once via retryOf"
-  jq -n --arg text "$MESSAGE" --arg id "msg-$(openssl rand -hex 8)" --arg retryOf "$MSG_ID" \
-    '{id:$id,text:$text,retryOf:$retryOf}' > "$TMP/msg.json"
+  jq -n --arg text "$MESSAGE" --arg id "msg-$(openssl rand -hex 8)" --arg retryOf "$MSG_ID" --argjson legacy "$LEGACY" \
+    '{id:$id,text:$text,retryOf:$retryOf} + (if $legacy == 1 then {callSaving:false} else {} end)' > "$TMP/msg.json"
   RESP="$(gw_call "message-retry" POST "/v1/sessions/$ID/messages" "$TMP/msg.json")"
 fi
 ROUND=0
@@ -236,11 +238,14 @@ echo "== run time: ${ELAPSED}s (message send through final turn) =="
 
 if [ "$SLOWEST" = 1 ]; then
   echo "== execution trace, slowest first (server model calls) =="
-  curl -s -m 60 "$GW/v1/sessions/$ID/turns?after=-1" -H "Authorization: Bearer $TOKEN" \
-    | jq -r '[.turns[]? | .turn as $t | ($t.modelCalls // [])[]
+  curl -s -m 60 "$GW/v1/sessions/$ID/turns?after=-1" -H "Authorization: Bearer $TOKEN" -o "$TMP/turns.json"
+  jq -r '[.turns[]? | .turn as $t | ($t.modelCalls // [])[]
         | [.durationMs, "\($t.turnId // "?")", "\(.operation)", "\(.provider)/\(.model)", "\(.status)"]]
       | sort_by(.[0]) | reverse | .[]
-      | "\(.[0])ms\tturn=\(.[1])\top=\(.[2])\t\(.[3])\t\(.[4])"' | head -n 30
+      | "\(.[0])ms\tturn=\(.[1])\top=\(.[2])\t\(.[3])\t\(.[4])"' "$TMP/turns.json" | head -n 30
+  echo "== logical model calls (SUCCESS) per turn =="
+  jq -r '[.turns[]? | .turn | {turn: (.turnId // "?"), calls: ([(.modelCalls // [])[] | select(.status=="SUCCESS") | .operation])}] | .[] | "turn=\(.turn) logical-calls=\(.calls | length) [\(.calls | join(","))]"' "$TMP/turns.json"
+  echo "-- full turns archived at $TMP/turns.json"
   echo "== turns by duration, slowest first =="
   curl -s -m 60 "$GW/v1/sessions/$ID/turns?after=-1" -H "Authorization: Bearer $TOKEN" \
     | jq -r '[.turns[]? | .turn | [.durationMs // 0, (.turnId // .id // "?")]]

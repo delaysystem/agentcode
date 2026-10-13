@@ -1,5 +1,6 @@
 import Ajv from 'ajv';
 import { AwaitingStub, dependencyOutputKey, Execution, executionState, type PendingAction } from './execution.ts';
+import { autosplitMergedArgs, composeEchoReply, fanoutArguments, fanoutItems, fanoutRemaining, resolveRouterBypass, splitListValue } from './call-saving.ts';
 import { outputSchema, outputVisibleToAgent, validateOutputs } from './action-output.ts';
 import { assert, canonical, clone, hash, type Bundle, type Action, type Variable } from './common.ts';
 import { Cel } from './cel.ts';
@@ -125,6 +126,7 @@ export class Runtime {
       this.activeState=s;this.begin(s,s.working.execution.message,s.working.turn,pending);
       const turn=s.working.turn,message=s.working.execution.message;
       delete s.working.awaiting;
+      if(pending.fanout)s.working.fanout=clone(pending.fanout);
       const result=turn.kind==='session-init'?await this.executeInit(s,owner,turn):await this.executeUser(s,owner,message,turn);
       return result;
     } finally {await this.store.release(tenant,id,owner);}
@@ -440,17 +442,37 @@ export class Runtime {
           const allowed=!tool.condition || (await this.eval(tool.condition.cel,s)).celOutcome==='TRUE';
           if(allowed && (tool.kind!=='action' || gate.availableActions.includes(tool.action!)))tools.push({id:tool.id,sourceAction:tool.action??null,description:tool.description,kind:tool.kind,inputs:tool.action?this.action(tool.action).inputs:tool.kind==='workflow'?this.bundle.nativeProgram!.workflows[tool.target!].inputs:tool.kind==='connected'?this.bundle.nativeProgram!.connected[tool.target!].inputs:{},bindings:tool.bindings});
         }
+        const saving=s.working?.turn?.callSaving!==false;
+        if(saving&&moves===0&&round===0){
+          const target=resolveRouterBypass({tools:native.tools,subagents:this.bundle.policy.subagents,candidates:s.working?.turn?.phases?.phase2_joint_inference?.topicCandidates});
+          if(target){const hop:any={round,activeSubagent:s.activeSubagent,autoTransition:{to:target}};record.calls??=[];record.calls.push(hop);await this.nativeTransition(target,s,owner,hop);break;}
+        }
+        let fanoutReply:any=null,fanoutSpecs:Array<{name:string;items:string[]}>|null=null;
+        if(saving&&(!this.execution||this.execution.prefixExhausted)&&s.working?.fanout){
+          const fanoutState=s.working.fanout,fanoutAction=this.action(fanoutState.action);
+          const remaining=fanoutRemaining(fanoutState.specs,frame.results,fanoutAction.id);
+          if(!remaining.length)delete s.working.fanout;
+          else{const args:any={};for(const spec of fanoutState.specs)args[spec.name]=spec.items[remaining[0]];fanoutSpecs=fanoutState.specs;fanoutReply={kind:'action',action:fanoutState.tool,arguments:args};}
+        }
         const topic=this.bundle.policy.topics.find(t=>t.id===s.activeTopic)!;
         const facts=Object.fromEntries(topic.visible.filter(name=>this.bundle.policy.variables[name]?.tier>0).map(name=>[name,{value:s.variables[name],source:s.provenance[name]}]));
         const requirements=mergeRequirements(frame.results);
-        const reply=await this.synthesisWithVerbatim({utterance:message.text,activeSubagent:s.activeSubagent,sourcePolicies:this.sourcePolicies(s),instructions:frame.fragments,facts,results:frame.results,tools,history:s.history},s,round,requirements,async reply=>{
+        if(!fanoutReply&&saving&&!this.execution?.replaying){const echo=composeEchoReply(frame.results);if(echo!==null){assert(this.grounded(echo,facts,frame.results),'UNGROUNDED_REPLY');assert(this.coversResults(echo,frame.results),'RESULT_COVERAGE_INCOMPLETE');frame.reply=echo;record.calls??=[];record.calls.push({round,activeSubagent:s.activeSubagent,echoReply:frame.results.length});break;}}
+        const reply=fanoutReply??await this.synthesisWithVerbatim({utterance:message.text,activeSubagent:s.activeSubagent,sourcePolicies:this.sourcePolicies(s),instructions:frame.fragments,facts,results:frame.results,tools,history:s.history,callSaving:saving},s,round,requirements,async reply=>{
           try {
             if(reply.reply!==undefined){assert(this.grounded(reply.reply,facts,frame.results),'UNGROUNDED_REPLY');assert(this.coversResults(reply.reply,frame.results),'RESULT_COVERAGE_INCOMPLETE');return;}
             assert(tools.some(t=>t.id===reply.action),'ACTION_NOT_EXPOSED');
             const tool=native.tools.find(t=>t.id===reply.action)!;
             if(tool.kind==='action'){
-              assert(!this.hasMergedArguments(reply.arguments) || this.mergedOverride(reply),'MERGED_ACTION_ARGUMENTS');
-              const base=this.action(tool.action!);const values=await this.nativeBindings(tool.bindings,s,reply.arguments??{},frame.outputs,base.inputs);
+              if(this.hasMergedArguments(reply.arguments) && !this.mergedOverride(reply)) {
+                const split=saving?autosplitMergedArgs(this.action(tool.action!).inputs,reply.arguments??{}):null;
+                assert(split!==null,'MERGED_ACTION_ARGUMENTS');
+                reply.arguments=split;
+              }
+              const base=this.action(tool.action!);
+              const specs=saving?fanoutItems({inputs:base.inputs,args:reply.arguments??{}}):null;
+              if(specs){for(let index=0;index<specs[0].items.length;index++){const perItem:any={...(reply.arguments??{})};for(const spec of specs)perItem[spec.name]=spec.items[index];const itemValues=await this.nativeBindings(tool.bindings,s,perItem,frame.outputs,base.inputs);await this.validateArguments({...base,bindings:{...base.bindings,...Object.fromEntries(Object.entries(itemValues).map(([name,value])=>[name,{literal:value}]))}},s,{});}return;}
+              const values=await this.nativeBindings(tool.bindings,s,reply.arguments??{},frame.outputs,base.inputs);
               await this.validateArguments({...base,bindings:{...base.bindings,...Object.fromEntries(Object.entries(values).map(([name,value])=>[name,{literal:value}]))}},s,{});
             }
           } catch(e) {(record.synthesisDecisions??=[]).push({round,kind:'rejected',action:reply.action??'(reply)',arguments:clone(reply.arguments??(reply.reply!==undefined?{reply:reply.reply}:{})),rejectionCode:(e as Error).message});throw e;}
@@ -458,8 +480,14 @@ export class Runtime {
         record.calls??=[];const callRecord={round,activeSubagent:s.activeSubagent,exposedTools:tools.map(t=>t.id)};record.calls.push(callRecord);(record.execution??=[]).push(callRecord);
         if(reply.reply!==undefined){assert(this.grounded(reply.reply,facts,frame.results),'UNGROUNDED_REPLY');frame.reply=reply.reply;break;}
         assert(round<2,'TOOL_BUDGET_EXHAUSTED');assert(tools.some(t=>t.id===reply.action),'ACTION_NOT_EXPOSED');
-        const tool=native.tools.find(t=>t.id===reply.action)!;const invocation:any={tool:tool.id,source:tool.span};Object.assign(record.calls.at(-1),{request:{action:reply.action,arguments:clone(reply.arguments??{})},invocation});
-        const control=await this.nativeInvoke(tool,s,owner,reply.arguments??{},invocation,frame,depth);
+        const tool=native.tools.find(t=>t.id===reply.action)!;const invocation:any={tool:tool.id,source:tool.span};
+        const modelSpecs=!fanoutReply&&saving&&tool.kind==='action'?fanoutItems({inputs:this.action(tool.action!).inputs,args:reply.arguments??{}}):null;
+        const invokeArguments=modelSpecs?fanoutArguments(reply.arguments??{},modelSpecs,0):(reply.arguments??{});
+        if(modelSpecs||fanoutSpecs)s.working.fanout={tool:reply.action,action:tool.action!,specs:clone(modelSpecs??fanoutSpecs)!};
+        Object.assign(record.calls.at(-1),{request:{action:reply.action,arguments:clone(reply.arguments??{})},...((modelSpecs||fanoutSpecs)?{fanout:{items:(modelSpecs??fanoutSpecs)![0].items.length}}:{}),invocation});
+        let control;
+        try {control=await this.nativeInvoke(tool,s,owner,invokeArguments,invocation,frame,depth);}
+        catch(error){if((modelSpecs||fanoutSpecs)&&error instanceof AwaitingStub)error.pending.fanout={tool:reply.action,action:tool.action!,specs:clone(modelSpecs??fanoutSpecs)!};throw error;}
         if(control?.kind==='transition')break;
         if(control?.kind==='failed-call')continue;
         if(control){frame.control=control;return;}
@@ -792,7 +820,9 @@ export class Runtime {
           : reason==='RESULT_COVERAGE_INCOMPLETE'
             ? 'The previous reply omitted prior call findings. Summarize every prior call output so each call is represented.'
             : reason==='MERGED_ACTION_ARGUMENTS'
-              ? 'An argument joins several items with and/or. If these are separate items, call now with only the first item and continue with the rest in later rounds; if it is genuinely one indivisible term, repeat this exact call unchanged.'
+              ? s.working?.turn?.callSaving!==false
+                ? 'An argument joins several items with and/or. Call now with an array of the separate items in that argument; if it is genuinely one indivisible term, repeat this exact call unchanged.'
+                : 'An argument joins several items with and/or. If these are separate items, call now with only the first item and continue with the rest in later rounds; if it is genuinely one indivisible term, repeat this exact call unchanged.'
               : reason;
         if(attempt===1)throw e;
       }
@@ -912,7 +942,7 @@ export class Runtime {
     }
   }
   async turn(tenant:string,id:string,message:any) {
-    await this.prepareFormats();this.reset();assert(typeof message.id==='string' && typeof message.text==='string','MESSAGE_ID_AND_TEXT_REQUIRED');
+    await this.prepareFormats();this.reset();assert(typeof message.id==='string' && typeof message.text==='string','MESSAGE_ID_AND_TEXT_REQUIRED');assert(message.callSaving===undefined||typeof message.callSaving==='boolean','CALL_SAVING_FLAG_INVALID');
     let retryOfTurnId:number|null=null;
     const owner=await this.store.acquire(tenant,id);
     let s:Session;
@@ -949,7 +979,7 @@ export class Runtime {
         if(previousId===message.id)return recovery;
       }
       s.turn++;
-      const turn:any={turnId:s.turn,kind:'user-turn',timestamp:new Date(Math.max(now,Date.parse(s.trace.at(-1)?.timestamp??'')+1||now)).toISOString(),preTurnSubagent:s.activeSubagent,preTurnTopic:s.activeTopic,clientInput:message.text,...(retryOfTurnId!==null?{retryOfTurnId}:{}),llmCallsThisTurn:0,phases:Object.fromEntries(phases.map(p=>[p,skip('not-reached')])),stateAfter:{},turnOutput:{}};
+      const turn:any={turnId:s.turn,kind:'user-turn',timestamp:new Date(Math.max(now,Date.parse(s.trace.at(-1)?.timestamp??'')+1||now)).toISOString(),preTurnSubagent:s.activeSubagent,preTurnTopic:s.activeTopic,clientInput:message.text,...(retryOfTurnId!==null?{retryOfTurnId}:{}),callSaving:message.callSaving!==false,llmCallsThisTurn:0,phases:Object.fromEntries(phases.map(p=>[p,skip('not-reached')])),stateAfter:{},turnOutput:{}};
       s.working={messageId:message.id,turn,completedInvocations:[]};
       this.trace.begin(turn);
       turn.datetime=turnClock(this.clock||this.started,s.timeZone??'UTC');
@@ -1418,10 +1448,7 @@ export class Runtime {
   // value. Single-token parts only: prose and multiword phrases are never
   // flagged, and neither are numeric lists or &-joined codes without spaces.
   private splitConjoined(value:string):string[]|null {
-    if(!/\s+(?:and|or)\s+|\s*,\s*|\s+&\s+/i.test(value))return null;
-    const parts=value.split(/\s+&\s+|\s*,\s*|\s+(?:and|or)\s+/i).map(part=>part.trim()).filter(part=>part.length>0);
-    if(parts.length<2||parts.some(part=>/\s/.test(part))||!parts.some(part=>/[A-Za-z]/.test(part)))return null;
-    return parts;
+    return splitListValue(value);
   }
   private hasMergedArguments(value:any,depth=0):boolean {
     if(depth>4)return false;
