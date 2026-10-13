@@ -12,8 +12,14 @@ import { fileURLToPath } from 'node:url';
 
 const project = fileURLToPath(new URL('.', import.meta.url)) + '..';
 const root = resolve(project, '..');
-const PANEL_PORT = 8791;
-const GATEWAY_PORT = 8792;
+async function portFree(port: number) {
+  try { const res = await fetch(`http://127.0.0.1:${port}/`, { signal: AbortSignal.timeout(1500) }); await res.body?.cancel(); return false; }
+  catch { return true; }
+}
+// Fixed ports get squatted by orphaned workerd holders; probe for a free pair like scripts/yes-agent-search.sh.
+let PANEL_PORT = 8891, GATEWAY_PORT = 8892;
+for (let i = 0; i < 50 && !(await portFree(PANEL_PORT) && await portFree(GATEWAY_PORT)); i++) { PANEL_PORT += 2; GATEWAY_PORT += 2; }
+assert(await portFree(PANEL_PORT) && await portFree(GATEWAY_PORT), 'no free ports');
 const panelBase = `http://127.0.0.1:${PANEL_PORT}`;
 const gatewayBase = `http://127.0.0.1:${GATEWAY_PORT}`;
 const testSecret = randomBytes(24).toString('hex');
