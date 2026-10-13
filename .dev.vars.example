@@ -11,6 +11,9 @@ AGENTCODE_STATE_KEY=""
 # Tester reasoning: Gemini 3.5 Flash-Lite via Cloudflare AI Gateway.
 # Wrangler login authenticates the remote AI binding; no gateway token is needed.
 GOOGLE_API_KEY=""
+# Alternative reasoning: Qwen3.8-27B via Groq Cloud through the same AI Gateway.
+# Selected with GATEWAY_PROVIDER=groq.
+GROQ_API_KEY=""
 # The default gateway is created automatically on first authenticated use.
 # Optionally select an existing gateway in the same Wrangler account.
 # CLOUDFLARE_AI_GATEWAY_ID="default"

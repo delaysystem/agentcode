@@ -51,11 +51,15 @@ export function modelRetryDelayMs(code:string,attempt:number,rand:()=>number=Mat
   if(attempt<0)return null;
   if(code==='MODEL_BUDGET_EXHAUSTED'||code==='TURN_TIME_BUDGET_EXHAUSTED')return null;
   const backoff=(base:number)=>{if(attempt>3)return null;const half=Math.min(4000,base*2**attempt);return half+Math.floor(rand()*(half+1));};
-  if(code==='PROVIDER_RATE_LIMIT'||code==='GOOGLE_HTTP_429'||code==='WORKERS_AI_HTTP_429')return backoff(1000);
+  if(code==='PROVIDER_RATE_LIMIT'||code==='GOOGLE_HTTP_429'||code==='GROQ_HTTP_429'||code==='WORKERS_AI_HTTP_429')return backoff(1000);
   const transient=code==='GOOGLE_HTTP_400'
     ||/^GOOGLE_HTTP_(408|5\d\d)$/.test(code)
     ||code==='GOOGLE_TIMEOUT'||code==='GOOGLE_GATEWAY_NETWORK_ERROR'||code==='GOOGLE_RESPONSE_MISSING'
     ||code.startsWith('GOOGLE_GENERATION_INCOMPLETE_')
+    ||code==='GROQ_HTTP_400'
+    ||/^GROQ_HTTP_(408|5\d\d)$/.test(code)
+    ||code==='GROQ_TIMEOUT'||code==='GROQ_GATEWAY_NETWORK_ERROR'||code==='GROQ_RESPONSE_MISSING'
+    ||code.startsWith('GROQ_GENERATION_INCOMPLETE_')
     ||code==='PROVIDER_TIMEOUT'
     ||code==='REASONING_SCHEMA_INVALID'||code==='REASONING_JSON_INVALID'
     ||/^WORKERS_AI_HTTP_(400|408|5\d\d)$/.test(code)

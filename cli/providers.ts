@@ -42,7 +42,7 @@ abstract class JsonReasoningProvider implements ReasoningProvider {
     this.lastExchange={parameters,raw:null};
     try {data=await Promise.race([this.request(parameters),timeout]);}catch(e){
       this.lastExchange={...this.lastExchange,parameters,raw:null};
-      if(e instanceof Error && /^GOOGLE_[A-Z_0-9]+$/.test(e.message))throw e;
+      if(e instanceof Error && /^(GOOGLE|GROQ)_[A-Z_0-9]+$/.test(e.message))throw e;
       const error=e as {name?:string;status?:number;code?:string|number;message?:string};
       if(error.message==='PROVIDER_TIMEOUT' || error.name==="TimeoutError" || /^(3007|3008):/.test(error.message??""))throw new Error("PROVIDER_TIMEOUT");
       if(error.status===429 || /^(3036|3040):/.test(error.message??""))throw new Error("PROVIDER_RATE_LIMIT");
@@ -88,6 +88,7 @@ export class WorkersAiProvider extends JsonReasoningProvider {
   protected request(parameters:any){return this.ai!.run(this.model,parameters);}
 }
 export const GEMINI_3_5_FLASH_LITE_MODEL='gemini-3.5-flash-lite';
+export const GROQ_QWEN_27B_MODEL='qwen/qwen3.8-27b';
 export class GoogleProvider extends JsonReasoningProvider {
   provider='cloudflare-ai-gateway/google-ai-studio';
   readonly model:string;
@@ -118,8 +119,29 @@ export class GoogleProvider extends JsonReasoningProvider {
     return {choices:[{message:{content}}],usage:{prompt_tokens:data.usageMetadata?.promptTokenCount,completion_tokens:data.usageMetadata?.candidatesTokenCount}};
   }
 }
-export function liveProvider(policy:any,env:{AI?:Ai;GOOGLE_API_KEY?:string;CLOUDFLARE_AI_GATEWAY_ID?:string}){
+export class GroqProvider extends JsonReasoningProvider {
+  provider='cloudflare-ai-gateway/groq';
+  readonly model:string;
+  constructor(private apiKey:string|undefined,model=GROQ_QWEN_27B_MODEL,private ai?:Ai,private gatewayId='default'){super();assert(ai && typeof ai.gateway==='function','AI_GATEWAY_BINDING_REQUIRED');assert(/^[a-zA-Z0-9_-]{1,64}$/.test(gatewayId),'AI_GATEWAY_ID_INVALID');assert(apiKey && apiKey.trim(),'GROQ_API_KEY_REQUIRED');assert(/^[a-zA-Z0-9._/-]{1,100}$/.test(model),'GROQ_MODEL_INVALID');this.model=model;}
+  protected async request(parameters:any){
+    const body={model:this.model,messages:parameters.messages,temperature:parameters.temperature,max_completion_tokens:parameters.max_completion_tokens,response_format:parameters.response_format};
+    const transport={request:body,response:null as any,status:null as number|null};
+    if(this.lastExchange)this.lastExchange.transport=transport;
+    let response:Response;
+    try{response=await this.ai!.gateway(this.gatewayId).run({provider:'groq',endpoint:'chat/completions',headers:{'Authorization':'Bearer '+this.apiKey!,'Content-Type':'application/json'},query:body},{gateway:{id:this.gatewayId,skipCache:true,collectLog:false},signal:AbortSignal.timeout(60000)});}catch(e){throw new Error((e as Error).name==='TimeoutError'?'GROQ_TIMEOUT':'GROQ_GATEWAY_NETWORK_ERROR');}
+    transport.status=response.status;
+    if(!response.ok){const failure=await response.json().catch(()=>null) as any;transport.response=failure;const message=String(failure?.error?.message??'');const category=/json[\s_-]*schema|response_format/i.test(message)?'_SCHEMA_REJECTED':/invalid api key|authentication|unauthorized/i.test(message)?'_KEY_REJECTED':/model/i.test(message)&&/not found|does not exist|decommissioned/i.test(message)?'_MODEL_REJECTED':'';throw new Error('GROQ_HTTP_'+response.status+category);}
+    const data=await response.json() as any,choice=data.choices?.[0];transport.response=data;
+    const finish=String(choice?.finish_reason??'MISSING_FINISH_REASON').toUpperCase();
+    if(finish!=='STOP')throw new Error('GROQ_GENERATION_INCOMPLETE_'+(/^[A-Z_0-9]+$/.test(finish)?finish:'UNKNOWN'));
+    const content=choice?.message?.content;
+    assert(typeof content==='string'&&content.trim(),'GROQ_RESPONSE_MISSING');
+    return {choices:[{message:{content}}],usage:{prompt_tokens:data.usage?.prompt_tokens,completion_tokens:data.usage?.completion_tokens}};
+  }
+}
+export function liveProvider(policy:any,env:{AI?:Ai;GOOGLE_API_KEY?:string;GROQ_API_KEY?:string;CLOUDFLARE_AI_GATEWAY_ID?:string}){
   if(policy.provider.kind==='google')return new GoogleProvider(env.GOOGLE_API_KEY,policy.provider.model??GEMINI_3_5_FLASH_LITE_MODEL,env.AI,env.CLOUDFLARE_AI_GATEWAY_ID??'default');
+  if(policy.provider.kind==='groq')return new GroqProvider(env.GROQ_API_KEY,policy.provider.model??GROQ_QWEN_27B_MODEL,env.AI,env.CLOUDFLARE_AI_GATEWAY_ID??'default');
   assert(policy.provider.kind==='workers-ai','REASONING_PROVIDER_UNSUPPORTED');
   return new WorkersAiProvider(env.AI);
 }

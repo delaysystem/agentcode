@@ -7,6 +7,7 @@ export interface GatewaySecrets {
   STATE_ENCRYPTION_KEY?: string;
   /** Google AI Studio key used through the AI Gateway binding (secret). */
   GOOGLE_API_KEY?: string;
+  GROQ_API_KEY?: string;
   CLOUDFLARE_AI_GATEWAY_ID?: string;
   GATEWAY_RATE_LIMIT_PER_MIN?: string;
 }
