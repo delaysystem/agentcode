@@ -1,5 +1,6 @@
 import { createHmac, randomBytes } from 'node:crypto';
 import { assert, canonical, hash, type Bundle } from './common.ts';
+import { integrationSettings, legacyIntegrations, type IntegrationSettings } from './integrations.ts';
 import { outputSchema } from './action-output.ts';
 
 async function gzip(value:unknown) {
@@ -13,6 +14,14 @@ async function gunzip(value:string) {
 }
 
 export interface Session {
+  integrationMetrics?:{operation:string;lane?:'input'|'output';status:'success'|'failure';durationMs:number}[];
+  // Salesforce adapter disabled: actorId?:string;
+  // Legacy preview marker: never allow caller-provided facts into execution.
+  activationOutputsProvided?:boolean;
+  integrations?:IntegrationSettings;
+  piiMap?:{original:string;synthetic:string;type:string}[];
+  handoff?:{channel:string;pausedAt:number};
+  // Needle disabled: activatedTools?:string[];
   timeZone?:string;
   inputForm?:{functionName:string;properties:string[];caption:string};
   schemaVersion: 1; id: string; tenant: string; subject: string; channel: string; bundleHash: string;
@@ -28,12 +37,12 @@ export interface Session {
   traceOffset?:number;
 }
 export function sessionView(s:Session,bundle?:Bundle) {
-  const sessionStatus=s.working?.awaiting?'AWAITING_STUB' as const:s.ended?'ENDED' as const:'OPEN' as const;
+  const sessionStatus=s.handoff?'HANDOFF_PAUSED' as const:s.working?.awaiting?'AWAITING_STUB' as const:s.ended?'ENDED' as const:'OPEN' as const;
   const last=s.trace.at(-1);
   const pending=s.working?.awaiting;
   const action=pending?.kind==='action'?bundle?.policy.actions[pending.action]:undefined;
   const pendingAction=pending&&action?{...pending,outputSchema:outputSchema(action)}:pending??null;
-  return {revision:s.version,sessionStatus,pendingAction,turnCount:s.traceCount??s.trace.length,mockWait:s.mockWait===true,allowExtraOutputKeys:s.allowExtraOutputKeys===true,summary:{sessionStatus,outcome:s.working?.awaiting?'AWAITING_STUB':last?.failure?'FAILED':last?.warnings?.length?'COMPLETED_WITH_WARNINGS':'COMPLETED',provider:s.reasoning?.provider,model:s.reasoning?.model}};
+  return {integrationMetrics:s.integrationMetrics??[],integrations:integrationSettings({},s.integrations??legacyIntegrations),handoff:s.handoff??null,revision:s.version,sessionStatus,pendingAction,turnCount:s.traceCount??s.trace.length,mockWait:s.mockWait===true,allowExtraOutputKeys:s.allowExtraOutputKeys===true,summary:{sessionStatus,outcome:s.handoff?'HANDOFF_PAUSED':s.working?.awaiting?'AWAITING_STUB':last?.failure?'FAILED':last?.warnings?.length?'COMPLETED_WITH_WARNINGS':'COMPLETED',provider:s.reasoning?.provider,model:s.reasoning?.model}};
 }
 export class Store {
   private key: CryptoKey|null = null;

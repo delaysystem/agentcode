@@ -160,7 +160,7 @@ fi
   --var "TEST_AUTH_SECRET:$TEST_SECRET" --var "SESSION_SECRET:$(openssl rand -hex 32)" \
   --var "KINDE_CLIENT_ID:yes-agent-test" --var "KINDE_CLIENT_SECRET:yes-agent-test" >"$TMP/panel.log" 2>&1 &
   echo $! > "$TMP/panel.pid")
-(cd "$PROJECT" && bun run dev -- --port "$GW_PORT" --ip 127.0.0.1 --inspector-port "$((GW_PORT+10000))" --persist-to "$TMP/gw-state" \
+(cd "$PROJECT" && bun run gateway:dev -- --port "$GW_PORT" --ip 127.0.0.1 --inspector-port "$((GW_PORT+10000))" --persist-to "$TMP/gw-state" \
   --var "PANEL_BASE_URL:$PANEL" --var "GATEWAY_PROVIDER:$PROVIDER" ${WORKERS_MODEL:+--var WORKERS_AI_MODEL:$WORKERS_MODEL} >"$TMP/gateway.log" 2>&1 &
   echo $! > "$TMP/gw.pid")
 PANEL_PID="$(cat "$TMP/panel.pid")"; GW_PID="$(cat "$TMP/gw.pid")"
@@ -187,8 +187,10 @@ gw_call() {
 }
 
 echo "== create yes.agent session (console + mockWait) =="
+# Gateway-alone topology: no Laya or Trust Layer workers, so opt out of
+# protection RPC explicitly; new sessions default to protection on.
 jq -n --arg script "agents-example-3/yes.agent" \
-  '{agentScript:$script,actionMode:"console",mockWait:true,subject:"yes-tester",channel:"curl"}' > "$TMP/create.json"
+  '{agentScript:$script,actionMode:"console",mockWait:true,subject:"yes-tester",channel:"curl",integrations:{inputPii:false,inputToxicity:false,outputPii:false,outputToxicity:false}}' > "$TMP/create.json"
 CREATED="$(gw_call "create-session" POST /v1/sessions "$TMP/create.json")"
 ID="$(printf '%s' "$CREATED" | jq -r .id)"
 [ -n "$ID" ] && [ "$ID" != null ] || { echo "create failed: $CREATED" >&2; exit 1; }

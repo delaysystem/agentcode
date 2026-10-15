@@ -108,3 +108,9 @@ h1 { font-size: 20px; margin: 0 0 4px; font-weight: 650; }
 .jcount { color: var(--dim); font-size: 11px; margin: 0 6px; }
 
 @media (prefers-reduced-motion: reduce) { * { transition: none; animation: none; } }
+
+.integrations { margin: 16px 0; padding: 16px; border: 1px solid var(--border, #555); display: grid; gap: 12px; }
+.integrations label { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
+.integrations textarea { width: 100%; min-height: 70px; padding: 8px; font: inherit; }
+.trust-lanes { display: flex; flex-wrap: wrap; gap: 24px; }
+.trust-lanes > div { display: grid; gap: 8px; }

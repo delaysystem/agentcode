@@ -1,3 +1,4 @@
+import { IntegrationPipeline, integrationSettings, legacyIntegrations, type IntegrationBindings } from './integrations.ts';
 import { Compiler } from './compiler.ts';
 import { Cel, type CelBinding } from './cel.ts';
 import { Store, sessionView } from './store.ts';
@@ -12,7 +13,7 @@ import { turnClock } from './time-context.ts';
 import { buildAgentforceInput, compareAgentforceInput } from './agentforce-input.ts';
 import { exportSession } from './session-report.ts';
 
-export type RuntimeEnv=Omit<Env,'CEL'> & {CEL:CelBinding;CONNECTED_CONFIG?:string;LIVE_CONNECTION_SECRET?:string;GOOGLE_API_KEY?:string;CLOUDFLARE_AI_GATEWAY_ID?:string};
+export type RuntimeEnv=IntegrationBindings & Omit<Env,'CEL'|'LAYA'|'TRUST_LAYER'|'SF_AUTH'> & {CEL:CelBinding;CONNECTED_CONFIG?:string;LIVE_CONNECTION_SECRET?:string;GOOGLE_API_KEY?:string;CLOUDFLARE_AI_GATEWAY_ID?:string};
 // Transport-independent command implementation; HTTP adapters authenticate callers.
 export async function executeCommand(operation:string,input:any,env:RuntimeEnv):Promise<any> {
   assert(env.SIMULATION_LOCAL==='true','FORBIDDEN');
@@ -57,7 +58,7 @@ export async function executeCommand(operation:string,input:any,env:RuntimeEnv):
         assert(input.tenant && input.resume && typeof input.pendingId==='string','CONTINUATION_REQUIRED');
         const bundle=input.bundle as Bundle,s=await store.load(input.tenant,input.resume);
         assert(s.subject===store.token(input.context?.subject??'') && s.channel===input.context?.channel,'SESSION_IDENTITY_BINDING_MISMATCH');
-        const runtime=new Runtime(bundle,cel,store,liveProvider(bundle.policy,env),input.actions,new LiveServices(env as unknown as Record<string,any>));
+        const runtime=new Runtime(bundle,cel,store,liveProvider(bundle.policy,env),input.actions,new LiveServices(env as unknown as Record<string,any>),undefined,new IntegrationPipeline(env));
         const turn=await runtime.resume(input.tenant,input.resume,input.pendingId,input.output);
         return compact(input.resume,[turn]);
       }
@@ -65,7 +66,7 @@ export async function executeCommand(operation:string,input:any,env:RuntimeEnv):
         const bundle=input.bundle as Bundle;
         assert(bundle.policy.executionMode==='local-live' && input.context?.mode==='local-live','LIVE_ENTRY_REQUIRED');
         assert(input.tenant && input.context.subject && input.context.channel,'TENANT_CONTEXT_REQUIRED');
-        const runtime=new Runtime(bundle,cel,store,liveProvider(bundle.policy,env),{mode:'local-live'},new LiveServices(env as unknown as Record<string,any>));
+        const runtime=new Runtime(bundle,cel,store,liveProvider(bundle.policy,env),{mode:'local-live'},new LiveServices(env as unknown as Record<string,any>),undefined,new IntegrationPipeline(env));
         const occurrence=Math.floor(Date.now()/60000)*60000;
         const event=operation==='/cron'?{id:new Date(occurrence).toISOString(),type:'cron',occurredAt:new Date(occurrence).toISOString(),payload:input.inputs??{}}:input.event;
         assert(event && typeof event.id==='string' && event.id.length>0 && event.id.length<=256 && typeof event.type==='string' && event.type.length>0 && Number.isFinite(Date.parse(event.occurredAt)) && event.payload && typeof event.payload==='object' && !Array.isArray(event.payload),'TRIGGER_EVENT_INVALID');
@@ -100,15 +101,22 @@ export async function executeCommand(operation:string,input:any,env:RuntimeEnv):
       if(operation==='/turns') {assert(input.tenant,'TENANT_REQUIRED');assert(input.resume,'SESSION_REQUIRED');return store.turns(input.tenant,input.resume,input.after??-1);}
       if(['/configure','/set-mock-wait'].includes(operation)) {
         assert(input.tenant && input.resume,'TENANT_SESSION_REQUIRED');
+        if(Object.hasOwn(input,'resumeHandoff'))assert(typeof input.resumeHandoff==='boolean','HANDOFF_RESUME_INVALID');
+        const hasIntegrations=Object.hasOwn(input,'integrations'),hasResume=input.resumeHandoff===true;
         const hasWait=Object.hasOwn(input,'mockWait');
         const hasExtraOutputKeys=operation==='/configure' && Object.hasOwn(input,'allowExtraOutputKeys');
-        assert(hasWait || hasExtraOutputKeys,'SESSION_PATCH_REQUIRED');
+        assert(hasWait || hasExtraOutputKeys || hasIntegrations || hasResume,'SESSION_PATCH_REQUIRED');
         if(hasWait)assert(typeof input.mockWait==='boolean','MOCK_WAIT_FLAG_REQUIRED');
         if(hasExtraOutputKeys)assert(typeof input.allowExtraOutputKeys==='boolean','ALLOW_EXTRA_OUTPUT_KEYS_FLAG_REQUIRED');
         const owner=await store.acquire(input.tenant,input.resume);
         try {
           const s=await store.load(input.tenant,input.resume);
           assert(!s.ended,'SESSION_ENDED');
+          if(hasIntegrations || hasResume){assert(Number.isInteger(input.revision),'SESSION_REVISION_REQUIRED');assert(input.revision===s.version,'SESSION_REVISION_STALE');assert(!s.working,'SESSION_BUSY');}
+          // Needle mode checks disabled.
+//           if(hasIntegrations){const next=integrationSettings(input.integrations,s.integrations??legacyIntegrations);assert(next.needle!=='execute'||input.bundle?.policy.actionMode!=='console','NEEDLE_LIVE_POLICY_REQUIRED');assert(!s.activationOutputsProvided||next.needle==='activate','ACTIVATION_OUTPUTS_REQUIRE_NEW_LIVE_SESSION');s.integrations=next;}
+          if(hasIntegrations)s.integrations=integrationSettings(input.integrations,s.integrations??legacyIntegrations);
+          if(hasResume){assert(s.handoff,'HANDOFF_NOT_PAUSED');delete s.handoff;}
           if(hasWait){assert(!s.working?.awaiting || input.mockWait===true,'SESSION_AWAITING_STUB');s.mockWait=input.mockWait;}
           if(hasExtraOutputKeys)s.allowExtraOutputKeys=input.allowExtraOutputKeys;
           await store.save(s,owner);return sessionView(s,input.bundle);
@@ -118,7 +126,7 @@ export async function executeCommand(operation:string,input:any,env:RuntimeEnv):
         const bundle=input.bundle as Bundle;
         assert(bundle.engine==='agentforce','EINSTEIN_ENGINE_NOT_IMPLEMENTED');
         const provider=liveProvider(bundle.policy,env);
-        const runtime=new Runtime(bundle,cel,store,provider,input.actions,new LiveServices(env as unknown as Record<string,any>));
+        const runtime=new Runtime(bundle,cel,store,provider,input.actions,new LiveServices(env as unknown as Record<string,any>),undefined,new IntegrationPipeline(env));
         assert(input.tenant,'TENANT_REQUIRED');
         let sessionId=input.resume;let expiredSessionId:string|undefined;let initTurn:any=null;
         if(sessionId) {
@@ -134,7 +142,7 @@ export async function executeCommand(operation:string,input:any,env:RuntimeEnv):
           }
         }
         if(!sessionId) {
-          const initialized=await runtime.init(input.tenant,input.context,{mockWait:input.mockWait===true});sessionId=initialized.id;
+          const initialized=await runtime.init(input.tenant,input.context,{mockWait:input.mockWait===true,integrations:input.integrations});sessionId=initialized.id;
           initTurn=initialized.working?.awaiting?initialized.working.turn:initialized.trace[0]??null;
           if(initialized.working?.awaiting)return compact(sessionId,[],initTurn);
           if(initialized.trace[0]?.failure)return ({turns:[],initTurn,...await exportSession(initialized,bundle,store)});

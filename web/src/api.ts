@@ -1,16 +1,30 @@
 import type { CreateSessionInput, SessionPatch, SessionSnapshot, SessionUpdate, SourceSetup, TurnsPage } from '../contracts';
+import type { SfAgentSummary } from '../../cli/sf-auth';
 export const isTransportError = (message:string) => message.startsWith('BACKEND_UNREACHABLE') || message.startsWith('BACKEND_TRUNCATED');
 export function friendlyError(message:string) {
+  if(message==='ACTIVATION_OUTPUTS_REQUIRE_NEW_LIVE_SESSION')return 'Start a new session for live execution after supplying preview action results.';
+  if(message==='HANDOFF_PAUSED')return 'Resume the agent before sending another message.';
+  if(message==='SESSION_REVISION_STALE')return 'The session changed. Refresh it before saving settings.';
+  if(message==='HANDOFF_RULES_REQUIRED')return 'Add human handoff routing rules before enabling Laya.';
+  // Needle disabled: if(message==='NEEDLE_LIVE_POLICY_REQUIRED')return 'Real execution requires a live action policy. Start this source in live mode.';
+  if(/^(TRUST_|LAYA_|NEEDLE_).*(UNAVAILABLE|TIMEOUT|BINDING_REQUIRED)$/.test(message))return 'An enabled integration is unavailable. Check that its Worker is running.';
   if(isTransportError(message))return 'The browser could not reach the worker.';
   if(message.startsWith('SESSION_AWAITING_INPUT')||message.startsWith('SESSION_AWAITING_STUB'))return 'Complete the pending action above before continuing.';
   if(message.startsWith('ACTION_MOCK_OUTPUT_SCHEMA_INVALID'))return 'That result does not match the required fields. Review the required fields.';
   if(message.startsWith('INVALID_JSON')||message.startsWith('REQUEST_BODY_INVALID'))return 'The submitted values are invalid.';
+  if(message==='SF_AGENT_NOT_FOUND')return 'No saved agent by that name for this org and team.';
+  if(message==='SF_AUTH_SELECTOR_INVALID'||message==='SF_AGENT_REQUIRED')return 'Enter a valid Salesforce org id and pick a saved agent.';
+  if(message==='SF_AUTH_NOT_CONFIGURED'||message==='SF_AUTH_MISCONFIGURED')return 'Salesforce auth is not configured on this worker.';
+  if(message==='SF_AGENT_TOO_LARGE')return 'That saved agent exceeds the size limit.';
+  if(message==='SF_AUTH_TIMEOUT'||message==='SF_AUTH_UPSTREAM_FAILED'||message==='SF_SNAPSHOT_UPSTREAM_FAILED')return 'Salesforce auth did not answer. Check that its Worker is running.';
   return "The worker couldn't complete this request.";
 }
+const stagingKey = () => (typeof location === 'undefined' ? '' : new URLSearchParams(location.search).get('stagingKey') ?? '');
 export async function api<T>(path: string, init?: RequestInit, timeoutMs = 240000):Promise<T> {
   let response: Response;
+  const extra = stagingKey();
   try {
-    response = await fetch(path, { ...init, signal: AbortSignal.timeout(timeoutMs), headers: { 'Content-Type': 'application/json', ...(init?.headers ?? {}) } });
+    response = await fetch(path, { ...init, signal: AbortSignal.timeout(timeoutMs), headers: { 'Content-Type': 'application/json', ...(extra ? { 'x-web-staging-key': extra } : {}), ...(init?.headers ?? {}) } });
   } catch {
     throw new Error('BACKEND_UNREACHABLE:' + path);
   }
@@ -22,6 +36,10 @@ export async function api<T>(path: string, init?: RequestInit, timeoutMs = 24000
 }
 export const listSources = (): Promise<{ sources: string[] }> => api('/api/sources');
 export const getSourceSetup = (source:string): Promise<SourceSetup> => api('/api/source-setup?source='+encodeURIComponent(source));
+export const listSfAgents = (org:string,team:string): Promise<{ agents: SfAgentSummary[] }> =>
+  api('/api/sf-agents?org='+encodeURIComponent(org)+'&team='+encodeURIComponent(team));
+export const getSfSourceSetup = (org:string,agent:string,team:string): Promise<SourceSetup> =>
+  api('/api/source-setup?sfOrg='+encodeURIComponent(org)+'&sfAgent='+encodeURIComponent(agent)+'&team='+encodeURIComponent(team));
 export const createSession = (input: CreateSessionInput): Promise<SessionUpdate> => api('/api/sessions', { method: 'POST', body: JSON.stringify(input) });
 export const sendMessage = (id: string, message: {id:string;text:string}): Promise<SessionUpdate> => api('/api/sessions/' + id + '/messages', { method: 'POST', body: JSON.stringify(message) });
 export const closeSession = (id: string): Promise<any> => api('/api/sessions/' + id, { method: 'DELETE' });

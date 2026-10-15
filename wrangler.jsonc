@@ -4,7 +4,13 @@
 	"main": "src/index.ts",
 	"tsconfig": "tsconfig.gateway.json",
 	"compatibility_date": "2026-10-01",
-	"compatibility_flags": ["nodejs_compat"],
+	"services": [
+// Needle disabled:     {"binding":"NEEDLE","service":"tubot-needle","entrypoint":"NeedleRpc"},
+    {"binding":"LAYA","service":"tubot-laya","entrypoint":"LayaRpc"},
+    {"binding":"TRUST_LAYER","service":"tubot-trust-layer","entrypoint":"TrustLayerWorkerEntrypoint"},
+    {"binding":"SF_AUTH","service":"tubot-sf-auth","entrypoint":"TubotSfAuthEntrypoint"}
+  ],
+  "compatibility_flags": ["nodejs_compat"],
 	"workers_dev": true,
 	"observability": {
 		"enabled": true,
@@ -47,6 +53,17 @@
 	"env": {
 		"staging": {
 			"name": "agentcode-gateway-staging",
+			// Staging panel sits on workers.dev: same-account worker subrequests
+			// to *.workers.dev resolve against the internal registry and 404
+			// (edge error 1042). Force public egress so token verification works.
+			"compatibility_flags": ["nodejs_compat", "global_fetch_strictly_public"],
+"services": [
+// Needle disabled:     {"binding":"NEEDLE","service":"tubot-needle","entrypoint":"NeedleRpc"},
+    {"binding":"LAYA","service":"tubot-laya","entrypoint":"LayaRpc"},
+    {"binding":"TRUST_LAYER","service":"tubot-trust-layer","entrypoint":"TrustLayerWorkerEntrypoint"},
+    {"binding":"SF_AUTH","service":"tubot-sf-auth-staging","entrypoint":"TubotSfAuthEntrypoint"}
+  ],
+
 			"ai": { "binding": "AI", "remote": true },
 			"d1_databases": [
 				{

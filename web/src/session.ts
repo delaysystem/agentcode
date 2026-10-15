@@ -1,3 +1,4 @@
+import type { IntegrationSettings } from '../../cli/integration-settings';
 import { createSignal, onCleanup, onMount } from 'solid-js';
 import { createStore, reconcile } from 'solid-js/store';
 import { closeSession, continueSession as continueAction, createSession, getTurns, isTransportError, patchSession, sendMessage } from './api';
@@ -85,6 +86,14 @@ export function useSession() {
     const current=session();if(!current)return;
     const result=await patchSession(current.id,{allowExtraOutputKeys});if(seq===generation)apply(result);
   });
+  const configureIntegrations=(integrations:Partial<IntegrationSettings>)=>run('settings',async seq=>{
+    const current=session();if(!current)return;
+    const result=await patchSession(current.id,{integrations,revision:current.revision});if(seq===generation)apply(result);
+  });
+  const resumeHandoff=()=>run('settings',async seq=>{
+    const current=session();if(!current)return;
+    const result=await patchSession(current.id,{resumeHandoff:true,revision:current.revision});if(seq===generation)apply(result);
+  });
   const end=async()=>{
     const current=session();++generation;
     try{if(current)await closeSession(current.id);}
@@ -99,5 +108,5 @@ export function useSession() {
     });
   });
   onCleanup(()=>{generation++;});
-  return {session,turns:()=>order().map(id=>entries[id]),input,setInput,status,busy,starting,error,setError,notice,start,send,continueSession,continueAfterTurnFailure,continueWithOutput,flipExtraOutputKeys,end};
+  return {session,turns:()=>order().map(id=>entries[id]),input,setInput,status,busy,starting,error,setError,notice,start,send,continueSession,continueAfterTurnFailure,continueWithOutput,flipExtraOutputKeys,configureIntegrations,resumeHandoff,end};
 }

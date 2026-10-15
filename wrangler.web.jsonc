@@ -4,6 +4,12 @@
   "main": "web/worker.ts",
   "tsconfig": "web/tsconfig.json",
   "compatibility_date": "2026-10-05",
+  "services": [
+// Needle disabled:     {"binding":"NEEDLE","service":"tubot-needle","entrypoint":"NeedleRpc"},
+    {"binding":"LAYA","service":"tubot-laya","entrypoint":"LayaRpc"},
+    {"binding":"TRUST_LAYER","service":"tubot-trust-layer","entrypoint":"TrustLayerWorkerEntrypoint"},
+    {"binding":"SF_AUTH","service":"tubot-sf-auth","entrypoint":"TubotSfAuthEntrypoint"}
+  ],
   "compatibility_flags": ["nodejs_compat"],
   "workers_dev": false,
   "assets": { "directory": "web/dist", "binding": "ASSETS" },
@@ -17,5 +23,26 @@
     }
   ],
   "vars": { "SIMULATION_LOCAL": "true" },
-  "dev": { "ip": "127.0.0.1", "port": 3107 }
+  "dev": { "ip": "127.0.0.1", "port": 3107 },
+  "env": {
+    "staging": {
+      "name": "agentcode-web-staging",
+      "workers_dev": true,
+      "vars": { "SIMULATION_LOCAL": "true" },
+      "ai": { "binding": "AI", "remote": true },
+      "services": [
+        {"binding":"LAYA","service":"tubot-laya","entrypoint":"LayaRpc"},
+        {"binding":"TRUST_LAYER","service":"tubot-trust-layer","entrypoint":"TrustLayerWorkerEntrypoint"},
+        {"binding":"SF_AUTH","service":"tubot-sf-auth-staging","entrypoint":"TubotSfAuthEntrypoint"}
+      ],
+      "d1_databases": [
+        {
+          "binding": "STATE",
+          "database_name": "agentcode-gateway-staging",
+          "database_id": "411122ef-4a99-4a0a-ba99-c15d7acffe27",
+          "migrations_dir": "migrations"
+        }
+      ]
+    }
+  }
 }

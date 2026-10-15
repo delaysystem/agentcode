@@ -9,7 +9,7 @@ import { HttpError, httpError, type GatewayEnv, type GatewayQueueMessage, type P
 import {
   acceptWebhook, checkRateLimit, closeSession, configureSession, continueStub, createChannel,
   createSession, deleteChannel, deliverEvent, enqueueCronChannels, eraseSubject, getGatewaySession,
-  getSnapshot, getTurns, listChannels, listScripts, processCron, processWebhook, publishSessionEvent,
+  getSnapshot, getTurns, listChannels, listScripts, listSfAgents, processCron, processWebhook, publishSessionEvent,
   readBounded, requireAuth, runMessage, verifyWebhook,
 } from './gateway-core.ts';
 import { SessionRoom } from './session-room.ts';
@@ -30,7 +30,7 @@ function errorResponse(e: unknown): Response {
   const message = e instanceof Error ? e.message : String(e);
   const status = message.includes('NOT_FOUND') ? 404
     : message.includes('EXPIRED') ? 410
-    : /BUSY|STALE|MISMATCH|AWAITING|ENDED/.test(message) ? 409
+    : /BUSY|STALE|MISMATCH|AWAITING|ENDED|PAUSED|REQUIRE_NEW_LIVE_SESSION/.test(message) ? 409
     : /REQUIRED|INVALID|TOO_LARGE|REJECTED|SIZE_BUDGET|_FAILED$/.test(message) && !message.includes('INIT_FAILED') ? 400
     : message.includes('KEY_REQUIRED') ? 401
     : 500;
@@ -133,6 +133,9 @@ export default {
 
       if (path === '/v1/me' && request.method === 'GET') return json({ ...identity });
       if (path === '/v1/scripts' && request.method === 'GET') return json({ scripts: listScripts() });
+      if (path === '/v1/sf-agents' && request.method === 'GET') {
+        return json({ agents: await listSfAgents(env, identity.teamId, new URL(request.url).searchParams.get('org')) });
+      }
       if (path === '/v1/channels' && request.method === 'GET') return json({ channels: await listChannels(env, identity) });
       if (path === '/v1/channels' && request.method === 'POST') {
         const raw = await readBounded(request, 32_768);

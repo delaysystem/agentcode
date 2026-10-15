@@ -44,6 +44,8 @@ export function TurnView(props: { entry: TurnEntry; index: number; isLatest: boo
     setOutputError('');
     if (await props.onContinueOutput(output)) setOutputText('{\n  \n}');
   };
+  const integrationFailure=()=>/^(TRUST_|TOXICITY_|NEEDLE_|LAYA_|PII_|INTEGRATION_|CONNECTED_MODEL_PROTECTION)/.test(String(turn().failure));
+  const failureReply=()=>String(turn().failure).startsWith('TOXICITY_')?'This message was blocked by safety checks.':integrationFailure()?"An enabled integration couldn't complete this turn.":retryReply;
   const status = () => (turn().status==='AWAITING_STUB'?'AWAITING_STUB':turn().failure ? 'FAILED' : 'OK');
   return (
     <article class="turn">
@@ -58,9 +60,9 @@ export function TurnView(props: { entry: TurnEntry; index: number; isLatest: boo
       </Show>
       <div class="bubble agent">
         <span class="who">Agent{!turn().failure&&turn().turnOutput?.generator ? ' · ' + turn().turnOutput.generator : ''}{!turn().failure&&turn().turnOutput?.reasoning ? ' · ' + turn().turnOutput.reasoning : ''}</span>
-        <p>{turn().failure ? retryReply : turn().turnOutput?.conversationalText ?? '[no outbound message]'}</p>
+        <p>{turn().failure ? failureReply() : turn().turnOutput?.conversationalText ?? '[no outbound message]'}</p>
       </div>
-      <Show when={turn().failure}><div class="alert warn" role="alert">The worker retried this request automatically. Final error: <code>{String(turn().failure)}</code></div></Show>
+      <Show when={turn().failure}><div class="alert warn" role="alert">{integrationFailure()?'The turn stopped before continuing.':'The worker retried this request automatically.'} Final error: <code>{String(turn().failure)}</code></div></Show>
       <Show when={props.isLatest && turn().failure}>
         <div class="row">
           <button class="btn" disabled={props.busy} onClick={props.onContinueSession}>Continue conversation</button>

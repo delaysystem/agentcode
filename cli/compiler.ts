@@ -155,7 +155,11 @@ export class Compiler {
       for(const [name] of topics)if(subagents.some(([n])=>n===name))this.diagnostic('DUPLICATE_SUBAGENT',source,'Topic name collides with a subagent: '+name,'Rename the topic or subagent.');
       for(const [name,a] of [...subagents,...topics])collect(name,a.actions);
     }
+    const routing=text.match(/(?:#|<!--)\s*@laya-routing\s+("[^\n]*")\s*(?:-->)?/)?.[1];
+    const routingRules=routing?JSON.parse(routing):policy?.handoffRoutingRules;
+    if(routingRules!==undefined)assert(typeof routingRules==='string'&&routingRules.trim()&&routingRules.length<=8192,'HANDOFF_RULES_INVALID');
     this.description=describeSource(source,nativeDocument,sourceActions,parsedSource);
+    this.description.routingRules=routingRules??'';
     if(parsedSource && Object.keys(options).length)parsedSource.parseOptions=options;
     if (engine === 'einstein') {
       this.diagnostic('EINSTEIN_ENGINE_NOT_IMPLEMENTED',source,'Einstein dialog execution is deferred.','Use an Agentforce-linked definition for simulation.',null,'warning');
@@ -210,7 +214,8 @@ export class Compiler {
       if(api && api!==policy!.salesforceApiVersion)this.diagnostic('SOURCE_API_VERSION_MISMATCH',path,'Source API version differs from the explicit policy.','Use a policy matching the source API version.');
     }
     if (this.diagnostics.some(d => d.severity === 'error')) return null;
-    const partial = { irVersion:IR_VERSION,compilerVersion:VERSION,celEngine:this.cel.version,sourceHash:hash([...this.contents]),engine,source,sources:[...this.contents].map(([path,text])=>({path,hash:hash(text)})),parsedSource,promptTemplates,...(nativeProgram?{nativeProgram}:{}),policy:policy!,diagnostics:this.diagnostics,lossReport:this.lossReport };
+    const finalPolicy={...policy!,...(routingRules?{handoffRoutingRules:routingRules}:{})};
+    const partial = { irVersion:IR_VERSION,compilerVersion:VERSION,celEngine:this.cel.version,sourceHash:hash([...this.contents]),engine,source,sources:[...this.contents].map(([path,text])=>({path,hash:hash(text)})),parsedSource,promptTemplates,...(nativeProgram?{nativeProgram}:{}),policy:finalPolicy,diagnostics:this.diagnostics,lossReport:this.lossReport };
     return {...partial,bundleHash:hash(partial)};
   }
   private async legacy(source: string, corpus: string[]) {

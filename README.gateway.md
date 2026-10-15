@@ -40,6 +40,8 @@ KEY() { printf 'sha256:'; openssl rand -hex 32; }
 curl -s $GW/v1/scripts -H "Authorization: Bearer $TOKEN" | jq .scripts[0:3]
 
 # Create a session. agentScript is required (or X-Agent-Script header).
+# New sessions default to input/output PII and toxicity protection on
+# (Laya off); pass "integrations" to override for the session's topology.
 SESSION=$(curl -s -X POST $GW/v1/sessions \
   -H "Authorization: Bearer $TOKEN" -H 'Content-Type: application/json' \
   -H "Idempotency-Key: $(KEY)" \
@@ -60,6 +62,32 @@ curl -s -X POST $GW/v1/sessions/$ID/messages \
 curl -s $GW/v1/sessions/$ID -H "Authorization: Bearer $TOKEN" | jq .summary
 curl -s "$GW/v1/sessions/$ID/turns?after=-1" -H "Authorization: Bearer $TOKEN" | jq .turns[0].turn.turnId
 curl -s -X DELETE $GW/v1/sessions/$ID -H "Authorization: Bearer $TOKEN"
+```
+
+## 2b. Salesforce saved agents (D1) over curl
+
+When the gateway holds an `SF_AUTH_CALLER_KEY`, sessions can run an
+Agentforce agentscript saved in Salesforce D1 instead of a bundled corpus
+path. The gateway signs every sf-auth call with a per-org HMAC envelope
+(`agentcode` caller id); the team scope always comes from your panel token.
+
+```sh
+# List saved agents for one org (15-18 char Salesforce org id).
+curl -s "$GW/v1/sf-agents?org=00Dxx0000000001EAE" \
+  -H "Authorization: Bearer $TOKEN" | jq .agents
+
+# Create a session from a saved agent. Exactly one of agentScript/sfAuth;
+# linked values come from your connected session (see web /api/source-setup).
+curl -s -X POST $GW/v1/sessions \
+  -H "Authorization: Bearer $TOKEN" -H 'Content-Type: application/json' \
+  -H "Idempotency-Key: $(KEY)" \
+  -d '{"sfAuth":{"org":"00Dxx0000000001EAE","agent":"ServiceAgent"},
+       "actionMode":"console","subject":"alice","channel":"curl",
+       "linked":{"@MessagingSession.MessagingEndUserId":"e2e-test"}}' \
+  | jq '{id, agentScript}'
+
+# Errors: 400 both sources / bad org / agent missing, 404 unknown agent,
+# 413 agent too large, 503 sf-auth not configured or unreachable.
 ```
 
 ## 3. Stubs (console actions)
@@ -110,6 +138,11 @@ CH=$(curl -s -X POST $GW/v1/channels \
 echo $CH | jq '{webhookPath, webhookSecret}'
 ```
 
+Channels accept the same `"integrations"` object as session creation; it
+becomes the policy for that channel's webhook/cron conversation sessions
+(omitted means the secure session default). `GET /v1/channels` reports each
+channel's stored policy, or `null` when it predates the setting.
+
 Inbound events are HMAC-signed (`X-Webhook-Timestamp` unix seconds,
 `X-Webhook-Signature: sha256=hmac(secret, timestamp + "." + rawBody)`),
 acknowledged with `202`, executed from the Queue, published to the session
@@ -134,9 +167,12 @@ curl -s -o /dev/null -w '%{http_code}\n' -X POST $GW$WEBHOOK_PATH \
 ```sh
 cd agentcode
 bunx wrangler d1 migrations apply STATE --local --persist-to /tmp/gw-state
-bun run dev -- --port 8792 --ip 127.0.0.1 --persist-to /tmp/gw-state \
+bun run gateway:dev -- --port 8792 --ip 127.0.0.1 --persist-to /tmp/gw-state \
   --var PANEL_BASE_URL:http://127.0.0.1:8791
 ```
+
+(`bun run dev` starts the SolidUI + Laya + Trust Layer stack instead; see
+[integration controls](README.integrations.md).)
 
 Secrets (never in `wrangler.jsonc`): `AGENTCODE_STATE_KEY` (32-byte hex),
 `GOOGLE_API_KEY`. Vars: `PANEL_BASE_URL`, `GATEWAY_PROVIDER`
@@ -148,3 +184,5 @@ Secrets (never in `wrangler.jsonc`): `AGENTCODE_STATE_KEY` (32-byte hex),
 `test-login`, Kinde bypassed by a throwaway secret) plus this gateway with
 real local D1, then asserts auth, tenant isolation, sessions, stubs, SSE,
 WebSocket, webhooks with signed callbacks, blind D1 checks, and erasure.
+
+See [integration controls](README.integrations.md) for Laya handoff and resume, and independent input/output PII and toxicity switches over Workers RPC. Needle is commented out.

@@ -5,6 +5,8 @@ export interface GatewaySecrets {
   AGENTCODE_STATE_KEY?: string;
   /** Fallback name accepted for the same key. */
   STATE_ENCRYPTION_KEY?: string;
+  /** tubot-sf-auth per-caller master key for the agentcode RPC identity (secret). */
+  SF_AUTH_CALLER_KEY?: string;
   /** Google AI Studio key used through the AI Gateway binding (secret). */
   GOOGLE_API_KEY?: string;
   GROQ_API_KEY?: string;

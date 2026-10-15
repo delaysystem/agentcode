@@ -1,3 +1,5 @@
+import { defaultIntegrations, integrationSettings } from '../cli/integrations.ts';
+import { parseSfAuthSelector, sfSnapshotSource, signedAuthBinding, type SfAuthBinding, type SfAgentSummary } from '../cli/sf-auth.ts';
 // Agent web tester worker. Same engine as the CLI tester (simulator commands
 // run in-process, CEL runs in-process, corpora are bundled at build time).
 // Local dev only: encrypted sessions and registrations persist in local D1.
@@ -12,7 +14,8 @@ import { validateTimeZone } from '../cli/time-context.ts';
 import { evaluateCel, precompileCel } from '../../n-cel/src/index.ts';
 import { CEL_ENGINE_VERSION, PROMPT_FILES, SOURCES, FILES } from './corpora.gen.ts';
 
-type WebEnv = Env;
+type WebEnv = Omit<Env,'LAYA'|'TRUST_LAYER'|'SF_AUTH'> & import('../cli/integrations.ts').IntegrationBindings & { WEB_STAGING_UNLOCK_KEY?: string }
+  & import('../cli/sf-auth.ts').SfAuthBindings & { SF_AUTH_CALLER_KEY?: string };
 
 interface Session { id:string; workerSession:string; bundle:any; tenant:string; context:any; request:any }
 const state=(env:WebEnv)=>new Store(env.STATE,env.AGENTCODE_STATE_KEY,'latest');
@@ -31,7 +34,7 @@ const localCel = {
 };
 const json = (body: any, status = 200) => Response.json(body, { status });
 const failure = (e: any, status = 500) => json({ error: e instanceof Error ? e.message : String(e) }, status);
-const errorStatus=(message:string)=>message.includes('NOT_FOUND')||message.startsWith('SOURCE_NOT_BUNDLED')?404:message.includes('EXPIRED')?410:/BUSY|STALE|MISMATCH|AWAITING|ENDED/.test(message)?409:/REQUIRED|INVALID|TOO_LARGE|REJECTED/.test(message)?400:500;
+const errorStatus=(message:string)=>message.includes('NOT_FOUND')||message.startsWith('SOURCE_NOT_BUNDLED')?404:message.includes('EXPIRED')?410:/BUSY|STALE|MISMATCH|AWAITING|ENDED|PAUSED|REQUIRE_NEW_LIVE_SESSION/.test(message)?409:/REQUIRED|INVALID|TOO_LARGE|REJECTED/.test(message)?400:500;
 async function retryBackend<T>(operation:()=>Promise<T>,safeToRepeat=true):Promise<T> {
   for(let attempt=0;;attempt++) {
     try{return await operation();}
@@ -56,6 +59,31 @@ async function cmd(env: WebEnv, name: string, input: any) {
   return retryBackend(() => executeCommand('/' + name, input, simEnv(env)), safeToRepeat);
 }
 
+function sfApi(env:WebEnv) {
+  const key = env.SF_AUTH_CALLER_KEY;
+  if (!env.SF_AUTH || typeof key !== 'string' || key.length < 32) throw new Error('SF_AUTH_NOT_CONFIGURED');
+  return signedAuthBinding(env.SF_AUTH, key);
+}
+// Maps sf-auth failures onto this worker's status-code conventions (see errorStatus).
+function sfWebError(error:unknown):never {
+  const message = error instanceof Error ? error.message : String(error);
+  if (/^(SF_|TENANT_)/.test(message)) throw error;
+  if (message.includes('agent_snapshot_not_found')) throw new Error('SF_AGENT_NOT_FOUND');
+  if (message.includes('invalid_agent_name') || message.includes('rpc_org_not_configured') ||
+      message.includes('sf_auth_selector_invalid') || message.includes('sf_auth_agent_invalid')) throw new Error('SF_AUTH_SELECTOR_INVALID');
+  if (message.includes('agent_snapshot_too_large')) throw new Error('SF_AGENT_TOO_LARGE');
+  if (message.includes('rpc_unauthorized') || message.includes('rpc_caller_key')) throw new Error('SF_AUTH_MISCONFIGURED');
+  if (message.includes('SF_AUTH_RPC_TIMEOUT')) throw new Error('SF_AUTH_TIMEOUT');
+  if (message.includes('sf_snapshot_') || message.includes('agent_snapshot_integrity_failed')) throw new Error('SF_SNAPSHOT_UPSTREAM_FAILED');
+  throw new Error('SF_AUTH_UPSTREAM_FAILED');
+}
+async function listSfAgents(env:WebEnv,team:string,org:unknown):Promise<SfAgentSummary[]> {
+  if (!team) throw new Error('TENANT_REQUIRED');
+  try {
+    const { org: checked } = parseSfAuthSelector({ org });
+    return await sfApi(env).listAgentSnapshots({ teamId: team, orgId: checked });
+  } catch (error) { sfWebError(error); }
+}
 function sourceMetadata(found:(typeof SOURCES)[number]) {
   const metadata=Object.fromEntries(Object.entries(FILES).filter(([path])=>path===found.file||path.startsWith(found.root+'/')));
   const localNames=new Set(Object.keys(metadata).map(path=>path.split('/').at(-1)));
@@ -63,8 +91,8 @@ function sourceMetadata(found:(typeof SOURCES)[number]) {
   return metadata;
 }
 const parseOptions={sourcePreference:'auto',decodeBase64:true,warningsAsErrors:false};
-async function describeSource(env:WebEnv,found:(typeof SOURCES)[number],policy:any,actionMode?:string) {
-  return cmd(env,'describe-source',{source:found.file,metadataRoot:found.root,metadata:sourceMetadata(found),policy,parseOptions,...(actionMode?{actionMode}:{})});
+async function describeSource(env:WebEnv,found:(typeof SOURCES)[number],policy:any,actionMode?:string,injected?:Record<string,string>) {
+  return cmd(env,'describe-source',{source:found.file,metadataRoot:found.root,metadata:injected??sourceMetadata(found),policy,parseOptions,...(actionMode?{actionMode}:{})});
 }
 function linkedContext(variables:Record<string,any>,supplied:unknown) {
   assert(supplied===undefined||supplied!==null&&typeof supplied==='object'&&!Array.isArray(supplied),'LINKED_CONTEXT_INVALID');
@@ -97,28 +125,43 @@ function linkedContext(variables:Record<string,any>,supplied:unknown) {
 
 async function createSession(env: WebEnv, input: any) {
   const t0 = Date.now(), id = crypto.randomUUID();
-  const found = SOURCES.find(s => s.id === String(input?.source ?? ''));
-  if (!found) throw new Error('SOURCE_NOT_BUNDLED: ' + String(input?.source ?? '') + ' (run web:corpora to refresh)');
+  const tenant = String(input?.tenant ?? 'web');
+  if (!tenant) throw new Error('TENANT_REQUIRED');
+  const sourceId = String(input?.source ?? '');
+  let found:(typeof SOURCES)[number];
+  let metadata:Record<string,string>;
+  if (input?.sfAuth != null) {
+    if (sourceId) throw new Error('SF_AUTH_SOURCE_INVALID');
+    try {
+      const { org, agent } = parseSfAuthSelector(input.sfAuth);
+      if (!agent) throw new Error('SF_AGENT_REQUIRED');
+      const snapshot = await sfApi(env).getAgentSnapshot({ teamId: tenant, orgId: org }, agent);
+      const built = sfSnapshotSource(snapshot, org);
+      found = built.source; metadata = built.metadata;
+    } catch (error) { sfWebError(error); }
+  } else {
+    const local = SOURCES.find(s => s.id === sourceId);
+    if (!local) throw new Error('SOURCE_NOT_BUNDLED: ' + sourceId + ' (run web:corpora to refresh)');
+    found = local; metadata = sourceMetadata(local);
+  }
   if (!/^[a-f0-9]{64}$/i.test(env.AGENTCODE_STATE_KEY ?? '')) throw new Error('AGENTCODE_STATE_KEY_REQUIRED_32_BYTE_HEX: configure agentcode/.dev.vars');
-  const metadata=sourceMetadata(found);
   let policy = found.policy ? structuredClone(found.policy) : undefined;
   const actionMode = input?.actionMode ?? (policy ? (policy.actionMode === 'console' ? 'console' : 'live') : 'auto');
   if (!['auto', 'console', 'live'].includes(actionMode)) throw new Error('ACTION_MODE_INVALID');
   if (policy && (policy.executionMode !== 'local-live' || !['workers-ai', 'google'].includes(policy.provider?.kind) || policy.synthetic !== (policy.actionMode === 'console'))) throw new Error('LIVE_POLICY_REQUIRED');
   if (policy && (actionMode === 'console') !== (policy.actionMode === 'console')) throw new Error('ACTION_MODE_POLICY_MISMATCH');
   try {
-    const description = await describeSource(env,found,policy,actionMode);
+    const description = await describeSource(env,found,policy,actionMode,metadata);
     if (!description.description) throw new Error('SOURCE_PARSE_REJECTED');
     console.log('[web] ' + id + ' describe-source ok ' + (Date.now() - t0) + 'ms');
     policy ??= description.policy;
     if (!policy) throw new Error((description.policyError ?? 'EXPLICIT_POLICY_REQUIRED') + ': source has no bundled policy');
     policy.budgets = { ...policy.budgets, phaseTimeoutMs: policy.budgets?.phaseTimeoutMs ?? 180000 };
     policy.provider = { ...policy.provider, kind: 'google', model: GEMINI_3_5_FLASH_LITE_MODEL };
-    const tenant = String(input?.tenant ?? 'web');
-    if (!tenant) throw new Error('TENANT_REQUIRED');
     const context = {
       mode: 'local-live',
       subject: String(input?.subject ?? 'web-tester'),
+      // Salesforce adapter disabled: actorId: String(input?.subject ?? 'web-tester'),
       channel: String(input?.channel ?? 'web'),
       timeZone: validateTimeZone(String(input?.timeZone ?? 'UTC')),
       initialVariables: {} as Record<string, any>, linked: linkedContext(description.description.variables,input?.linked), promptContext: {} as Record<string, any>,
@@ -132,7 +175,7 @@ async function createSession(env: WebEnv, input: any) {
       const variables = Object.fromEntries(Object.entries<any>(policy.variables).map(([n, v]) => [n, v.kind === 'linked' ? context.linked[v.linkedTo ?? n] : context.initialVariables[n] ?? v.default]));
       await cmd(env, 'prompt-preview', { bundle, timeZone: context.timeZone, variables });
     }
-    const request = { bundle, tenant, context, responseMode:'turn', actions: { mode: 'local-live', ...(policy.actionMode === 'console' ? { actionMode: 'console' } : {}) } };
+    const request = { bundle, tenant, context, integrations:integrationSettings(input?.integrations??{},{...defaultIntegrations,routingRules:bundle.policy.handoffRoutingRules??''}),responseMode:'turn', actions: { mode: 'local-live', ...(policy.actionMode === 'console' ? { actionMode: 'console' } : {}) } };
     const result = await cmd(env, 'run', { ...request, resume: undefined, messages: [], ...(input?.mockWait === true ? { mockWait: true } : {}) });
     if (result.summary.outcome === 'FAILED') throw new Error('SESSION_INIT_FAILED');
     console.log('[web] ' + id + ' session-init ok ' + (Date.now() - t0) + 'ms');
@@ -158,20 +201,42 @@ const download=(name:string,value:unknown)=>new Response(JSON.stringify(value,nu
 export default {
   async fetch(request:Request,env:WebEnv):Promise<Response> {
     const url=new URL(request.url),path=url.pathname;
-    if(env.SIMULATION_LOCAL!=='true' || !['localhost','127.0.0.1','[::1]'].includes(url.hostname))return failure(new Error('FORBIDDEN'),403);
+    const stagingKey=env.WEB_STAGING_UNLOCK_KEY ?? '',supplied=request.headers.get('x-web-staging-key') ?? '';
+    let stagingUnlock=false;
+    if(stagingKey.length>0 && supplied.length===stagingKey.length) {
+      let diff=0;
+      for(let i=0;i<stagingKey.length;i++)diff|=stagingKey.charCodeAt(i)^supplied.charCodeAt(i);
+      stagingUnlock=diff===0;
+    }
+    if(env.SIMULATION_LOCAL!=='true' || (!['localhost','127.0.0.1','[::1]'].includes(url.hostname) && !stagingUnlock))return failure(new Error('FORBIDDEN'),403);
     const origin=request.headers.get('origin');
     if(origin && origin!==url.origin)return failure(new Error('FORBIDDEN_ORIGIN'),403);
     try {
       if(path==='/api/sources' && request.method==='GET')return json({sources:SOURCES.map(s=>s.id)});
+      if(path==='/api/sf-agents' && request.method==='GET')return json({agents:await listSfAgents(env,url.searchParams.get('team')??'',url.searchParams.get('org'))});
       if(path==='/api/source-setup' && request.method==='GET') {
-        const id=url.searchParams.get('source')??'',found=SOURCES.find(s=>s.id===id);
-        if(!found)return failure(new Error('SOURCE_NOT_BUNDLED:'+id),404);
+        const sfOrg=url.searchParams.get('sfOrg')??'',sfAgent=url.searchParams.get('sfAgent')??'',team=url.searchParams.get('team')??'';
         const actionMode=url.searchParams.get('actionMode')??'auto';
         assert(['auto','console','live'].includes(actionMode),'ACTION_MODE_INVALID');
-        const result=await describeSource(env,found,found.policy?structuredClone(found.policy):undefined,actionMode);
+        let id:string,found:(typeof SOURCES)[number],injected:Record<string,string>|undefined,policy:any;
+        if(sfOrg||sfAgent) {
+          if(!team)throw new Error('TENANT_REQUIRED');
+          try {
+            const selector=parseSfAuthSelector({org:sfOrg||undefined,agent:sfAgent||undefined});
+            if(!selector.agent)throw new Error('SF_AGENT_REQUIRED');
+            const snapshot=await sfApi(env).getAgentSnapshot({teamId:team,orgId:selector.org},selector.agent);
+            const built=sfSnapshotSource(snapshot,selector.org);
+            found=built.source;injected=built.metadata;id=built.source.id;policy=null;
+          } catch(error) { sfWebError(error); }
+        } else {
+          id=url.searchParams.get('source')??'';const local=SOURCES.find(s=>s.id===id);
+          if(!local)return failure(new Error('SOURCE_NOT_BUNDLED:'+id),404);
+          found=local;injected=undefined;policy=found.policy?structuredClone(found.policy):undefined;
+        }
+        const result=await describeSource(env,found,policy,actionMode,injected);
         if(!result.description)throw new Error('SOURCE_PARSE_REJECTED');
         const linkedVariables=Object.entries<any>(result.description.variables).filter(([,variable])=>variable.kind==='linked').map(([name,variable])=>({name,linkedTo:variable.linkedTo||name,type:variable.type,description:variable.description??'',hasDefault:variable.default!==undefined}));
-        return json({source:id,format:result.description.format,policyError:result.policyError,hasBundledPolicy:!!found.policy,preferredActionMode:found.policy?.actionMode??(result.description.format==='legacyxml'?'console':'auto'),linkedVariables,actionNames:Object.keys(result.description.actions)});
+        return json({source:id,routingRules:result.description.routingRules??'',format:result.description.format,policyError:result.policyError,hasBundledPolicy:!!found.policy,preferredActionMode:found.policy?.actionMode??(result.description.format==='legacyxml'?'console':'auto'),linkedVariables,actionNames:Object.keys(result.description.actions)});
       }
       if(path==='/api/sessions' && request.method==='POST')return json(await createSession(env,await body(request)));
       const match=path.match(/^\/api\/sessions\/([0-9a-f-]{36})(?:\/(messages|turns|inspect|report|bundle|continuations))?$/);
@@ -202,7 +267,7 @@ export default {
         }
         if(request.method==='PATCH' && !action) {
           const input=await body(request);
-          assert(Object.keys(input).every(key=>key==='mockWait'||key==='allowExtraOutputKeys'),'SESSION_PATCH_INVALID');
+          assert(Object.keys(input).every(key=>['mockWait','allowExtraOutputKeys','integrations','revision','resumeHandoff'].includes(key)),'SESSION_PATCH_INVALID');
           const result=await cmd(env,'configure',{tenant:session.tenant,resume:session.workerSession,bundle:session.bundle,responseMode:'turn',...input});
           return json(await update(env,session,result));
         }

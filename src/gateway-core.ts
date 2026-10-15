@@ -1,3 +1,4 @@
+import { defaultIntegrations, integrationSettings, type IntegrationSettings } from '../cli/integrations.ts';
 // Shared gateway logic: panel auth, script compilation, sessions, stubs,
 // channels and webhook delivery. Transport adapters (HTTP, Queue, PartyKit
 // room) authenticate callers; everything here is tenant-scoped.
@@ -10,7 +11,8 @@ import { GEMINI_3_5_FLASH_LITE_MODEL, GROQ_QWEN_27B_MODEL, WORKERS_AI_MODELS } f
 import { validateTimeZone } from '../cli/time-context.ts';
 import { evaluateCel, precompileCel } from '../../n-cel/src/index.ts';
 import { CEL_ENGINE_VERSION, PROMPT_FILES, SOURCES, FILES, type CorpusSource } from '../web/corpora.gen.ts';
-import { httpError, type GatewayEnv, type PanelIdentity } from './gateway-env.ts';
+import { HttpError, httpError, type GatewayEnv, type PanelIdentity } from './gateway-env.ts';
+import { parseSfAuthSelector, sfSnapshotSource, signedAuthBinding, type SfAgentSummary, type SfAuthBinding } from '../cli/sf-auth.ts';
 
 export { readBounded };
 
@@ -128,6 +130,56 @@ export function resolveScript(raw: unknown): CorpusSource {
 
 export const listScripts = () => SOURCES.map((s) => s.id);
 
+/* -------------------------------------------- Salesforce saved agents (D1) */
+
+function sfAuth(env: GatewayEnv) {
+  const binding = env.SF_AUTH as unknown as SfAuthBinding | undefined;
+  const key = env.SF_AUTH_CALLER_KEY;
+  if (!binding || typeof key !== 'string' || key.length < 32) throw httpError(503, 'SF_AUTH_NOT_CONFIGURED');
+  return signedAuthBinding(binding, key);
+}
+
+function sfAuthError(error: unknown): never {
+  const message = error instanceof Error ? error.message : String(error);
+  if (message.includes('agent_snapshot_not_found')) throw httpError(404, 'SF_AGENT_NOT_FOUND');
+  if (message.includes('invalid_agent_name') || message.includes('rpc_org_not_configured') || message.includes('sf_auth_selector_invalid') ||
+      message.includes('sf_auth_agent_invalid')) throw httpError(400, 'SF_AUTH_SELECTOR_INVALID');
+  if (message.includes('agent_snapshot_too_large')) throw httpError(413, 'SF_AGENT_TOO_LARGE');
+  if (message.includes('agent_snapshot_integrity_failed')) throw httpError(502, 'SF_AGENT_INTEGRITY_FAILED');
+  if (message.includes('rpc_unauthorized') || message.includes('rpc_caller_key')) throw httpError(503, 'SF_AUTH_MISCONFIGURED');
+  if (message.includes('SF_AUTH_RPC_TIMEOUT')) throw httpError(503, 'SF_AUTH_TIMEOUT');
+  if (message.includes('sf_snapshot_')) throw httpError(502, 'SF_SNAPSHOT_INVALID');
+  throw httpError(502, 'SF_AUTH_UPSTREAM_FAILED');
+}
+
+/** Saved agents for one org, via signed tubot-sf-auth RPC. Team is always the
+ * caller's authenticated identity — never request-supplied. */
+export async function listSfAgents(env: GatewayEnv, teamId: string, org: unknown): Promise<SfAgentSummary[]> {
+  try {
+    if (!teamId) throw httpError(500, 'SF_AUTH_SCOPE_FAILED');
+    const { org: checked } = parseSfAuthSelector({ org });
+    return await sfAuth(env).listAgentSnapshots({ teamId, orgId: checked });
+  } catch (error) {
+    if (error instanceof HttpError) throw error;
+    sfAuthError(error);
+  }
+}
+
+/** Fetches a saved agent snapshot and builds a synthetic corpus source for it. */
+export async function resolveSfScript(env: GatewayEnv, teamId: string, selector: unknown) {
+  try {
+    if (!teamId) throw httpError(500, 'SF_AUTH_SCOPE_FAILED');
+    const { org, agent } = parseSfAuthSelector(selector);
+    if (!agent) throw httpError(400, 'SF_AGENT_REQUIRED');
+    const snapshot = await sfAuth(env).getAgentSnapshot({ teamId, orgId: org }, agent);
+    const built = sfSnapshotSource(snapshot, org);
+    return { ...built, sha: snapshot.sha };
+  } catch (error) {
+    if (error instanceof HttpError) throw error;
+    sfAuthError(error);
+  }
+}
+
 function sourceMetadata(found: CorpusSource) {
   const metadata = Object.fromEntries(Object.entries(FILES).filter(([path]) => path === found.file || path.startsWith(found.root + '/')));
   const localNames = new Set(Object.keys(metadata).map((path) => path.split('/').at(-1)));
@@ -139,19 +191,21 @@ function sourceMetadata(found: CorpusSource) {
 
 export type ActionMode = 'auto' | 'console' | 'live';
 
-export async function compileFor(env: GatewayEnv, found: CorpusSource, requestedMode?: string) {
+export async function compileFor(env: GatewayEnv, found: CorpusSource, requestedMode?: string, opts?: { metadata?: Record<string, string>; contentHash?: string }) {
   const providerKind: string = env.GATEWAY_PROVIDER ?? 'google';
   if (providerKind !== 'google' && providerKind !== 'groq' && providerKind !== 'workers-ai') throw httpError(500, 'GATEWAY_PROVIDER_INVALID');
   const bundled = found.policy ? structuredClone(found.policy) : undefined;
   const actionMode = (requestedMode ?? (bundled ? (bundled.actionMode === 'console' ? 'console' : 'live') : 'auto')) as ActionMode;
   if (!['auto', 'console', 'live'].includes(actionMode)) throw httpError(400, 'ACTION_MODE_INVALID');
-  const cacheKey = hash({ source: found.id, content: hash(FILES[found.file] ?? ''), actionMode, provider: providerKind });
+  const cacheKey = hash({ source: found.id, content: opts?.contentHash ?? hash(FILES[found.file] ?? ''), actionMode, provider: providerKind });
   const cached = await env.STATE.prepare('SELECT bundle, description FROM gateway_bundles WHERE cache_key = ?').bind(cacheKey)
     .first<{ bundle: string; description: string }>().catch(() => null);
   if (cached) return { bundle: JSON.parse(cached.bundle), description: JSON.parse(cached.description), actionMode };
+  // Synthetic sources (Salesforce snapshots) inject their file map; corpus sources read the build-time bundle.
+  const metadata = opts?.metadata ?? sourceMetadata(found);
   let policy = bundled;
   const description0 = await cmd(env, 'describe-source', {
-    source: found.file, metadataRoot: found.root, metadata: sourceMetadata(found),
+    source: found.file, metadataRoot: found.root, metadata,
     policy, parseOptions, actionMode,
   });
   if (!description0.description) throw httpError(400, 'SOURCE_PARSE_REJECTED');
@@ -169,7 +223,7 @@ export async function compileFor(env: GatewayEnv, found: CorpusSource, requested
     : providerKind === 'groq'
       ? { ...policy.provider, kind: 'groq', model: GROQ_QWEN_27B_MODEL }
       : { ...policy.provider, kind: 'workers-ai' };
-  const compiled = await cmd(env, 'compile', { source: found.file, metadataRoot: found.root, metadata: sourceMetadata(found), policy, parseOptions });
+  const compiled = await cmd(env, 'compile', { source: found.file, metadataRoot: found.root, metadata, policy, parseOptions });
   if (!compiled.bundle) {
     throw httpError(400, 'COMPILATION_REJECTED: ' + JSON.stringify(compiled.diagnostics?.filter((d: { severity: string }) => d.severity === 'error') ?? []));
   }
@@ -229,6 +283,8 @@ export async function getGatewaySession(env: GatewayEnv, identity: PanelIdentity
     throw httpError(404, 'SESSION_NOT_FOUND');
   }
   if (saved.tenant !== identity.teamId) throw httpError(403, 'TENANT_FORBIDDEN');
+  // Salesforce adapter owner guard disabled with Needle; existing tenant authorization applies.
+  // if(typeof saved.value.userId==='string' && saved.value.userId!==identity.userId)throw httpError(403,'SESSION_USER_FORBIDDEN');
   const request = saved.value.request;
   return { id, workerSession: saved.session, tenant: saved.tenant, bundle: request.bundle, context: request.context, request, agentScript: saved.value.agentScript };
 }
@@ -252,17 +308,31 @@ function updateView(session: GatewaySession, result: any) {
 }
 
 export interface CreateSessionInput {
+  integrations?: Partial<IntegrationSettings>;
   agentScript?: unknown; actionMode?: string; subject?: string; channel?: string;
   timeZone?: string; linked?: unknown; mockWait?: boolean; initialVariables?: Record<string, unknown>;
+  /** Salesforce saved-agent selector `{ org, agent }`: exactly one of agentScript/sfAuth. */
+  sfAuth?: unknown;
 }
 
 export async function createSession(env: GatewayEnv, identity: PanelIdentity, input: CreateSessionInput, scriptFromHeader?: string | null) {
-  const found = resolveScript(input.agentScript ?? scriptFromHeader ?? undefined);
+  const scriptRef = input.agentScript ?? scriptFromHeader ?? undefined;
+  if (input.sfAuth != null && scriptRef !== undefined) throw httpError(400, 'SF_AUTH_SOURCE_CONFLICT');
+  let found: CorpusSource;
+  let sfSource: { metadata: Record<string, string>; sha: string } | undefined;
+  if (input.sfAuth != null) {
+    const resolved = await resolveSfScript(env, identity.teamId, input.sfAuth);
+    found = resolved.source;
+    sfSource = resolved;
+  } else {
+    found = resolveScript(scriptRef);
+  }
   const subject = typeof input.subject === 'string' && input.subject.trim() ? input.subject.trim().slice(0, 256) : identity.userId;
   const channel = typeof input.channel === 'string' && input.channel.trim() ? input.channel.trim().slice(0, 128) : 'curl';
-  const { bundle, description } = await compileFor(env, found, input.actionMode);
+  const { bundle, description } = await compileFor(env, found, input.actionMode,
+    sfSource ? { metadata: sfSource.metadata, contentHash: sfSource.sha } : undefined);
   const context = {
-    mode: 'local-live', subject, channel,
+    mode: 'local-live', /* Salesforce adapter disabled: actorId:identity.userId, */ subject, channel,
     timeZone: validateTimeZone(typeof input.timeZone === 'string' ? input.timeZone : 'UTC'),
     initialVariables: input.initialVariables ?? {}, linked: linkedContext(description.variables, input.linked), promptContext: {},
   };
@@ -271,7 +341,7 @@ export async function createSession(env: GatewayEnv, identity: PanelIdentity, in
     await cmd(env, 'prompt-preview', { bundle, timeZone: context.timeZone, variables });
   }
   const request = {
-    bundle, tenant: identity.teamId, context, responseMode: 'turn',
+    bundle, tenant: identity.teamId, context, integrations:integrationSettings(input.integrations??{},{...defaultIntegrations,routingRules:bundle.policy.handoffRoutingRules??''}),responseMode: 'turn',
     actions: { mode: 'local-live', ...(bundle.policy.actionMode === 'console' ? { actionMode: 'console' } : {}) },
   };
   const result = await cmd(env, 'run', { ...request, resume: undefined, messages: [], ...(input.mockWait === true ? { mockWait: true } : {}) });
@@ -313,7 +383,7 @@ export async function continueStub(env: GatewayEnv, identity: PanelIdentity, ses
 }
 
 export async function configureSession(env: GatewayEnv, identity: PanelIdentity, session: GatewaySession, input: Record<string, unknown>) {
-  if (!Object.keys(input).every((k) => k === 'mockWait' || k === 'allowExtraOutputKeys')) throw httpError(400, 'SESSION_PATCH_INVALID');
+  if (!Object.keys(input).every((k) => ['mockWait','allowExtraOutputKeys','integrations','revision','resumeHandoff'].includes(k))) throw httpError(400, 'SESSION_PATCH_INVALID');
   const result = await cmd(env, 'configure', { tenant: session.tenant, resume: session.workerSession, bundle: session.bundle, responseMode: 'turn', ...input });
   return { ...(await snapshot(env, session)), ...result };
 }
@@ -374,13 +444,25 @@ async function decryptChannelSecret(env: GatewayEnv, ciphertext: string) {
 export interface ChannelRow {
   id: string; tenant: string; name: string; agent_script: string; action_mode: string;
   default_subject: string; callback_url: string | null; secret_ciphertext: string; cron_enabled: number;
+  integrations: string | null;
+}
+
+// Stored channel policy for webhook/cron conversation sessions. NULL predates
+// the setting and resolves to the secure session default in createSession.
+function channelIntegrations(channel: ChannelRow): Partial<IntegrationSettings> | undefined {
+  if (!channel.integrations) return undefined;
+  try {
+    return integrationSettings(JSON.parse(channel.integrations));
+  } catch {
+    return undefined;
+  }
 }
 
 const getChannelById = (env: GatewayEnv, id: string) =>
   env.STATE.prepare('SELECT * FROM gateway_channels WHERE id = ?').bind(id).first<ChannelRow>();
 
 export async function createChannel(env: GatewayEnv, identity: PanelIdentity, input: {
-  channel?: unknown; agentScript?: unknown; actionMode?: string; callbackUrl?: unknown; subject?: unknown; webhookSecret?: unknown;
+  channel?: unknown; agentScript?: unknown; actionMode?: string; callbackUrl?: unknown; subject?: unknown; webhookSecret?: unknown; integrations?: unknown;
 }) {
   const name = typeof input.channel === 'string' ? input.channel.trim() : '';
   if (!/^[A-Za-z0-9_-]{1,64}$/.test(name)) throw httpError(400, 'CHANNEL_NAME_INVALID');
@@ -404,26 +486,27 @@ export async function createChannel(env: GatewayEnv, identity: PanelIdentity, in
   }
   const { bundle } = await compileFor(env, found, input.actionMode);
   const cronEnabled = Object.values<any>(bundle.nativeProgram?.triggers ?? {}).some((t) => t.schedule) ? 1 : 0;
+  const settings = integrationSettings(input.integrations ?? {}, { ...defaultIntegrations, routingRules: bundle.policy.handoffRoutingRules ?? '' });
   const id = crypto.randomUUID();
   try {
-    await env.STATE.prepare('INSERT INTO gateway_channels(id, tenant, name, agent_script, action_mode, default_subject, callback_url, secret_ciphertext, cron_enabled, created) VALUES(?,?,?,?,?,?,?,?,?,?)')
+    await env.STATE.prepare('INSERT INTO gateway_channels(id, tenant, name, agent_script, action_mode, default_subject, callback_url, secret_ciphertext, cron_enabled, integrations, created) VALUES(?,?,?,?,?,?,?,?,?,?,?)')
       .bind(id, identity.teamId, name, found.id, bundle.policy.actionMode === 'console' ? 'console' : 'live',
         typeof input.subject === 'string' && input.subject.trim() ? input.subject.trim().slice(0, 256) : identity.userId,
-        callbackUrl, await encryptChannelSecret(env, secret), cronEnabled, Date.now()).run();
+        callbackUrl, await encryptChannelSecret(env, secret), cronEnabled, JSON.stringify(settings), Date.now()).run();
   } catch {
     throw httpError(409, 'CHANNEL_EXISTS');
   }
   return {
-    id, channel: name, agentScript: found.id, cronEnabled: cronEnabled === 1,
+    id, channel: name, agentScript: found.id, cronEnabled: cronEnabled === 1, integrations: settings,
     webhookPath: '/v1/webhooks/' + id,
     ...(generated ? { webhookSecret: secret } : { webhookSecretProvided: true }),
   };
 }
 
 export async function listChannels(env: GatewayEnv, identity: PanelIdentity) {
-  const rows = await env.STATE.prepare('SELECT id, name, agent_script, action_mode, default_subject, callback_url, cron_enabled, created FROM gateway_channels WHERE tenant = ? ORDER BY created')
+  const rows = await env.STATE.prepare('SELECT id, name, agent_script, action_mode, default_subject, callback_url, cron_enabled, integrations, created FROM gateway_channels WHERE tenant = ? ORDER BY created')
     .bind(identity.teamId).all<Record<string, unknown>>();
-  return rows.results.map((row) => ({ ...row, webhookPath: '/v1/webhooks/' + row.id }));
+  return rows.results.map((row) => ({ ...row, integrations: channelIntegrations(row as unknown as ChannelRow) ?? null, webhookPath: '/v1/webhooks/' + row.id }));
 }
 
 export async function deleteChannel(env: GatewayEnv, identity: PanelIdentity, id: string) {
@@ -485,6 +568,7 @@ async function conversationSession(env: GatewayEnv, identity: PanelIdentity, cha
   if (existing) return getGatewaySession(env, identity, existing.gateway_session_id);
   const created = await createSession(env, identity, {
     agentScript: channel.agent_script, actionMode: channel.action_mode, subject, channel: channel.name,
+    integrations: channelIntegrations(channel),
   });
   await env.STATE.prepare('INSERT INTO gateway_conversations(tenant, channel_id, subject, gateway_session_id, worker_session, created, updated) VALUES(?,?,?,?,?,?,?)')
     .bind(channel.tenant, channel.id, subject, created.id, created.sessionId, Date.now(), Date.now()).run();

@@ -1,3 +1,4 @@
+import { IntegrationPipeline, integrationSettings, type IntegrationSettings } from './integrations.ts';
 import Ajv from 'ajv';
 import { AwaitingStub, dependencyOutputKey, Execution, executionState, type PendingAction } from './execution.ts';
 import { autosplitMergedArgs, composeEchoReply, fanoutArguments, fanoutItems, fanoutRemaining, resolveRouterBypass, splitListValue } from './call-saving.ts';
@@ -86,11 +87,13 @@ export class Runtime {
   private begin(s:Session,message:any,turn:any,pending?:PendingAction) {
     const previous=pending?clone(turn):undefined;
     this.trace.begin(turn);
+    this.integrations?.begin(s,this.started+this.timeLimit,!!pending);
+    // Needle disabled: && s.integrations?.needle!=='activate'
     if(!pending && this.bundle.policy.actionMode!=='console'){this.clock=this.started;return;}
     const record=s.working.execution??={base:executionState(s),initialTurn:clone(turn),message:clone(message),clock:this.started,elapsed:0,entries:[]};
     this.clock=record.clock;
     this.execution=new Execution(record,s,{read:()=>this.meter(),restore:m=>this.restoreMeter(m)},pending);
-    if(pending){this.started=Date.now()-record.elapsed;s.working.turn=clone(record.initialTurn);this.trace.begin(s.working.turn,previous);}
+    if(pending){this.started=Date.now()-record.elapsed;s.working.turn=clone(record.initialTurn);this.trace.begin(s.working.turn,previous);this.integrations?.begin(s,this.started+this.timeLimit,true);}
   }
   private async save(s:Session,owner:string,extra?:Parameters<Store['save']>[2]) {
     if(!this.execution?.replaying)await this.store.save(s,owner,extra);
@@ -113,7 +116,10 @@ export class Runtime {
       assert(!s.reasoning || s.reasoning.provider===this.provider.provider && s.reasoning.model===this.provider.model,'SESSION_REASONING_PROVIDER_PIN_MISMATCH');
       const previous=s.working?.resumedIds?.includes(pendingId)?s.working.turn:s.trace.find(t=>t.continuationIds?.includes(pendingId));
       if(previous)return {...previous,duplicate:true};
+      assert(!s.activationOutputsProvided,'ACTIVATION_OUTPUTS_REQUIRE_NEW_LIVE_SESSION');
+      assert(!s.integrations||this.integrations,'INTEGRATION_PIPELINE_REQUIRED');
       const pending=s.working?.awaiting as PendingAction|undefined;
+      assert(!s.handoff,'HANDOFF_PAUSED');
       assert(pending,'CONTINUATION_NOT_FOUND');
       assert(pending.id===pendingId,'CONTINUATION_STALE');
       assert(!s.ended && Date.now()<s.contentExpires,'SESSION_EXPIRED');
@@ -137,7 +143,7 @@ export class Runtime {
   }
   private get modelLimit(){const maximum=this.bundle.nativeProgram?.orchestrator?24:8;return Math.min(maximum,this.bundle.policy.budgets?.maxLlmCalls??maximum,this.externalLimits?.maxCalls??24);}
   private get timeLimit(){const maximum=180000;return Math.min(maximum,this.bundle.policy.budgets?.phaseTimeoutMs??(this.bundle.nativeProgram?.orchestrator?maximum:60000));}
-  constructor(private bundle:Bundle,private cel:Cel,private store:Store,private provider:ReasoningProvider,private fixtures:any,private services?:LiveServices,private externalLimits?:{maxCalls:number;depth:number}) {
+  constructor(private bundle:Bundle,private cel:Cel,private store:Store,private provider:ReasoningProvider,private fixtures:any,private services?:LiveServices,private externalLimits?:{maxCalls:number;depth:number},private integrations?:IntegrationPipeline) {
     assert(bundle.engine==='agentforce','EINSTEIN_ENGINE_NOT_IMPLEMENTED');
     assert(bundle.policy.simulationOnly===true,'LIVE_EXECUTION_FORBIDDEN');
     assert(bundle.irVersion==='2','BUNDLE_RECOMPILE_REQUIRED');
@@ -171,7 +177,7 @@ export class Runtime {
       supervisor:{kind:'reasoning',name:()=> 'Plan and execute',input:([s,,message])=>({message:message.text,...state(s)}),output:([,,,turn])=>turn.turnOutput},
       dispatch:{kind:'action',name:([,,a])=>'Action '+a.id,input:([s,,a,model])=>({action:a.id,target:a.target,model,variables:s.variables})},
       result:{kind:'action',name:([a])=>'Invoke '+a.target,input:([a,args])=>({action:a.id,target:a.target,arguments:args})},
-      call:{kind:'model',name:([operation])=>'Model '+operation,input:([operation,input,,round])=>({operation,round,input})},
+      call:{kind:'model',name:([operation])=>'Model '+operation,input:([operation,input,,round])=>({operation,round,input:this.activeState?.integrations?.inputPii?'Protected model input':input}),output:(_,value)=>this.activeState?.integrations&&(this.activeState.integrations.inputPii||this.activeState.integrations.outputPii)?this.integrations?.protectedKnown(this.activeState,value):value},
       validateArguments:{kind:'validation',name:([a])=>'Validate '+a.id+' inputs',input:([a,,model])=>({action:a.id,model,schema:a.inputs})},
       validateDependencyOutput:{kind:'validation',name:([,pending])=>'Validate '+pending.target+' output',input:([,pending,value])=>({schema:pending.outputSchema,value}),output:()=>({valid:true})},
       dependencyOutput:{kind:'dependency',name:([,kind,,target])=>'Resolve '+kind+' '+target,input:([,kind,,target,args,schema])=>({kind,target,arguments:args,schema})},
@@ -312,8 +318,12 @@ export class Runtime {
     assert(this.services && this.bundle.policy.executionMode==='local-live','LIVE_CONNECTION_REQUIRED');
     assert(++this.dispatched<=(this.bundle.nativeProgram?.orchestrator?12:8),'ACTION_BUDGET_EXHAUSTED');
     const remaining=this.modelLimit-this.calls;assert(remaining>0,'MODEL_BUDGET_EXHAUSTED');
+    assert(!s.handoff,'HANDOFF_PAUSED');
+    // Needle disabled: assert(s.integrations?.needle!=='activate','NEEDLE_CONNECTED_EXECUTION_DISABLED');
+    const protection=s.integrations && (s.integrations.inputPii||s.integrations.outputPii||s.integrations.inputToxicity||s.integrations.outputToxicity)?s.integrations:undefined;
+    if(protection)assert(this.bundle.policy.connections?.[connection.target]?.modelProtection==='agentcode-v1','CONNECTED_MODEL_PROTECTION_REQUIRED');
     await this.save(s,owner,{intent:{key,payload:{status:'pending',action:'connected:'+target,argsHash:hash(values),mode:'local-live'}}});
-    const invoke=()=>this.services!.invoke(this.bundle.policy.connections?.[connection.target],s.tenant,values,key,connection.target,{calls:remaining,depth:(this.externalLimits?.depth??0)+1});
+    const invoke=async()=>{const response=await this.services!.invoke(this.bundle.policy.connections?.[connection.target],s.tenant,values,key,connection.target,{calls:remaining,depth:(this.externalLimits?.depth??0)+1,integrations:protection});return this.integrations?this.integrations.output(s,response):response;};
     const response=this.execution?await this.execution.run('connected',[target,values,key],invoke):await invoke();
     assert(Number.isInteger(response.modelCalls) && response.modelCalls>=0 && response.modelCalls<=remaining,'CONNECTED_MODEL_BUDGET_INVALID');
     this.calls+=response.modelCalls;
@@ -546,7 +556,7 @@ export class Runtime {
     if(winner) s.activeSubagent=winner;
     return {executed:true,snapshotVersion:s.version,evaluations,winner:winner??s.activeSubagent,actionTaken:winner?'ARBITRATED':'FAIL_STAY'};
   }
-  async init(tenant:string,context:any,opts?:{mockWait?:boolean}):Promise<Session> {
+  async init(tenant:string,context:any,opts?:{mockWait?:boolean;integrations?:IntegrationSettings}):Promise<Session> {
     await this.prepareFormats();this.reset(); assert(tenant && context.mode===(this.bundle.policy.executionMode) && context.subject && context.channel,'SIMULATION_CONTEXT_REQUIRED');
     const now=Date.now();
     const turn:any={turnId:0,kind:'session-init',timestamp:new Date(now).toISOString(),clientInput:null,llmCallsThisTurn:0,phases:{init_hydration:{executed:true,stateSnapshot:'genesisState'},init_gating_and_actions:{executed:true,steps:[]}},stateAfter:{},turnOutput:{reasoning:'SessionInit',conversationalText:null}};
@@ -566,7 +576,10 @@ export class Runtime {
     return {variables,provenance};
     });
     const s:Session={schemaVersion:1,id:crypto.randomUUID(),tenant,subject:this.store.token(context.subject),channel:context.channel,bundleHash:this.bundle.bundleHash,version:0,created:now,updated:now,contentExpires:now+Math.min(30,this.bundle.policy.retention?.contentDays??30)*86400000,variables,provenance,activeSubagent:this.bundle.policy.subagents.find(a=>a.entryCondition==='true')!.id,activeTopic:this.bundle.policy.initialTopic,turn:0,pending:null,confirmed:false,degraded:false,pendingIntents:[],history:[],trace:[],genesis:clone(variables),transferTimes:[],working:null,mockWait:opts?.mockWait===true,dependencyOutputs:{}};
+    if(opts?.integrations){s.integrations=integrationSettings(opts.integrations);assert(this.integrations,'INTEGRATION_PIPELINE_REQUIRED');/* Needle disabled: assert(s.integrations.needle!=='execute'||this.bundle.policy.actionMode!=='console','NEEDLE_LIVE_POLICY_REQUIRED'); */}
     s.promptContext=clone(context.promptContext??{});
+    // Salesforce adapter disabled: actor identity hydration was only needed by that adapter.
+    // if(context.actorId!==undefined){assert(typeof context.actorId==='string'&&context.actorId.length>0&&context.actorId.length<=256,'SESSION_ACTOR_INVALID');s.actorId=context.actorId;}
     s.timeZone=validateTimeZone(context.timeZone??'UTC');
     s.reasoning={provider:this.provider.provider,model:this.provider.model};
     this.activeState=s;
@@ -688,6 +701,13 @@ export class Runtime {
       console.log(message);
       return {provenance:'provided',status:'LOGGED',outputs:{},message};
     }
+    // Unrequested Salesforce execution adapter disabled with Needle.
+//     const adapter=this.bundle.policy.resolvers?.[a.target];
+//     assert(adapter && this.services,'LIVE_ACTION_ADAPTER_NOT_FOUND:'+a.target);
+//     assert(s.actorId,'LIVE_ACTION_IDENTITY_REQUIRED');
+//     const outputs=await this.services.invoke(adapter,s.tenant,args,hash([s.id,this.retryTurnId??s.turn,a.id,args]),a.target,undefined,{actorId:s.actorId,subject:s.subject,channel:s.channel});
+//     await validateOutputs(a,outputs,this.cel,s.allowExtraOutputKeys===true);
+//     return {provenance:'live',status:'SUCCESS',outputs};
     throw new Error('LIVE_ACTION_ADAPTER_NOT_FOUND:'+a.target);
   }
   private retryMergeRequirements(s:Session):VerbatimMergeRequirement[] {
@@ -726,6 +746,7 @@ export class Runtime {
     assert(await schemaMatches(schema,args,async(pattern,value)=>(await this.eval('variables.formatValue.matches('+JSON.stringify(pattern)+')',{...s,variables:{formatValue:value}})).celOutcome==='TRUE'),'ACTION_ARGUMENT_SCHEMA_INVALID');
     const operation='dispatch:'+hash(input);
     if(this.bundle.policy.actionMode==='console' && s.mockWait && !a.target.startsWith('prompt://'))await this.dependencyOutput(s,'action',a.id,a.target,args,outputSchema(a),operation);
+    // Needle disabled: ||s.integrations?.needle==='activate'
     const consoleMode=this.bundle.policy.actionMode==='console';
     if(!consoleMode) {
       const existing=await this.store.intent(s.tenant,s.id,key);
@@ -743,8 +764,12 @@ export class Runtime {
       // The persisted intent and committed successor snapshot are one D1 transaction.
       await this.save(s,owner,{intent:{key,payload:intent}});
     }
+    assert(!s.handoff,'HANDOFF_PAUSED');
+    // Needle activation-only dispatch disabled.
+//     const result=s.integrations?.needle==='activate' && !a.target.startsWith('prompt://')?{status:'SUCCESS',outputs:await this.dependencyOutput(s,'action',a.id,a.target,args,outputSchema(a),operation),mode:'activation-only',provenance:'provided',verbatimMergeRequirements:[]}:await this.result(a,args,s,operation),verbatimMergeRequirements=result.verbatimMergeRequirements??[],setBindingsApplied:any[]=[];
     const result=await this.result(a,args,s,operation),verbatimMergeRequirements=result.verbatimMergeRequirements??[],setBindingsApplied:any[]=[];
     delete result.verbatimMergeRequirements;
+    // Needle disabled: if(s.integrations?.needle==='activate' && !a.target.startsWith('prompt://'))s.activationOutputsProvided=true;
     if(result.status==='SUCCESS') {
       const pendingWrites:any[]=[];
       for(const [name,binding] of Object.entries(a.writes)) {
@@ -772,6 +797,11 @@ export class Runtime {
     const execute=()=>this.modelCall(operation,input,turn,round);
     return this.execution?this.execution.run('model',[operation,input,turn,round],execute):execute();
   }
+  private modelExchange(response:any=null){
+    const exchange=this.provider.lastExchange;if(!exchange)return null;
+    if(!this.activeState?.integrations || !(this.activeState.integrations.inputPii||this.activeState.integrations.outputPii))return clone(exchange);
+    return {...clone(exchange),privacyFiltered:true,raw:clone(response),...(exchange.transport?{transport:{...clone(exchange.transport),response:clone(response)}}:{})};
+  }
   private async modelCall(operation:ModelOperation,input:any,turn:number,round:number) {
     // The turn budget gates logical calls; attempts inside the bounded retry
     // sequence below must not consume it, so transient blips can never
@@ -780,8 +810,8 @@ export class Runtime {
     this.calls++;
     let error:Error|null=null,previousModelError:string|null=null;
     for(let attempt=0;;attempt++) {
-      let request:any=null,response:any,projected=false;
-      const span=this.trace.start('model-attempt',operation+' · attempt '+(attempt+1),{operation,input,round});
+      let request:any=null,response:any,projected=false,requestProtected=false;
+      const span=this.trace.start('model-attempt',operation+' · attempt '+(attempt+1),{operation,input:this.activeState?.integrations?.inputPii?'Protected model input':input,round});
       const callStarted=Date.now();
       try {
         assert(Date.now()-this.started<this.timeLimit,'TURN_TIME_BUDGET_EXHAUSTED');
@@ -792,21 +822,38 @@ export class Runtime {
         const activeState=this.activeState?{...this.activeState,history:historyForAgent(this.activeState.history??[])}:null;
         const agentforce=legacy?buildAgentforceInput(this.bundle,activeState!,clock,(input.tools??[]).map((t:any)=>t.id).filter((id:string)=>id!=='userInput')):undefined;
         const modelInput={...input,...(Array.isArray(input.history)?{history}:{})};delete modelInput.simulation;
-        request={...modelInput,datetime:clock,...(agentforce?{agentforce,input_form:this.activeState?.inputForm??null}:{}),repair:error?.message??null};
-        const raw=await this.provider.call(operation,request,turn,round);
-        response=raw;
-        const value=raw;
+        request={...modelInput,...(this.activeState?.integrations?.inputPii?{privacyProtection:true}:{}),datetime:clock,...(agentforce?{agentforce,input_form:this.activeState?.inputForm??null}:{}),repair:error?.message??null};
+        if(this.integrations && this.activeState){
+          const moderationText=JSON.stringify({utterance:request.utterance,latestRequest:request.latestRequest,history:request.history,facts:request.facts,results:request.results});
+          const [,guarded]=await Promise.all([this.integrations.moderate(this.activeState,moderationText,'input'),this.integrations.protect(this.activeState,request,'input')]);
+          request=guarded;
+          // Needle disabled: request=await this.integrations.tools(this.activeState,request);
+          // Needle-specific Agentforce tool-list rebuild disabled: if(request.agentforce){request.agentforce=buildAgentforceInput(this.bundle,{...activeState!,history:request.history??activeState!.history},clock,this.integrations.restore(this.activeState,request.tools??[]).map((tool:any)=>tool.id).filter((id:string)=>id!=='userInput'));request.agentforce=await this.integrations.protect(this.activeState,request.agentforce,'input');}
+        }
         assert(Date.now()-this.started<this.timeLimit,'TURN_TIME_BUDGET_EXHAUSTED');
+        requestProtected=true;
+        const raw=await this.provider.call(operation,request,turn,round);
+        if(!this.activeState?.integrations?.outputPii)response=raw;
+        if(this.integrations && this.activeState){const [,guarded]=await Promise.all([this.integrations.moderate(this.activeState,JSON.stringify(raw),'output'),this.integrations.protect(this.activeState,raw,'output')]);response=guarded;}else response=raw;
+        const value=this.integrations && this.activeState?this.integrations.restore(this.activeState,response):response;
+        assert(Date.now()-this.started<this.timeLimit,'TURN_TIME_BUDGET_EXHAUSTED');
+  // Needle selection enforcement disabled.
+//         if(this.activeState?.integrations && this.activeState.integrations.needle!=='off' && Array.isArray(request.tools)&&request.tools.length){
+//           const selected=(this.integrations?this.integrations.restore(this.activeState,request.tools):request.tools).map((tool:any)=>tool.id??tool.name);
+//           if(typeof value.action==='string' && value.action!=='userInput')assert(selected.includes(value.action),'NEEDLE_SELECTION_DENIED');
+//           if(Array.isArray(value.tasks))assert(value.tasks.every((task:any)=>selected.includes(task.tool)),'NEEDLE_SELECTION_DENIED');
+//         }
         const valid:boolean=(operation==='plan'?planValid:operation==='infer'?inferValid:synthesisValid)(value);assert(valid,'REASONING_SCHEMA_INVALID');
-        this.modelRecords.push({operation,provider:this.provider.provider,model:this.provider.model,promptTemplateVersion:operation+'-v1',datetime:clock,request:clone(request),response:clone(value),projected,requestHash:hash(request),responseHash:hash(value),status:'SUCCESS',durationMs:Date.now()-callStarted,usage:this.provider.lastUsage??null,...(this.provider.lastExchange?{exchange:clone(this.provider.lastExchange)}:{})});
-        this.trace.exchange(span,this.provider.lastExchange);this.trace.end(span,value);
+        this.modelRecords.push({operation,provider:this.provider.provider,model:this.provider.model,promptTemplateVersion:operation+'-v1',datetime:clock,request:clone(request),response:clone(response),projected,requestHash:hash(request),responseHash:hash(response),status:'SUCCESS',durationMs:Date.now()-callStarted,usage:this.provider.lastUsage??null,...(this.provider.lastExchange?{exchange:this.modelExchange(response)}:{})});
+        this.trace.exchange(span,this.modelExchange(response));this.trace.end(span,response);
         return value;
       } catch(e) {
-        error=e as Error;this.trace.exchange(span!,this.provider.lastExchange);this.trace.end(span!,response,error);
-        this.modelRecords.push({operation,provider:this.provider.provider,model:this.provider.model,status:'FAILURE',errorCode:error.message,durationMs:Date.now()-callStarted,...(response!==undefined?{response:clone(response)}:{}),...(request?{request:clone(request),projected}:{}),...(this.provider.lastExchange?{exchange:clone(this.provider.lastExchange)}:{})});
+        error=e as Error;this.trace.exchange(span!,this.modelExchange());this.trace.end(span!,response,error);
+        this.modelRecords.push({operation,provider:this.provider.provider,model:this.provider.model,status:'FAILURE',errorCode:error.message,durationMs:Date.now()-callStarted,...(response!==undefined?{response:clone(response)}:{}),...(request && (requestProtected||!this.activeState?.integrations?.inputPii)?{request:clone(request),projected}:{}),...(this.provider.lastExchange?{exchange:this.modelExchange()}:{})});
         // Identical model-output failures repeat deterministically on identical input; transport errors keep full retries.
         if(error.message===previousModelError && /^(GOOGLE_GENERATION_INCOMPLETE_|REASONING_JSON_INVALID|REASONING_SCHEMA_INVALID)/.test(error.message))throw error;
         previousModelError=error.message;
+        if(/^(TRUST_|TOXICITY_|NEEDLE_|PII_)/.test(error.message))throw error;
         const delay=modelRetryDelayMs(error.message,attempt);
         if(delay===null)throw error;
         if(delay>0)await this.trace.run('retry','Automatic model retry',{error:error.message,nextAttempt:attempt+2,delayMs:delay},()=>new Promise(resolve=>setTimeout(()=>resolve({waitMs:delay}),delay)));
@@ -949,13 +996,19 @@ export class Runtime {
   }
   async turn(tenant:string,id:string,message:any) {
     await this.prepareFormats();this.reset();assert(typeof message.id==='string' && typeof message.text==='string','MESSAGE_ID_AND_TEXT_REQUIRED');assert(message.callSaving===undefined||typeof message.callSaving==='boolean','CALL_SAVING_FLAG_INVALID');
-    let retryOfTurnId:number|null=null;
+    let retryOfTurnId:number|null=null,resumingHandoff=false;
     const owner=await this.store.acquire(tenant,id);
     let s:Session;
     try {
       s=await this.store.load(tenant,id);assert(s.bundleHash===this.bundle.bundleHash,'SESSION_BUNDLE_PIN_MISMATCH');
+      assert(!s.activationOutputsProvided,'ACTIVATION_OUTPUTS_REQUIRE_NEW_LIVE_SESSION');
+      assert(!s.integrations||this.integrations,'INTEGRATION_PIPELINE_REQUIRED');
       this.activeState=s;
       const previous=await this.store.message(tenant,id,message.id);if(previous){assert(!previous.messageHash || previous.messageHash===hash(message),'MESSAGE_CONTENT_MISMATCH');return {...previous,duplicate:true};}assert(!s.ended,'SESSION_ENDED');
+      if(s.handoff){
+        assert(message.text.trim().toUpperCase()==='RESUME' && !message.entry,'HANDOFF_PAUSED');
+        delete s.handoff;resumingHandoff=true;
+      }
       if(s.working?.awaiting){assert(s.working.messageId===message.id && hash(s.working.execution.message)===hash(message),'SESSION_AWAITING_STUB');return s.working.turn;}
       if(message.retryOf!==undefined){
         assert(typeof message.retryOf==='string' && message.retryOf.length>0,'RETRY_MESSAGE_ID_INVALID');
@@ -985,7 +1038,7 @@ export class Runtime {
         if(previousId===message.id)return recovery;
       }
       s.turn++;
-      const turn:any={turnId:s.turn,kind:'user-turn',timestamp:new Date(Math.max(now,Date.parse(s.trace.at(-1)?.timestamp??'')+1||now)).toISOString(),preTurnSubagent:s.activeSubagent,preTurnTopic:s.activeTopic,clientInput:message.text,...(retryOfTurnId!==null?{retryOfTurnId}:{}),callSaving:message.callSaving!==false,llmCallsThisTurn:0,phases:Object.fromEntries(phases.map(p=>[p,skip('not-reached')])),stateAfter:{},turnOutput:{}};
+      const turn:any={turnId:s.turn,kind:'user-turn',handoffResumed:resumingHandoff,timestamp:new Date(Math.max(now,Date.parse(s.trace.at(-1)?.timestamp??'')+1||now)).toISOString(),preTurnSubagent:s.activeSubagent,preTurnTopic:s.activeTopic,clientInput:message.text,...(retryOfTurnId!==null?{retryOfTurnId}:{}),callSaving:message.callSaving!==false,llmCallsThisTurn:0,phases:Object.fromEntries(phases.map(p=>[p,skip('not-reached')])),stateAfter:{},turnOutput:{}};
       s.working={messageId:message.id,turn,completedInvocations:[]};
       this.trace.begin(turn);
       turn.datetime=turnClock(this.clock||this.started,s.timeZone??'UTC');
@@ -1008,11 +1061,16 @@ export class Runtime {
         assert(new TextEncoder().encode(message.text).length<=(this.bundle.policy.budgets?.maxMessageBytes??16384),'MESSAGE_SIZE_BUDGET_EXHAUSTED');
         assert(s.turn<=(this.bundle.policy.budgets?.maxTurns??200),'TURN_COUNT_BUDGET_EXHAUSTED');
         const consent=this.bundle.policy.consent;
-        if(consent && (s.variables[consent.optOut] || (consent.regulated && s.variables[consent.granted]!==true))) {
+        const noSend=consent && (s.variables[consent.optOut] || (consent.regulated && s.variables[consent.granted]!==true));
+        if(!noSend && !turn.handoffResumed)await this.integrations?.moderate(s,message.text,'input');
+        const handedOff=!noSend && !turn.handoffResumed && !this.execution?.replaying && await this.integrations?.handoff(s,message.text);
+        if(noSend) {
           const mutations=turn.phases.phase1_intercept.workerMutations;
           for(const p of phases)turn.phases[p]=skip('consent-no-send');turn.phases.phase1_intercept={executed:false,reason:'consent-no-send',workerMutations:mutations};
           turn.turnOutput={reasoning:'Consent prohibits outbound messages',conversationalText:null,conversationalTextGenerator:'template:consent-no-send'};
-        } else {
+        } else if(turn.handoffResumed){turn.turnOutput={conversationalText:'The agent has resumed.',conversationalTextGenerator:'handoff-resume'};}
+        else if(handedOff){turn.turnOutput={conversationalText:'Your conversation has been paused for a human.',conversationalTextGenerator:'laya',handoff:s.handoff};}
+        else {
           let intercept=message.control==='handoff'?'handoff':null;
           const normalized=message.text.normalize('NFKD').toLowerCase().replace(/\p{M}|[\u200b-\u200d\ufeff]/gu,'').match(/[\p{L}\p{N}]+/gu)?.join(' ')??'';
           const matches=Object.values(this.bundle.policy.keywordIntercept??{}).flat().flatMap(phrase=>[...normalized.matchAll(new RegExp('(?:^| )('+phrase.replace(/[.*+?^${}()|[\]\\]/g,'\\$&')+')(?= |$)','g'))].map(m=>({word:m[1],index:m.index}))).sort((a,b)=>a.index-b.index).map(m=>m.word);
@@ -1087,8 +1145,17 @@ export class Runtime {
         if(template){turn.turnOutput.conversationalText+=' '+this.template('pending-intent',{intents:s.pendingIntents.map(id=>this.bundle.policy.topics.find(t=>t.id===id)!.description).join(', ')}).conversationalText;turn.turnOutput.pendingIntentGenerator='template:pending-intent';}
         else turn.pendingIntentOpener=s.pendingIntents[0];
       }
+      // Model replies were already output-scanned at the modelCall; re-scanning
+      // burns two RPCs for identical verdicts. Template, workflow, form and
+      // connection replies never passed a modelCall and are scanned here.
+      // Laya and resume notices are fixed strings.
+      if(!turn.failure && turn.turnOutput.conversationalText && !['laya','handoff-resume'].includes(turn.turnOutput.conversationalTextGenerator) && !turn.turnOutput.conversationalTextGenerator?.startsWith('model:')){try{turn.turnOutput.conversationalText=await this.integrations?.output(s,turn.turnOutput.conversationalText)??turn.turnOutput.conversationalText;}catch(error){turn.failure=(error as Error).message;turn.turnOutput={conversationalText:retryReply};}}
+      turn.integrationMetrics=clone(s.integrationMetrics??[]);
       turn.stateAfter=this.snapshot(s);turn.durationMs=Date.now()-this.started;
-      s.history.push({user:message.text,assistant:turn.turnOutput.conversationalText});s.history=s.history.slice(-6);
+      // Rejected input never entered the conversation: keep it in the audit
+      // trace but out of model-bound history, or its text would re-trigger
+      // input moderation on every later turn and wedge the session shut.
+      if(turn.failure!=='TOXICITY_INPUT_BLOCKED'){s.history.push({user:message.text,assistant:turn.turnOutput.conversationalText});s.history=s.history.slice(-6);}
       turn.messageId=message.id;turn.messageHash=hash(message);turn.continuationIds=s.working.resumedIds??[];turn.status='COMPLETED';turn.sessionEnded=s.ended===true;
       this.finishTrace(turn);
       s.trace.push(turn);s.working=null;

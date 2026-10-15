@@ -33,7 +33,7 @@ export async function independentSession(live:Awaited<ReturnType<typeof prepareL
     // Wrangler-under-Bun truncates piped stdout at 64KB; large turn payloads
     // must round-trip through a file instead of a stdout pipe.
     const tmp=join(tmpdir(),`agentcode-sql-${crypto.randomUUID()}.json`);
-    const args=['bun','run',join(live.project,'node_modules/.bin/wrangler'),'d1','execute','agentcode-simulation','--local','--persist-to',live.state,'--config',join(live.project,'wrangler.simulator.jsonc'),'--command',query,'--json'];
+    const args=['bun','x','--no-install','wrangler','d1','execute','agentcode-simulation','--local','--persist-to',live.state,'--config',join(live.project,'wrangler.simulator.jsonc'),'--command',query,'--json'];
     const child=Bun.spawn(['bash','-o','pipefail','-c',args.map(quote).join(' ')+' > '+quote(tmp)],{cwd:live.project,stdout:'pipe',stderr:'pipe'});
     const [stdout,stderr,code]=await Promise.all([new Response(child.stdout).text(),new Response(child.stderr).text(),child.exited]);
     try {

@@ -1,3 +1,4 @@
+import type { IntegrationSettings } from './integration-settings.ts';
 import { assert, hash } from './common.ts';
 import { createHmac } from 'node:crypto';
 import { schemaMatches, validateSchemaSubset } from './schema.ts';
@@ -40,7 +41,9 @@ export function parsePrompt(root: any, source: string): PromptTemplate {
 }
 
 export interface LiveTarget {
-  kind: 'http' | 'binding' | 'd1'; endpoint?: string; binding?: string; secret?: string;
+  modelProtection?: 'agentcode-v1';
+  kind: 'http' | 'binding' | 'd1'; // | 'rpc' (unrequested action adapter disabled)
+  endpoint?: string; binding?: string; secret?: string;
   tenants: string[]; inputSchema: any; outputSchema: any; query?: string; parameters?: string[];
 }
 export async function readBounded(response:Response|Request,maximum:number):Promise<string> {
@@ -53,12 +56,20 @@ export async function readBounded(response:Response|Request,maximum:number):Prom
 }
 export class LiveServices {
   constructor(private env: Record<string, any>) {}
-  async invoke(target: LiveTarget | undefined, tenant: string, input: any, id: string, agent?:string,limits?:{calls:number;depth:number}): Promise<any> {
+  async invoke(target: LiveTarget | undefined, tenant: string, input: any, id: string, agent?:string,limits?:{calls:number;depth:number;integrations?:IntegrationSettings}): Promise<any> {
     assert(target, 'LIVE_TARGET_NOT_FOUND');
     assert(target.tenants?.includes(tenant), 'LIVE_TARGET_FORBIDDEN');
     const matches = (schema: any, value: any) => schemaMatches(schema, value, async () => { throw new Error('LIVE_SCHEMA_PATTERN_UNSUPPORTED'); });
     assert(target.inputSchema && target.outputSchema && await matches(target.inputSchema, input), 'LIVE_INPUT_SCHEMA_INVALID');
+    if(limits?.integrations)assert(target.modelProtection==='agentcode-v1','CONNECTED_MODEL_PROTECTION_REQUIRED');
     let output: any;
+    // Unrequested action adapter RPC transport disabled.
+//     if(target.kind==='rpc'){
+//       const service=this.env[target.binding??''] as {invoke?: (request:{tenant:string;arguments:unknown;idempotencyKey:string;target?:string;identity?:{actorId:string;subject:string;channel:string};integrations?:IntegrationSettings;modelBudget?:{calls:number;depth:number}})=>Promise<unknown>}|undefined;
+//       assert(typeof service?.invoke==='function','LIVE_RPC_BINDING_REQUIRED');
+//       const {boundedRpc}=await import('./integrations.ts');
+//       output=await boundedRpc(()=>service!.invoke!({tenant,arguments:input,idempotencyKey:id,...(agent?{target:agent}:{}),...(identity?{identity}:{}),...(limits?{modelBudget:{calls:limits.calls,depth:limits.depth},...(limits.integrations?{integrations:limits.integrations}:{})}:{})}),'LIVE_RPC');
+//     }
     if (target.kind === 'd1') {
       const db = this.env[target.binding ?? ''];
       assert(db?.prepare && /^\s*(SELECT|WITH)\b/i.test(target.query ?? '') && !/;/.test(target.query!), 'LIVE_READ_QUERY_REQUIRED');
@@ -78,7 +89,7 @@ export class LiveServices {
       const secret = this.env[target.secret ?? '']; assert(typeof secret === 'string' && secret.length >= 32, 'LIVE_CREDENTIAL_REQUIRED');
       const url = new URL(target.endpoint ?? 'https://binding.internal/invoke');
       assert(url.protocol === 'https:' || url.protocol === 'http:' && ['127.0.0.1', 'localhost', '[::1]'].includes(url.hostname), 'LIVE_ENDPOINT_FORBIDDEN');
-      const request = new Request(url, { method: 'POST', headers: { 'Content-Type': 'application/json', Authorization: 'Bearer ' + secret, 'X-Tenant': tenant, 'Idempotency-Key': id,...(agent?{'X-Agent-Target':agent}:{}),...(limits?{'X-Model-Budget':String(limits.calls),'X-Delegation-Depth':String(limits.depth)}:{}) }, body: JSON.stringify(input), signal: AbortSignal.timeout(60000), redirect: 'manual' });
+      const request = new Request(url, { method: 'POST', headers: { 'Content-Type': 'application/json', Authorization: 'Bearer ' + secret, 'X-Tenant': tenant, 'Idempotency-Key': id,...(agent?{'X-Agent-Target':agent}:{}),...(limits?{'X-Model-Budget':String(limits.calls),'X-Delegation-Depth':String(limits.depth),...(limits.integrations?{'X-Agentcode-Integrations':JSON.stringify(limits.integrations)}:{})}:{}) }, body: JSON.stringify(input), signal: AbortSignal.timeout(60000), redirect: 'manual' });
       const service = target.kind === 'binding' ? this.env[target.binding ?? ''] : null;
       assert(target.kind === 'http' || service?.fetch, 'LIVE_BINDING_NOT_FOUND');
       let response:Response;

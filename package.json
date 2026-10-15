@@ -4,8 +4,8 @@
   "private": true,
   "scripts": {
     "deploy": "wrangler deploy",
-    "dev": "wrangler dev",
-    "start": "wrangler dev",
+    "dev": "bun web/start-integrations.ts",
+    "start": "bun run dev",
     "test": "vitest",
     "cf-typegen": "wrangler types",
     "agentcode": "bun launcher.ts",
@@ -17,8 +17,7 @@
     "web:build": "vite build --config web/vite.config.ts",
     "web:corpora": "bun web/bundle-corpora.ts",
     "web:migrate": "wrangler d1 migrations apply agentcode-simulation --local --config wrangler.web.jsonc",
-    "preweb": "bun run web:corpora && bun run web:build && bun run web:migrate",
-    "web": "wrangler dev --config wrangler.web.jsonc",
+    "web": "bun web/start-integrations.ts",
     "typecheck:web": "tsc --project web/tsconfig.json && tsc --project web/tsconfig.ui.json",
     "typecheck:tester": "tsc --project tsconfig.tester.json",
     "test:tester": "bun test/live-source-setup.ts && bun test/live-thinking-output.ts && bun test/live-tester.ts && bun test/live-tester-terminal.ts",
@@ -29,6 +28,7 @@
     "test:agentforce-input": "bun test/live-agentforce-input.ts",
     "typecheck:gateway": "tsc --project tsconfig.gateway.json",
     "test:gateway": "bun test/gateway-live.ts",
+    "test:sf-agents": "bun test/sf-agents-live.ts",
     "test:web": "bun test/live-web-session.ts --browser",
     "test:web-corpus": "bun test/live-web-agent-corpus.ts",
     "test:recovery": "bun test/live-web-recovery.ts",
@@ -36,7 +36,11 @@
     "test:reasoning-schema-live": "bun test/reasoning-schema-live.ts",
     "test:output-schema-toggle-live": "bun test/output-schema-toggle-live.ts",
     "test:continuations": "bun test/live-continuations.ts",
-    "test:performance": "bun test/live-performance.ts"
+    "test:performance": "bun test/live-performance.ts",
+    "test:integrations": "bun test/live-integrations.ts",
+    "test:integrations:curl": "bun test/live-integrations.ts",
+    "test:integrations:ci": "bun test/run-curl-integrations.ts",
+    "gateway:dev": "wrangler dev"
   },
   "devDependencies": {
     "@cloudflare/vitest-plugin": "^1.0.0",
