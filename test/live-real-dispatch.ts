@@ -182,7 +182,7 @@ try {
       if (typeof ts.extends === 'string' && !isAbsolute(ts.extends)) ts.extends = join(dirname(origTs), ts.extends);
       const tsOut = 'tsconfig.gen.' + randomBytes(2).toString('hex') + '.json';
       await writeFile(join(tmp, tsOut), JSON.stringify(ts));
-      cfg.tsconfig = tsOut;
+      cfg.tsconfig = join(tmp, tsOut);
     }
     if (cfg.assets && typeof cfg.assets.directory === 'string') cfg.assets.directory = abs(cfg.assets.directory);
     for (const d1 of cfg.d1_databases ?? []) if (typeof d1.migrations_dir === 'string') d1.migrations_dir = abs(d1.migrations_dir);
