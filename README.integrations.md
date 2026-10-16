@@ -103,7 +103,7 @@ bun run typecheck:simulator
 bun run web
 ```
 
-`bun run dev` (also `bun run web`) builds SolidUI, migrates its D1 database, and starts SolidUI, Laya and Trust Layer together in one Wrangler process. Each Worker loads secrets from its own config directory. Trust Layer’s custom Rust/WASM build runs from its project directory. The multiworker `wrangler dev` step runs under Node (its proxy control channel hangs under Bun); everything else stays on Bun. Use `bun run gateway:dev` for the gateway alone. Configure the existing local secrets in each project. Remote AI and Laya access must be available. No mocks substitute for missing services.
+`bun run dev` (also `bun run web`) builds SolidUI, migrates its D1 database, and starts SolidUI, Laya, Trust Layer, and tubot-sf-auth together in one Wrangler process. Each Worker loads secrets from its own config directory. Trust Layer’s custom Rust/WASM build runs from its project directory. The multiworker `wrangler dev` step runs under Node (its proxy control channel hangs under Bun); everything else stays on Bun. Use `bun run gateway:dev` for the gateway alone. Configure the existing local secrets in each project. Remote AI and Laya access must be available. No mocks substitute for missing services.
 
 With the local web Worker running:
 

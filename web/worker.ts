@@ -6,7 +6,7 @@ import { assertOrgId } from '../cli/sf-auth-sign.ts';
 // Local dev only: encrypted sessions and registrations persist in local D1.
 //   bun run web:corpora && bun run web:build && bun run web
 import { Store, sessionView } from '../cli/store.ts';
-import { assert } from '../cli/common.ts';
+import { assert, hash } from '../cli/common.ts';
 import { readBounded } from '../cli/prompts.ts';
 import type { SessionSnapshot, SessionUpdate } from './contracts.ts';
 import { executeCommand } from '../cli/commands.ts';
@@ -14,6 +14,7 @@ import { GEMINI_3_5_FLASH_LITE_MODEL } from '../cli/providers.ts';
 import { validateTimeZone } from '../cli/time-context.ts';
 import { evaluateCel, precompileCel } from '../../n-cel/src/index.ts';
 import { CEL_ENGINE_VERSION, PROMPT_FILES, SOURCES, FILES } from './corpora.gen.ts';
+import { backendRetryDelayMs, errorStatus } from './error-status.ts';
 
 type WebEnv = Omit<Env,'LAYA'|'TRUST_LAYER'|'SF_AUTH'> & import('../cli/integrations.ts').IntegrationBindings & { WEB_STAGING_UNLOCK_KEY?: string }
   & import('../cli/sf-auth.ts').SfAuthBindings & { SF_AUTH_CALLER_KEY?: string }
@@ -35,8 +36,19 @@ const localCel = {
   evaluate: (source: string, context: Record<string, unknown>) => Promise.resolve(evaluateCel(source, context)),
 };
 const json = (body: any, status = 200) => Response.json(body, { status });
-const failure = (e: any, status = 500) => json({ error: e instanceof Error ? e.message : String(e) }, status);
-const errorStatus=(message:string)=>message.includes('NOT_FOUND')||message.startsWith('SOURCE_NOT_BUNDLED')?404:message.includes('EXPIRED')?410:/BUSY|STALE|MISMATCH|AWAITING|ENDED|PAUSED|REQUIRE_NEW_LIVE_SESSION/.test(message)?409:/REQUIRED|INVALID|TOO_LARGE|REJECTED/.test(message)?400:500;
+// Structured debug details ride on the thrown error (same isolate) so the
+// catch-all can return them: { error, requestId?, diagnostics?, ... }.
+const detailed = (message: string, details: Record<string, unknown>) => {
+  const error = new Error(message) as Error & { details: Record<string, unknown> };
+  error.details = details;
+  return error;
+};
+const failure = (e: any, status = 500) => {
+  const details = e instanceof Error ? (e as Error & { details?: unknown }).details : undefined;
+  const error = e instanceof Error ? e.message : String(e);
+  return json(details && typeof details === 'object' ? { error, ...(details as Record<string, unknown>) } : { error }, status);
+};
+export { errorStatus };
 async function retryBackend<T>(operation:()=>Promise<T>,safeToRepeat=true):Promise<T> {
   for(let attempt=0;;attempt++) {
     try{return await operation();}
@@ -44,7 +56,7 @@ async function retryBackend<T>(operation:()=>Promise<T>,safeToRepeat=true):Promi
       const message=error instanceof Error?error.message:String(error);
       const retryable=errorStatus(message)===500||message==='SESSION_BUSY'||message==='STATE_VERSION_CONFLICT';
       if(!safeToRepeat||!retryable||attempt===2)throw error;
-      await new Promise(resolve=>setTimeout(resolve,attempt===0?250:1000));
+      await new Promise(resolve=>setTimeout(resolve,backendRetryDelayMs(attempt)));
     }
   }
 }
@@ -125,6 +137,25 @@ function linkedContext(variables:Record<string,any>,supplied:unknown) {
   return parsed;
 }
 
+/** Content-keyed compiled-bundle cache (see gateway_bundles). Reads and
+ * writes fail soft: a missing table or corrupt row just means recompile. */
+async function readWebBundleCache(env:WebEnv,key:string):Promise<{bundle:any;description:any;policy:any}|null> {
+  try {
+    const row = await env.STATE.prepare('SELECT bundle, description, policy FROM web_bundles WHERE cache_key = ?').bind(key)
+      .first<{bundle:string;description:string;policy:string}>();
+    if (!row) return null;
+    const bundle = JSON.parse(row.bundle), description = JSON.parse(row.description), policy = JSON.parse(row.policy);
+    if (!bundle || !description || !policy) return null;
+    return { bundle, description, policy };
+  } catch { return null; }
+}
+async function writeWebBundleCache(env:WebEnv,id:string,key:string,sourceId:string,bundle:any,description:any,policy:any) {
+  try {
+    await env.STATE.prepare('INSERT OR REPLACE INTO web_bundles(cache_key, source_id, bundle_hash, bundle, description, policy, updated) VALUES(?,?,?,?,?,?,?)')
+      .bind(key, sourceId, String(bundle?.bundleHash ?? ''), JSON.stringify(bundle), JSON.stringify(description), JSON.stringify(policy), Date.now()).run();
+  } catch (e) { console.log('[web] ' + id + ' bundle-cache write skipped ' + (e instanceof Error ? e.message : String(e))); }
+}
+
 async function createSession(env: WebEnv, input: any) {
   const t0 = Date.now(), id = crypto.randomUUID();
   const tenant = String(input?.tenant ?? 'web');
@@ -132,6 +163,8 @@ async function createSession(env: WebEnv, input: any) {
   const sourceId = String(input?.source ?? '');
   let found:(typeof SOURCES)[number];
   let metadata:Record<string,string>;
+  let snapshotFiles:string[]|undefined;
+  let contentHash:string;
   if (input?.sfAuth != null) {
     if (sourceId) throw new Error('SF_AUTH_SOURCE_INVALID');
     try {
@@ -139,12 +172,15 @@ async function createSession(env: WebEnv, input: any) {
       if (!agent) throw new Error('SF_AGENT_REQUIRED');
       const snapshot = await sfApi(env).getAgentSnapshot({ teamId: tenant, orgId: org }, agent);
       const built = sfSnapshotSource(snapshot, org);
-      found = built.source; metadata = built.metadata;
+      found = built.source; metadata = built.metadata; contentHash = snapshot.sha;
+      snapshotFiles = Object.keys(metadata).sort();
+      console.log('[web] ' + id + ' sf-snapshot ' + agent + '@' + org + ' files=' + snapshotFiles.length + ' sha=' + snapshot.sha.slice(0, 12) + ' entry=' + found.file);
     } catch (error) { sfWebError(error); }
   } else {
     const local = SOURCES.find(s => s.id === sourceId);
     if (!local) throw new Error('SOURCE_NOT_BUNDLED: ' + sourceId + ' (run web:corpora to refresh)');
     found = local; metadata = sourceMetadata(local);
+    contentHash = hash(Object.entries(metadata).sort(([a],[b]) => a < b ? -1 : 1));
   }
   if (!/^[a-f0-9]{64}$/i.test(env.AGENTCODE_STATE_KEY ?? '')) throw new Error('AGENTCODE_STATE_KEY_REQUIRED_32_BYTE_HEX: configure agentcode/.dev.vars');
   let policy = found.policy ? structuredClone(found.policy) : undefined;
@@ -153,27 +189,37 @@ async function createSession(env: WebEnv, input: any) {
   if (policy && (policy.executionMode !== 'local-live' || !['workers-ai', 'google'].includes(policy.provider?.kind) || policy.synthetic !== (policy.actionMode === 'console'))) throw new Error('LIVE_POLICY_REQUIRED');
   if (policy && (actionMode === 'console') !== (policy.actionMode === 'console')) throw new Error('ACTION_MODE_POLICY_MISMATCH');
   if (policy && (actionMode === 'real') !== (policy.actionMode === 'real')) throw new Error('ACTION_MODE_POLICY_MISMATCH');
+  const bundleCacheKey = hash({ scope: 'web-v1', source: found.id, content: contentHash, actionMode });
   try {
-    const description = await describeSource(env,found,policy,actionMode,metadata);
-    if (!description.description) throw new Error('SOURCE_PARSE_REJECTED');
-    console.log('[web] ' + id + ' describe-source ok ' + (Date.now() - t0) + 'ms');
-    policy ??= description.policy;
-    if (!policy) throw new Error((description.policyError ?? 'EXPLICIT_POLICY_REQUIRED') + ': source has no bundled policy');
-    policy.budgets = { ...policy.budgets, phaseTimeoutMs: policy.budgets?.phaseTimeoutMs ?? 180000 };
-    policy.provider = { ...policy.provider, kind: 'google', model: GEMINI_3_5_FLASH_LITE_MODEL };
+    let agentDescription: any = null;
+    let bundle: any = null;
+    const cached = await readWebBundleCache(env, bundleCacheKey);
+    if (cached) {
+      bundle = cached.bundle; agentDescription = cached.description; policy = cached.policy;
+      console.log('[web] ' + id + ' bundle-cache hit ' + (Date.now() - t0) + 'ms');
+    } else {
+      const description = await describeSource(env,found,policy,actionMode,metadata);
+      if (!description.description) throw detailed('SOURCE_PARSE_REJECTED', { requestId: id, source: found.file, diagnostics: description.diagnostics ?? [], ...(snapshotFiles ? { snapshotFiles } : {}) });
+      console.log('[web] ' + id + ' describe-source ok ' + (Date.now() - t0) + 'ms');
+      policy ??= description.policy;
+      if (!policy) throw new Error((description.policyError ?? 'EXPLICIT_POLICY_REQUIRED') + ': source has no bundled policy');
+      policy.budgets = { ...policy.budgets, phaseTimeoutMs: policy.budgets?.phaseTimeoutMs ?? 180000 };
+      policy.provider = { ...policy.provider, kind: 'google', model: GEMINI_3_5_FLASH_LITE_MODEL };
+      const compiled = await cmd(env, 'compile', { source: found.file, metadataRoot: found.root, metadata, policy, parseOptions: { sourcePreference: 'auto', decodeBase64: true, warningsAsErrors: false } });
+      if (!compiled.bundle) throw detailed('COMPILATION_REJECTED: ' + JSON.stringify(compiled.diagnostics?.filter((d: any) => d.severity === 'error') ?? []), { requestId: id, source: found.file, diagnostics: compiled.diagnostics?.filter((d: any) => d.severity === 'error') ?? [], ...(snapshotFiles ? { snapshotFiles } : {}) });
+      console.log('[web] ' + id + ' compile ok ' + (Date.now() - t0) + 'ms');
+      bundle = compiled.bundle; agentDescription = description.description;
+      await writeWebBundleCache(env, id, bundleCacheKey, found.id, bundle, agentDescription, policy);
+    }
+    if (!bundle || !agentDescription || !policy) throw new Error('BUNDLE_CACHE_INVALID');
     const context = {
       mode: 'local-live',
       subject: String(input?.subject ?? 'web-tester'),
       // Salesforce adapter disabled: actorId: String(input?.subject ?? 'web-tester'),
       channel: String(input?.channel ?? 'web'),
       timeZone: validateTimeZone(String(input?.timeZone ?? 'UTC')),
-      initialVariables: {} as Record<string, any>, linked: linkedContext(description.description.variables,input?.linked), promptContext: {} as Record<string, any>,
+      initialVariables: {} as Record<string, any>, linked: linkedContext(agentDescription.variables,input?.linked), promptContext: {} as Record<string, any>,
     };
-    if (!context.subject || !context.channel) throw new Error('SUBJECT_AND_CHANNEL_REQUIRED');
-    const compiled = await cmd(env, 'compile', { source: found.file, metadataRoot: found.root, metadata, policy, parseOptions: { sourcePreference: 'auto', decodeBase64: true, warningsAsErrors: false } });
-    if (!compiled.bundle) throw new Error('COMPILATION_REJECTED: ' + JSON.stringify(compiled.diagnostics?.filter((d: any) => d.severity === 'error') ?? []));
-    console.log('[web] ' + id + ' compile ok ' + (Date.now() - t0) + 'ms');
-    const bundle = compiled.bundle;
     if (bundle.policy.actionMode === 'real') {
       const sfAuthOrg = input?.sfAuth != null ? parseSfAuthSelector(input.sfAuth).org : undefined;
       let explicitOrg: string | undefined;
@@ -183,6 +229,7 @@ async function createSession(env: WebEnv, input: any) {
       if (sfAuthOrg === undefined && explicitOrg === undefined) throw new Error('SF_ORG_REQUIRED_FOR_REAL_MODE');
       (context as any).sfOrg = sfAuthOrg ?? explicitOrg;
     }
+    if (!context.subject || !context.channel) throw new Error('SUBJECT_AND_CHANNEL_REQUIRED');
     if (bundle.parsedSource.planner) {
       const variables = Object.fromEntries(Object.entries<any>(policy.variables).map(([n, v]) => [n, v.kind === 'linked' ? context.linked[v.linkedTo ?? n] : context.initialVariables[n] ?? v.default]));
       await cmd(env, 'prompt-preview', { bundle, timeZone: context.timeZone, variables });
@@ -195,7 +242,13 @@ async function createSession(env: WebEnv, input: any) {
     const session:Session={id,bundle,tenant,context,request,workerSession:result.sessionId};
     await state(env).register(id,tenant,result.sessionId,{request});
     return {...await snapshot(env,session),turn};
-  } catch (e) { console.log('[web] ' + id + ' create FAILED ' + (e instanceof Error ? e.message : String(e))); throw e; }
+  } catch (e) {
+    console.log('[web] ' + id + ' create FAILED ' + (e instanceof Error ? e.message : String(e)) + (snapshotFiles ? ' snapshotFiles=[' + snapshotFiles.join(',') + ']' : ''));
+    if (e instanceof Error && (e as Error & { details?: unknown }).details === undefined) {
+      (e as Error & { details?: unknown }).details = { requestId: id };
+    }
+    throw e;
+  }
 }
 const describeBundle = (bundle: any) => ({ source: bundle.source, actions: Object.keys(bundle.policy.actions), subagents: (bundle.policy.subagents ?? []).map((s: any) => s.id), topics: (bundle.policy.topics ?? []).map((t: any) => t.id), actionMode: bundle.policy.actionMode, provider: bundle.policy.provider });
 async function update(env:WebEnv,session:Session,result:any):Promise<SessionUpdate> {
@@ -231,6 +284,7 @@ export default {
         const actionMode=url.searchParams.get('actionMode')??'auto';
         assert(['auto','console','live','real'].includes(actionMode),'ACTION_MODE_INVALID');
         let id:string,found:(typeof SOURCES)[number],injected:Record<string,string>|undefined,policy:any;
+        let setupSnapshotFiles:string[]|undefined;
         if(sfOrg||sfAgent) {
           if(!team)throw new Error('TENANT_REQUIRED');
           try {
@@ -239,6 +293,8 @@ export default {
             const snapshot=await sfApi(env).getAgentSnapshot({teamId:team,orgId:selector.org},selector.agent);
             const built=sfSnapshotSource(snapshot,selector.org);
             found=built.source;injected=built.metadata;id=built.source.id;policy=null;
+            setupSnapshotFiles=Object.keys(injected).sort();
+            console.log('[web] source-setup sf-snapshot '+selector.agent+'@'+selector.org+' files='+setupSnapshotFiles.length+' sha='+snapshot.sha.slice(0,12)+' entry='+found.file);
           } catch(error) { sfWebError(error); }
         } else {
           id=url.searchParams.get('source')??'';const local=SOURCES.find(s=>s.id===id);
@@ -246,7 +302,7 @@ export default {
           found=local;injected=undefined;policy=found.policy?structuredClone(found.policy):undefined;
         }
         const result=await describeSource(env,found,policy,actionMode,injected);
-        if(!result.description)throw new Error('SOURCE_PARSE_REJECTED');
+        if(!result.description)throw detailed('SOURCE_PARSE_REJECTED', { source: found.file, diagnostics: result.diagnostics ?? [], ...(setupSnapshotFiles ? { snapshotFiles: setupSnapshotFiles } : {}) });
         const linkedVariables=Object.entries<any>(result.description.variables).filter(([,variable])=>variable.kind==='linked').map(([name,variable])=>({name,linkedTo:variable.linkedTo||name,type:variable.type,description:variable.description??'',hasDefault:variable.default!==undefined}));
         return json({source:id,routingRules:result.description.routingRules??'',format:result.description.format,policyError:result.policyError,hasBundledPolicy:!!found.policy,preferredActionMode:found.policy?.actionMode??(result.description.format==='legacyxml'?'console':'auto'),linkedVariables,actionNames:Object.keys(result.description.actions)});
       }

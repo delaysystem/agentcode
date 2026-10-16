@@ -57,7 +57,7 @@ export function signedAuthBinding(binding: SfAuthBinding, key: string, opts?: { 
         return await withTimeout(() => wire[method](...checked, signed) as Promise<T>, timeoutMs);
       } catch (error) {
         if (!(error instanceof Error) || error.message !== 'SF_AUTH_RPC_TIMEOUT' || attempt >= 2) throw error;
-        await new Promise(resolve => setTimeout(resolve, 250 * (attempt + 1)));
+        await new Promise(resolve => setTimeout(resolve, Math.floor(250 * (attempt + 1) * (0.5 + Math.random()))));
       }
     }
   };

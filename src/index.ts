@@ -28,7 +28,11 @@ const json = (body: unknown, status = 200, headers?: HeadersInit) =>
 function errorResponse(e: unknown): Response {
   if (e instanceof HttpError) return json({ error: e.message }, e.status);
   const message = e instanceof Error ? e.message : String(e);
-  const status = message.includes('NOT_FOUND') ? 404
+  // Diagnostic envelopes embed raw compiler codes (e.g. PROMPT_TEMPLATE_
+  // NOT_FOUND_OR_AMBIGUOUS inside COMPILATION_REJECTED): classify them before
+  // the NOT_FOUND substring rule so they report 400, not 404.
+  const status = message.startsWith('COMPILATION_REJECTED') || message.startsWith('SOURCE_PARSE_REJECTED') ? 400
+    : message.includes('NOT_FOUND') ? 404
     : message.includes('EXPIRED') ? 410
     : /BUSY|STALE|MISMATCH|AWAITING|ENDED|PAUSED|REQUIRE_NEW_LIVE_SESSION/.test(message) ? 409
     : /REQUIRED|INVALID|TOO_LARGE|REJECTED|SIZE_BUDGET|_FAILED$/.test(message) && !message.includes('INIT_FAILED') ? 400

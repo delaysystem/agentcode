@@ -6,7 +6,7 @@ import { outputSchema, outputVisibleToAgent, validateOutputs } from './action-ou
 import { assert, canonical, clone, hash, type Bundle, type Action, type Variable } from './common.ts';
 import { Cel } from './cel.ts';
 import { Store, type Session } from './store.ts';
-import { inferenceSchema, synthesisSchema, planSchema, type ModelOperation, type ReasoningProvider } from './providers.ts';
+import { inferenceSchema, synthesisSchema, planSchema, fusedSchema, type ModelOperation, type ReasoningProvider } from './providers.ts';
 import { schemaMatches, ungroundedValues } from './schema.ts';
 import type { NativeExpression, NativeStep, NativeTool } from './native.ts';
 import { LiveServices, mergePromptContext, missingPromptContext, promptBodyMergeReferences, promptMergeIsStructured, promptContextOutputSchema, providerOutputSchema, renderPrompt } from './prompts.ts';
@@ -29,7 +29,23 @@ const internalMergeDisclosure=/\b(?:raw|database|observations?|serialized|json|v
 import { buildAgentforceInput, actionFunction, userInputFunction, suppliedAgentforceProfile } from './agentforce-input.ts';
 
 const ajv=new Ajv({strict:false,allErrors:true});
-const inferValid=ajv.compile(inferenceSchema),synthesisValid=ajv.compile(synthesisSchema),planValid=ajv.compile(planSchema);
+const inferValid=ajv.compile(inferenceSchema),synthesisValid=ajv.compile(synthesisSchema),planValid=ajv.compile(planSchema),fusedValid=ajv.compile(fusedSchema);
+/**
+ * Fuse substitution gate (pure, unit-tested). The fused reply may replace a
+ * phase-5 synthesize call only when the current call context exactly matches
+ * the context the fused call saw: same utterance/history/facts/instructions,
+ * no action results (the fused call never saw any), and no verbatim
+ * requirements (those need the full legacy path with its repair fallback).
+ */
+export function fuseMatchesContext(input:any,requirements:unknown[],fused:{assessment:{needsAction:boolean};utterance:string;history:any;facts:any;instructions:any}):boolean {
+  return !!fused && typeof fused.assessment?.needsAction==='boolean' && fused.assessment.needsAction===false
+    && input?.utterance===fused.utterance
+    && Array.isArray(input?.results) && input.results.length===0
+    && Array.isArray(requirements) && requirements.length===0
+    && hash(input.history??[])===hash(fused.history)
+    && hash(input.facts??{})===hash(fused.facts)
+    && hash(input.instructions??[])===hash(fused.instructions);
+}
 export const phases=['phase1_intercept','phase2_joint_inference','phase3_state_transition','phase4_action_gating','phase5_execution_synthesis'];
 const retryReply="I couldn't complete that request.";
 const skip=(reason:string)=>({executed:false,reason});
@@ -88,13 +104,13 @@ export class Runtime {
   private begin(s:Session,message:any,turn:any,pending?:PendingAction) {
     const previous=pending?clone(turn):undefined;
     this.trace.begin(turn);
-    this.integrations?.begin(s,this.started+this.timeLimit,!!pending);
+    this.integrations?.begin(s,this.started+this.timeLimit,!!pending,this.trace,this.execution?.replaying);
     // Needle disabled: && s.integrations?.needle!=='activate'
     if(!pending && this.bundle.policy.actionMode!=='console'){this.clock=this.started;return;}
     const record=s.working.execution??={base:executionState(s),initialTurn:clone(turn),message:clone(message),clock:this.started,elapsed:0,entries:[]};
     this.clock=record.clock;
     this.execution=new Execution(record,s,{read:()=>this.meter(),restore:m=>this.restoreMeter(m)},pending);
-    if(pending){this.started=Date.now()-record.elapsed;s.working.turn=clone(record.initialTurn);this.trace.begin(s.working.turn,previous);this.integrations?.begin(s,this.started+this.timeLimit,true);}
+    if(pending){this.started=Date.now()-record.elapsed;s.working.turn=clone(record.initialTurn);this.trace.begin(s.working.turn,previous);this.integrations?.begin(s,this.started+this.timeLimit,true,this.trace,this.execution?.replaying);}
   }
   private async save(s:Session,owner:string,extra?:Parameters<Store['save']>[2]) {
     if(!this.execution?.replaying)await this.store.save(s,owner,extra);
@@ -823,7 +839,7 @@ export class Runtime {
     let error:Error|null=null,previousModelError:string|null=null;
     for(let attempt=0;;attempt++) {
       let request:any=null,response:any,projected=false,requestProtected=false;
-      const span=this.trace.start('model-attempt',operation+' · attempt '+(attempt+1),{operation,input:this.activeState?.integrations?.inputPii?'Protected model input':input,round});
+      const span=this.trace.start('model-attempt',operation+' · attempt '+(attempt+1),{operation,input:this.activeState?.integrations?.inputPii?'Protected model input':input,round,historyTurns:Array.isArray(input?.history)?input.history.length:0,inputChars:JSON.stringify(input??null).length});
       const callStarted=Date.now();
       try {
         assert(Date.now()-this.started<this.timeLimit,'TURN_TIME_BUDGET_EXHAUSTED');
@@ -855,7 +871,7 @@ export class Runtime {
 //           if(typeof value.action==='string' && value.action!=='userInput')assert(selected.includes(value.action),'NEEDLE_SELECTION_DENIED');
 //           if(Array.isArray(value.tasks))assert(value.tasks.every((task:any)=>selected.includes(task.tool)),'NEEDLE_SELECTION_DENIED');
 //         }
-        const valid:boolean=(operation==='plan'?planValid:operation==='infer'?inferValid:synthesisValid)(value);assert(valid,'REASONING_SCHEMA_INVALID');
+        const valid:boolean=(operation==='plan'?planValid:operation==='infer'?inferValid:operation==='fuse'?fusedValid:synthesisValid)(value);assert(valid,'REASONING_SCHEMA_INVALID');
         this.modelRecords.push({operation,provider:this.provider.provider,model:this.provider.model,promptTemplateVersion:operation+'-v1',datetime:clock,request:clone(request),response:clone(response),projected,requestHash:hash(request),responseHash:hash(response),status:'SUCCESS',durationMs:Date.now()-callStarted,usage:this.provider.lastUsage??null,...(this.provider.lastExchange?{exchange:this.modelExchange(response)}:{})});
         this.trace.exchange(span,this.modelExchange(response));this.trace.end(span,response);
         return value;
@@ -897,14 +913,34 @@ export class Runtime {
   private async synthesisWithVerbatim(input:any,s:Session,round:number,requirements:VerbatimMergeRequirement[],validate:(reply:any)=>Promise<void>) {
     const requiredVerbatimValues=[...new Set(requirements.filter(requirement=>requirement.visibility==='natural').map(requirement=>requirement.value))],internalValues=[...new Set(requirements.filter(requirement=>requirement.visibility==='internal').map(requirement=>requirement.value))];let candidate:string|undefined,missing:VerbatimMergeRequirement[]=[];
     const safeResults=Array.isArray(input.results)?input.results.map((item:any)=>{const {verbatimMergeRequirements,...result}=item;return result;}):input.results;
-    try {
-      return await this.synthesis({...input,...(Array.isArray(input.results)?{results:safeResults}:{}),...(requiredVerbatimValues.length?{requiredVerbatimValues}:{})},s,round,async reply=>{
-        await validate(reply);
-        if(typeof reply.reply==='string'){
-          candidate=reply.reply;missing=missingVerbatimValues(reply.reply,requirements);assert(!missing.length,'PROMPT_MERGE_VALUES_MISSING');
-          assert(!internalValues.some(value=>reply.reply.includes(value))&&!(internalValues.length&&internalMergeDisclosure.test(reply.reply)),'PROMPT_RAW_MERGE_EXPOSED');
+    const wrappedValidate=async (reply:any)=>{
+      await validate(reply);
+      if(typeof reply.reply==='string'){
+        candidate=reply.reply;missing=missingVerbatimValues(reply.reply,requirements);assert(!missing.length,'PROMPT_MERGE_VALUES_MISSING');
+        assert(!internalValues.some(value=>reply.reply.includes(value))&&!(internalValues.length&&internalMergeDisclosure.test(reply.reply)),'PROMPT_RAW_MERGE_EXPOSED');
+      }
+    };
+    // Fused inference (toggle-gated): a phase-2 fused call already drafted this
+    // reply. Single-shot: the first synthesis call either substitutes it (same
+    // validators as the legacy path) or destroys it and runs the legacy call.
+    const fused=s.integrations?.fuseInference===true?s.working?.fused:undefined;
+    if(fused)delete s.working.fused;
+    if(fused) {
+      if(fuseMatchesContext(input,requirements,fused)) {
+        try {
+          await this.trace.run('validation','Validate fused reply',{reply:fused.reply},()=>wrappedValidate({reply:fused.reply}));
+          await this.trace.run('fuse','Fused reply substituted',{chars:fused.reply.length},()=>({substituted:true}));
+          return {reply:fused.reply};
+        } catch(e) {
+          missing=[];candidate=undefined;
+          await this.trace.run('fuse','Fuse fallback',{reason:'fused-reply-rejected:'+(e as Error).message},()=>({substituted:false}));
         }
-      });
+      } else {
+        await this.trace.run('fuse','Fuse fallback',{reason:fused.assessment?.needsAction===true?'action-needed':'context-mismatch'},()=>({substituted:false}));
+      }
+    }
+    try {
+      return await this.synthesis({...input,...(Array.isArray(input.results)?{results:safeResults}:{}),...(requiredVerbatimValues.length?{requiredVerbatimValues}:{})},s,round,wrappedValidate);
     } catch(error) {
       if((error as Error).message!=='PROMPT_MERGE_VALUES_MISSING'||!missing.length||missing.some(requirement=>requirement.fallback!=='append'))throw error;
       assert(candidate!==undefined,'PROMPT_MERGE_VALUES_MISSING');this.modelRecords.at(-1).verbatimMergeFallback='APPENDED';
@@ -1149,7 +1185,7 @@ export class Runtime {
       if(this.warnings.length){turn.warnings=[...new Set(this.warnings)];if(!turn.failure)turn.turnOutput.conversationalText=(turn.turnOutput.conversationalText??'')+'\nI could not complete one part of this request.';}
       turn.llmCallsThisTurn=this.calls;turn.modelCalls=this.modelRecords;turn.provider=this.provider.provider;turn.modelId=this.calls?this.provider.model:null;
       if(this.calls) {
-        turn.phases.phase2_joint_inference.callRecords=this.modelRecords.filter(r=>r.operation==='infer');
+        turn.phases.phase2_joint_inference.callRecords=this.modelRecords.filter(r=>r.operation==='infer'||r.operation==='fuse');
         turn.phases.phase5_execution_synthesis.callRecords=this.modelRecords.filter(r=>r.operation==='synthesize');
       }
       if(s.pendingIntents.length && !turn.failure && turn.turnOutput.conversationalText) {
@@ -1284,10 +1320,26 @@ export class Runtime {
       const writable=Object.fromEntries(Object.entries(this.bundle.policy.variables).filter(([,v])=>v.tier>=2 && v.writers.includes('model')).map(([name,v])=>[name,{...v,value:s.variables[name],source:s.provenance[name]}]));
       const topicCatalogue=this.bundle.policy.topics.map(t=>({id:t.id,description:t.description}));
       const input={utterance:message.text,sourcePolicies:this.sourcePolicies(s),activeSubagent:s.activeSubagent,activeTopic:s.activeTopic,topics:[...topicCatalogue,{id:'__other__',description:'No match'},{id:'__ambiguous__',description:'Ambiguous'}],writable,history:s.history};
-      turn.phases.phase2_joint_inference={executed:true,modelId:this.provider.model,promptTemplateVersion:'infer-v1',escapeHatchCandidatesAvailable:['__other__','__ambiguous__']};
-      try {inference=await this.call('infer',{...input,pendingIntents:s.pendingIntents,pendingIntentOpener:s.pendingIntents[0]??null},s.turn,0);}
+      // Fused inference (toggle-gated, default legacy): one call returns the
+      // classification plus a drafted reply. Phase 3 routes on the inference
+      // identically; phase 5 substitutes the draft only when its context
+      // matches, otherwise the legacy synthesize call runs as usual.
+      const fuseTopic=this.bundle.policy.topics.find(t=>t.id===s.activeTopic);
+      const fuseEligible=s.integrations?.fuseInference===true && !!fuseTopic;
+      turn.phases.phase2_joint_inference={executed:true,modelId:this.provider.model,promptTemplateVersion:fuseEligible?'fuse-v1':'infer-v1',escapeHatchCandidatesAvailable:['__other__','__ambiguous__']};
+      try {
+        if(fuseEligible) {
+          const fuseFacts=Object.fromEntries(fuseTopic!.visible.filter(name=>this.bundle.policy.variables[name]?.tier>0).map(name=>[name,{value:s.variables[name],source:s.provenance[name]}]));
+          const fuseInstructions=clone(this.nativeAgent(s)?.bundleInstructions??fuseTopic!.instructions??[]);
+          const fused=await this.call('fuse',{...input,pendingIntents:s.pendingIntents,pendingIntentOpener:s.pendingIntents[0]??null,fuseReply:{instructions:fuseInstructions,facts:fuseFacts}},s.turn,0);
+          inference=fused.inference;
+          s.working.fused={assessment:fused.assessment,reply:fused.reply,utterance:message.text,history:clone(s.history),facts:clone(fuseFacts),instructions:clone(fuseInstructions)};
+        } else {
+          inference=await this.call('infer',{...input,pendingIntents:s.pendingIntents,pendingIntentOpener:s.pendingIntents[0]??null},s.turn,0);
+        }
+      }
       catch(e){turn.phases.phase2_joint_inference.degraded=true;turn.failure=(e as Error).message;turn.phases.phase2_joint_inference.failure=turn.failure;for(const p of phases.slice(2))turn.phases[p]=skip('inference-failure');turn.turnOutput={conversationalText:retryReply};await this.save(s,owner);return;}
-      turn.phases.phase2_joint_inference={executed:true,modelId:this.provider.model,promptTemplateVersion:'infer-v1',escapeHatchCandidatesAvailable:['__other__','__ambiguous__'],...inference};
+      turn.phases.phase2_joint_inference={executed:true,modelId:this.provider.model,promptTemplateVersion:fuseEligible?'fuse-v1':'infer-v1',escapeHatchCandidatesAvailable:['__other__','__ambiguous__'],...(fuseEligible?{fuseAttempted:true}:{}),...inference};
     }
     const phase3:any={executed:true,stagedValidation:[],workerMutations:[]};turn.phases.phase3_state_transition=phase3;
     const candidates=inference.topicCandidates;

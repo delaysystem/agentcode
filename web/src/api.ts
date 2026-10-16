@@ -2,6 +2,13 @@ import type { CreateSessionInput, SessionPatch, SessionSnapshot, SessionUpdate, 
 import type { SfAgentSummary } from '../../cli/sf-auth';
 export const isTransportError = (message:string) => message.startsWith('BACKEND_UNREACHABLE') || message.startsWith('BACKEND_TRUNCATED');
 export function friendlyError(message:string) {
+  if(message.startsWith('COMPILATION_REJECTED')||message.startsWith('SOURCE_PARSE_REJECTED')) {
+    const codes=[...new Set([...message.matchAll(/"code":"([A-Z0-9_]+)"/g)].map(m=>m[1]))];
+    const missing=[...new Set([...message.matchAll(/(?:PROMPT_TEMPLATE|PLUGIN_REFERENCE|FUNCTION_REFERENCE|ACTION_SCHEMA)_NOT_FOUND[^:"]*:([A-Za-z0-9_./-]+)/g)].map(m=>m[1]))];
+    const what=codes.length?codes.join(', '):'the agent source';
+    const detail=missing.length?' Missing from the snapshot: '+missing.join(', ')+'.':'';
+    return 'This agent failed to compile ('+what+').'+detail+' Re-extract the saved agent so its dependencies are included, then try again.';
+  }
   if(message==='ACTIVATION_OUTPUTS_REQUIRE_NEW_LIVE_SESSION')return 'Start a new session for live execution after supplying preview action results.';
   if(message==='HANDOFF_PAUSED')return 'Resume the agent before sending another message.';
   if(message==='SESSION_REVISION_STALE')return 'The session changed. Refresh it before saving settings.';
@@ -30,7 +37,14 @@ export async function api<T>(path: string, init?: RequestInit, timeoutMs = 24000
   }
   const body = await response.json().catch(() => null);
   if(body==null && [502,503,504].includes(response.status))throw new Error('BACKEND_UNREACHABLE:'+path);
-  if (!response.ok) throw new Error((body as any)?.error ?? ('HTTP_' + response.status));
+  if (!response.ok) {
+    const error = new Error((body as any)?.error ?? ('HTTP_' + response.status)) as Error & { details?: unknown };
+    if (body && typeof body === 'object') {
+      const { error: _, ...details } = body as Record<string, unknown>;
+      if (Object.keys(details).length) error.details = details;
+    }
+    throw error;
+  }
   if (body == null) throw new Error('BACKEND_TRUNCATED:' + path);
   return body as T;
 }

@@ -3,6 +3,8 @@ import { resolve } from 'node:path';
 
 const root=resolve(import.meta.dir,'..');
 const trust=resolve(root,'..','tubot-trust-layer');
+const sfAuth=resolve(root,'..','tubot-sf-auth');
+const data360=resolve(root,'..','tubot-sf-data360');
 const args=process.argv.slice(2);
 const prepared=args.includes('--prepared');
 const forwarded=args.filter(arg=>arg!=='--prepared');
@@ -34,6 +36,18 @@ try{
     await run(['bun','run','web:corpora']);
     await run(['bun','run','web:build']);
     await run(['bun','x','--no-install','wrangler','d1','migrations','apply','agentcode-simulation','--local','--config','wrangler.web.jsonc','--persist-to',state]);
+    // sf-auth shares its D1 with the panel in real envs; shim the panel-owned
+    // tables its migrations expect, then apply (mirrors test/sf-agents-live.ts).
+    const sfConfig=resolve(sfAuth,'wrangler.jsonc');
+    const shim=['bun','x','--no-install','wrangler','d1','execute','DB','--local','--config',sfConfig,'--persist-to',state,'--command'];
+    await run([...shim,'CREATE TABLE IF NOT EXISTS team(id TEXT PRIMARY KEY)'],sfAuth);
+    await run([...shim,'CREATE TABLE IF NOT EXISTS oauth_token(id TEXT PRIMARY KEY)'],sfAuth);
+    await run([...shim,'CREATE TABLE IF NOT EXISTS salesforce_auth_credential(team_id TEXT NOT NULL, org_id TEXT NOT NULL, channel_id TEXT NOT NULL, instance_url TEXT NOT NULL, client_id TEXT NOT NULL, client_secret_cipher TEXT NOT NULL, client_secret_iv TEXT NOT NULL, integration_user_id TEXT NOT NULL, channel_secret_hash TEXT NOT NULL, created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL, PRIMARY KEY (team_id, org_id, channel_id))'],sfAuth);
+    await run(['bun','x','--no-install','wrangler','d1','migrations','apply','DB','--local','--config',sfConfig,'--persist-to',state],sfAuth);
+    // Migration 0008 drops the legacy credential table by design (production
+    // reads tenant scope from panel tables in the shared DB). Recreate it as
+    // the dev-only ownership registry blob hydration checks locally.
+    await run([...shim,'CREATE TABLE IF NOT EXISTS salesforce_auth_credential(team_id TEXT NOT NULL, org_id TEXT NOT NULL, channel_id TEXT NOT NULL, instance_url TEXT NOT NULL, client_id TEXT NOT NULL, client_secret_cipher TEXT NOT NULL, client_secret_iv TEXT NOT NULL, integration_user_id TEXT NOT NULL, channel_secret_hash TEXT NOT NULL, created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL, PRIMARY KEY (team_id, org_id, channel_id))'],sfAuth);
   }
   // Trust Layer owns the sole custom build command; run it from its project.
   // Wrangler resolves assets, modules and .dev.vars against each absolute config.
@@ -47,6 +61,8 @@ try{
     '--config',resolve(root,'wrangler.web.jsonc'),
     '--config',resolve(root,'..','tubot-laya','wrangler.jsonc'),
     '--config',resolve(trust,'wrangler.jsonc'),
+    '--config',resolve(sfAuth,'wrangler.jsonc'),
+    '--config',resolve(data360,'wrangler.jsonc'),
     '--persist-to',state,...forwarded],trust);
 }catch(error){if(!stopping){console.error((error as Error).message);process.exitCode=1;}}
 finally{terminate();process.off('SIGINT',stop);process.off('SIGTERM',stop);}

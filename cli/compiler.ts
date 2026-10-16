@@ -10,14 +10,10 @@ import { NativeCompiler, type NativeProgram } from './native.ts';
 import { parsePrompt, promptBodyMergeReferences, type PromptTemplate } from './prompts.ts';
 import { describeSource } from './source-setup.ts';
 import { validateProfile } from './agentforce-input.ts';
+import { unwrapBase64Source } from './base64-source.ts';
 export interface ParseOptions {sourcePreference?:'auto'|'requested';decodeBase64?:boolean;warningsAsErrors?:boolean}
 
 const xml = new XMLParser({ ignoreAttributes: false, parseTagValue: false, trimValues: true });
-const tryBase64=(text:string):string|null=>{
-  const blob=text.trim();
-  if(!blob||/\s/.test(blob)||!/^[A-Za-z0-9+/]*={0,2}$/.test(blob)||blob.length%4!==0)return null;
-  try{const bin=atob(blob);return new TextDecoder().decode(Uint8Array.from(bin,c=>c.charCodeAt(0)));}catch{return null;}
-};
 const array = (v: any): any[] => v == null ? [] : Array.isArray(v) ? v : [v];
 function clean(v: any): any {
   if (isNamedMap(v)) return Object.fromEntries([...v].map(([k,v]) => [k,clean(v)]));
@@ -120,14 +116,15 @@ export class Compiler {
       let {rootNode} = parse(text);
       const broken=(n:any):boolean=>n.isError||n.isMissing||n.namedChildren.some(broken);
       const unmapped=!rootNode.namedChildren.some((c:any)=>c.type==='mapping');
-      if (broken(rootNode)||unmapped) {
-        const decoded = tryBase64(text);
-        if (decoded && options.decodeBase64!==false) {
-          const again = parse(decoded);
-          if (!broken(again.rootNode) && again.rootNode.namedChildren.some((c:any)=>c.type==='mapping')) {
-            text = decoded; rootNode = again.rootNode; this.contents.set(source,text);
-            this.diagnostic('BASE64_SOURCE_DECODED',source,'Base64-encoded agent payload decoded transparently.','Store decoded Agent Script source.',null,'warning');
-          }
+      if ((broken(rootNode)||unmapped) && options.decodeBase64!==false) {
+        // Salesforce ships some .agent payloads multi-encoded; unwrap while
+        // each round still looks like single-line base64. Only a clean
+        // re-parse is accepted, so undecodable sources fail exactly as before.
+        const clean=(root:any)=>!broken(root)&&root.namedChildren.some((c:any)=>c.type==='mapping');
+        const unwrapped=unwrapBase64Source(text,parse,clean);
+        if(unwrapped!==null) {
+          text=unwrapped.text;rootNode=unwrapped.rootNode;this.contents.set(source,text);
+          this.diagnostic('BASE64_SOURCE_DECODED',source,'Base64-encoded agent payload decoded transparently.','Store decoded Agent Script source.',null,'warning');
         }
       }
       const document = new Dialect().parse(rootNode,simulatorSchema);

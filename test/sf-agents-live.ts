@@ -8,7 +8,7 @@ import { createHash, createHmac, randomBytes } from 'node:crypto';
 import { mkdtemp, readFile, writeFile, mkdir } from 'node:fs/promises';
 import { readFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join, resolve } from 'node:path';
+import { dirname, isAbsolute, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 const project = fileURLToPath(new URL('.', import.meta.url)) + '..';
@@ -169,6 +169,31 @@ async function sweepStale() {
 }
 await sweepStale();
 console.log(`sf-agents ports: panel=${PANEL_PORT} sfauth=${SFAUTH_PORT} gateway=${GATEWAY_PORT} web=${WEB_PORT} state=${tmp}`);
+// Killing the node parent can orphan its workerd grandchild, which keeps the
+// port (and local-D1 locks) forever; the next spawn on the same port then
+// hangs instead of booting. Reap our exact ports (E2E quad only, never 3107)
+// and wait until they accept nothing before rebinding.
+async function reapPort(port: number) {
+  try {
+    const proc = Bun.spawn(['ss', '-ltnp'], { stdout: 'pipe', stderr: 'ignore' });
+    const out = await new Response(proc.stdout).text();
+    await proc.exited;
+    const onPort = new RegExp(`:${port}\\s`);
+    for (const line of out.split('\n')) {
+      if (!line.includes('workerd') || !onPort.test(line)) continue;
+      for (const pid of line.matchAll(/pid=(\d+)/g)) { try { process.kill(Number(pid[1]), 'SIGKILL'); } catch { /* raced exit */ } }
+    }
+  } catch { /* ss unavailable */ }
+}
+async function waitPortFree(port: number, label: string, timeoutMs = 30000) {
+  const deadline = Date.now() + timeoutMs;
+  for (;;) {
+    if (await portFree(port)) return;
+    await reapPort(port);
+    if (Date.now() > deadline) throw new Error(`TIMEOUT waiting for port ${port} (${label}) to free`);
+    await Bun.sleep(500);
+  }
+}
 let dumpLogs = () => {};
 
 /** Seed SQL from the repo's real retrieved-agent corpus, in sf-auth's own
@@ -208,10 +233,12 @@ try {
   const panelState = join(tmp, 'panel-state');
   const sfState = join(tmp, 'sf-state');
   const gatewayState = join(tmp, 'gateway-state');
+  const gatewayState2 = join(tmp, 'gateway-state-2');
   const webState = join(tmp, 'web-state');
   await mkdir(panelState, { recursive: true });
   await mkdir(sfState, { recursive: true });
   await mkdir(gatewayState, { recursive: true });
+  await mkdir(gatewayState2, { recursive: true });
   await mkdir(webState, { recursive: true });
   const panelConfig = join(tmp, 'wrangler.panel.jsonc');
   await writeFile(panelConfig, JSON.stringify({
@@ -231,6 +258,51 @@ try {
       KINDE_POST_LOGIN_REDIRECT_URL: panelBase,
     },
   }, null, 2));
+  // Separate wrangler dev processes auto-link service bindings by worker name,
+  // so a developer's running stack would poison this run (and vice versa).
+  // Generated per-run configs give sf-auth a unique service name on both ends.
+  // Configs live in tmp (no .dev.vars beside them), so per-run --var keys are
+  // the only secrets each worker sees.
+  const stripJsonc = (text: string) => text.split('\n').filter((l) => !/^\s*\/\//.test(l)).join('\n');
+  const sfService = 'tubot-sf-auth-e2e-' + randomBytes(4).toString('hex');
+  async function genConfig(src: string, patch: (c: any) => void) {
+    const dir = dirname(src);
+    const cfg = JSON.parse(stripJsonc(await readFile(src, 'utf8')));
+    const abs = (p: string) => isAbsolute(p) ? p : join(dir, p);
+    if (typeof cfg.main === 'string') cfg.main = abs(cfg.main);
+    // Bundling needs the tsconfig path aliases (@agentscript/*), but wrangler
+    // rejects a tsconfig outside the config root: copy it next to the
+    // generated config with an absolutized extends (single level is all the
+    // repo uses) and reference it by bare filename.
+    if (typeof cfg.tsconfig === 'string') {
+      const origTs = abs(cfg.tsconfig);
+      const ts = JSON.parse(stripJsonc(await readFile(origTs, 'utf8')));
+      if (typeof ts.extends === 'string' && !isAbsolute(ts.extends)) ts.extends = join(dirname(origTs), ts.extends);
+      const tsOut = 'tsconfig.gen.' + randomBytes(2).toString('hex') + '.json';
+      await writeFile(join(tmp, tsOut), JSON.stringify(ts));
+      cfg.tsconfig = tsOut;
+    }
+    if (cfg.assets && typeof cfg.assets.directory === 'string') cfg.assets.directory = abs(cfg.assets.directory);
+    for (const d1 of cfg.d1_databases ?? []) if (typeof d1.migrations_dir === 'string') d1.migrations_dir = abs(d1.migrations_dir);
+    patch(cfg);
+    const out = join(tmp, 'wrangler.gen.' + randomBytes(2).toString('hex') + '.jsonc');
+    await writeFile(out, JSON.stringify(cfg));
+    return out;
+  }
+  const pointSfAuth = (c: any) => { for (const s of c.services ?? []) if (s.binding === 'SF_AUTH') s.service = sfService; };
+  const sfDevConfig = await genConfig(join(root, 'tubot-sf-auth/wrangler.jsonc'), (c) => { c.name = sfService; });
+  const gwDevConfig = await genConfig(join(project, 'wrangler.jsonc'), pointSfAuth);
+  const webDevConfig = await genConfig(join(project, 'wrangler.web.jsonc'), pointSfAuth);
+  console.log('Per-run sf-auth service:', sfService);
+  // Generated configs live in tmp (no .dev.vars beside them), so forward the
+  // non-sf secrets each worker needs. The caller keys stay per-run random.
+  const devVars = await readFile(join(project, '.dev.vars'), 'utf8');
+  const unq = (v: string) => v.trim().replace(/^"|"$/g, '');
+  const stateKey = unq(devVars.match(/^AGENTCODE_STATE_KEY=(.+)$/m)?.[1] ?? '');
+  const googleKey = unq(devVars.match(/^GOOGLE_API_KEY=(.+)$/m)?.[1] ?? '');
+  assert.ok(/^[0-9a-f]{64}$/i.test(stateKey), 'AGENTCODE_STATE_KEY must be 64 hex in agentcode/.dev.vars');
+  assert.ok(googleKey.length > 0, 'GOOGLE_API_KEY must be set in agentcode/.dev.vars');
+  const secretVars = ['--var', 'AGENTCODE_STATE_KEY:' + stateKey, '--var', 'GOOGLE_API_KEY:' + googleKey];
   await run('bunx', ['wrangler', 'd1', 'migrations', 'apply', 'DB', '--local', '--config', panelConfig, '--persist-to', panelState], join(root, 'tubot-new-panel'));
   // sf-auth shares its D1 with the panel in real envs; three tables (team,
   // oauth_token, salesforce_auth_credential) come from panel migrations. This
@@ -243,6 +315,9 @@ try {
   await run('bunx', ['wrangler', 'd1', 'execute', 'DB', '--local', '--config', sfConfig, '--persist-to', sfState, '--command', 'CREATE TABLE IF NOT EXISTS salesforce_auth_credential(team_id TEXT NOT NULL, org_id TEXT NOT NULL, channel_id TEXT NOT NULL, instance_url TEXT NOT NULL, client_id TEXT NOT NULL, client_secret_cipher TEXT NOT NULL, client_secret_iv TEXT NOT NULL, integration_user_id TEXT NOT NULL, channel_secret_hash TEXT NOT NULL, created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL, PRIMARY KEY (team_id, org_id, channel_id))'], sfRoot);
   await run('bunx', ['wrangler', 'd1', 'migrations', 'apply', 'DB', '--local', '--config', sfConfig, '--persist-to', sfState], sfRoot);
   await run('bunx', ['wrangler', 'd1', 'migrations', 'apply', 'STATE', '--local', '--config', join(project, 'wrangler.jsonc'), '--persist-to', gatewayState], project);
+  // Phase-1 gateway gets its own state: rebinding a SIGKILLed worker's
+  // persist dir hangs the new instance at "Establishing remote connection".
+  await run('bunx', ['wrangler', 'd1', 'migrations', 'apply', 'STATE', '--local', '--config', join(project, 'wrangler.jsonc'), '--persist-to', gatewayState2], project);
   await run('bunx', ['wrangler', 'd1', 'migrations', 'apply', 'STATE', '--local', '--config', join(project, 'wrangler.web.jsonc'), '--persist-to', webState], project);
   const seedPath = join(tmp, 'seed.sql');
   await writeFile(seedPath, seedSql());
@@ -253,12 +328,14 @@ try {
 
   /* ------------------------------------------------------------- workers */
   const wranglerCli = join(project, 'node_modules', 'wrangler', 'bin', 'wrangler.js');
-  const panelChild = start('bunx', ['wrangler', 'dev', '--config', panelConfig, '--port', String(PANEL_PORT), '--ip', '127.0.0.1', '--persist-to', panelState,
+  // All workers run under node with the pinned CLI: under bunx, .dev.vars wins
+  // over --var, so a developer key silently overrides the per-run test keys.
+  const panelChild = start('node', [wranglerCli, 'dev', '--config', panelConfig, '--port', String(PANEL_PORT), '--ip', '127.0.0.1', '--persist-to', panelState,
     '--inspector-port', String(PANEL_PORT + 1000),
     '--var', 'TEST_AUTH_SECRET:' + testSecret, '--var', 'SESSION_SECRET:' + randomBytes(32).toString('hex'),
     '--var', 'KINDE_CLIENT_ID:sfagents-test', '--var', 'KINDE_CLIENT_SECRET:sfagents-test'], join(root, 'tubot-new-panel'), join(tmp, 'panel.log'));
   // sf-auth runs in enforce mode: no AUTH_RPC_WARN_MODE, no legacy flag.
-  const sfChild = start('bunx', ['wrangler', 'dev', '--port', String(SFAUTH_PORT), '--ip', '127.0.0.1', '--persist-to', sfState,
+  const sfChild = start('node', [wranglerCli, 'dev', '--config', sfDevConfig, '--port', String(SFAUTH_PORT), '--ip', '127.0.0.1', '--persist-to', sfState,
     '--inspector-port', String(SFAUTH_PORT + 1000),
     '--var', 'AUTH_CALLER_KEY_AGENTCODE:' + sfKey], join(root, 'tubot-sf-auth'), join(tmp, 'sfauth.log'));
   await waitFor(panelBase + '/api/auth/me', 'panel', panelChild);
@@ -273,9 +350,13 @@ try {
   assert.ok(token.startsWith('pnl_at_'));
 
   /* ------------------------------------------- phase 0: fail closed, no key */
-  const gw0Child = start('node', [wranglerCli, 'dev', '--port', String(GATEWAY_PORT), '--ip', '127.0.0.1', '--persist-to', gatewayState,
+  const gw0Child = start('node', [wranglerCli, 'dev', '--config', gwDevConfig, '--port', String(GATEWAY_PORT), '--ip', '127.0.0.1', '--persist-to', gatewayState,
     '--inspector-port', String(GATEWAY_PORT + 1000),
-    '--var', 'PANEL_BASE_URL:' + panelBase], project, join(tmp, 'gateway0.log'));
+    '--var', 'PANEL_BASE_URL:' + panelBase,
+    // Fail-closed means NO key: override .dev.vars explicitly, otherwise a
+    // developer .dev.vars key plus wrangler's cross-process service auto-link
+    // can complete the sf-auth chain and this leg returns 200, not 503.
+    '--var', 'SF_AUTH_CALLER_KEY:'], project, join(tmp, 'gateway0.log'));
   const gw0url = gatewayBase + '/v1/sf-agents?org=' + ORG;
   await waitForStatus(gw0url, 503, 'gateway without sf key', { headers: authed(token) }, gw0Child);
   const noKeyList = await api(gatewayBase, '/v1/sf-agents?org=' + ORG, { headers: authed(token) });
@@ -291,9 +372,9 @@ try {
   gw0Child.kill('SIGKILL');
 
   /* -------------------------------------------------------------- web leg */
-  const webChild = start('node', [wranglerCli, 'dev', '--config', join(project, 'wrangler.web.jsonc'), '--port', String(WEB_PORT), '--ip', '127.0.0.1', '--persist-to', webState,
+  const webChild = start('node', [wranglerCli, 'dev', '--config', webDevConfig, '--port', String(WEB_PORT), '--ip', '127.0.0.1', '--persist-to', webState,
     '--inspector-port', String(WEB_PORT + 1000),
-    '--var', 'SF_AUTH_CALLER_KEY:' + sfKey], project, join(tmp, 'web.log'));
+    '--var', 'SF_AUTH_CALLER_KEY:' + sfKey, ...secretVars], project, join(tmp, 'web.log'));
   dumpLogs = () => {
     console.log('--- panel log tail ---\n' + logTail(panelChild));
     console.log('--- sf-auth log tail ---\n' + logTail(sfChild));
@@ -323,9 +404,11 @@ try {
   console.log('Web source-setup for snapshot passed; linked:', Object.keys(linked).join(','));
 
   /* ------------------------------------------------- phase 1: signed path */
-  const gatewayChild = start('node', [wranglerCli, 'dev', '--port', String(GATEWAY_PORT), '--ip', '127.0.0.1', '--persist-to', gatewayState,
+  await waitPortFree(GATEWAY_PORT, 'gateway rebinding');
+  await waitPortFree(GATEWAY_PORT + 1000, 'gateway inspector rebinding');
+  const gatewayChild = start('node', [wranglerCli, 'dev', '--config', gwDevConfig, '--port', String(GATEWAY_PORT), '--ip', '127.0.0.1', '--persist-to', gatewayState2,
     '--inspector-port', String(GATEWAY_PORT + 1000),
-    '--var', 'PANEL_BASE_URL:' + panelBase, '--var', 'SF_AUTH_CALLER_KEY:' + sfKey], project, join(tmp, 'gateway.log'));
+    '--var', 'PANEL_BASE_URL:' + panelBase, '--var', 'SF_AUTH_CALLER_KEY:' + sfKey, ...secretVars], project, join(tmp, 'gateway.log'));
   dumpLogs = () => {
     console.log('--- panel log tail ---\n' + logTail(panelChild));
     console.log('--- sf-auth log tail ---\n' + logTail(sfChild));
@@ -375,7 +458,7 @@ try {
   assert.ok(String(created.body.agentScript).startsWith(`sf-auth/${ORG}/CoolAgent@`), created.body.agentScript);
   assert.ok(String(created.body.bundle?.source ?? '').endsWith('genAiPlannerBundles/CoolAgent_v1/agentScript/CoolAgent_v1_definition.agent'), JSON.stringify(created.body.bundle));
   console.log('Session create from D1 snapshot passed:', created.body.agentScript, 'source=' + created.body.bundle?.source);
-  const updated1 = await d1Json(join(project, 'wrangler.jsonc'), gatewayState, 'STATE', "SELECT updated FROM gateway_bundles WHERE source_id LIKE 'sf-auth/%'", project);
+  const updated1 = await d1Json(join(project, 'wrangler.jsonc'), gatewayState2, 'STATE', "SELECT updated FROM gateway_bundles WHERE source_id LIKE 'sf-auth/%'", project);
   assert.equal(updated1.length, 1);
   const created2 = await api(gatewayBase, '/v1/sessions', {
     method: 'POST', headers: authed(token, { 'Idempotency-Key': idem() }),
@@ -383,18 +466,15 @@ try {
   });
   assert.equal(created2.status, 201, JSON.stringify(created2.body).slice(0, 600));
   assert.deepEqual(created2.body.bundle, created.body.bundle);
-  const updated2 = await d1Json(join(project, 'wrangler.jsonc'), gatewayState, 'STATE', "SELECT updated FROM gateway_bundles WHERE source_id LIKE 'sf-auth/%'", project);
+  const updated2 = await d1Json(join(project, 'wrangler.jsonc'), gatewayState2, 'STATE', "SELECT updated FROM gateway_bundles WHERE source_id LIKE 'sf-auth/%'", project);
   assert.equal(updated2[0].updated, updated1[0].updated, 'second create must hit the bundle cache (no rewrite)');
   console.log('Bundle cache hit on second create passed.');
 
   /* ------------------------------------------------------ blind D1 checks */
-  const devVars = await readFile(join(project, '.dev.vars'), 'utf8');
-  const stateKey = (devVars.match(/^AGENTCODE_STATE_KEY=(.+)$/m)?.[1].trim() ?? '').replace(/^"|"$/g, '');
-  assert.ok(/^[0-9a-f]{64}$/i.test(stateKey));
   const tenantToken = createHmac('sha256', stateKey).update(TEAM).digest('hex');
-  const sessions = await d1Json(join(project, 'wrangler.jsonc'), gatewayState, 'STATE', `SELECT COUNT(*) AS n FROM sessions WHERE tenant = '${tenantToken}'`, project);
+  const sessions = await d1Json(join(project, 'wrangler.jsonc'), gatewayState2, 'STATE', `SELECT COUNT(*) AS n FROM sessions WHERE tenant = '${tenantToken}'`, project);
   assert.equal(Number(sessions[0].n), 2, 'both sf sessions must persist in D1');
-  const bundles = await d1Json(join(project, 'wrangler.jsonc'), gatewayState, 'STATE', "SELECT source_id, updated FROM gateway_bundles WHERE source_id LIKE 'sf-auth/%'", project);
+  const bundles = await d1Json(join(project, 'wrangler.jsonc'), gatewayState2, 'STATE', "SELECT source_id, updated FROM gateway_bundles WHERE source_id LIKE 'sf-auth/%'", project);
   assert.equal(bundles.length, 1, 'one cached bundle for the snapshot source');
   assert.ok(String(bundles[0].source_id).startsWith(`sf-auth/${ORG}/CoolAgent@`));
   console.log('Blind D1 verification passed (2 sessions, 1 cached sf bundle).');

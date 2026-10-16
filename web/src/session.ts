@@ -11,6 +11,8 @@ export function useSession() {
   const [input,setInput]=createSignal('');
   const [status,setStatus]=createSignal<'idle'|'starting'|'sending'|'refreshing'|'continuing'|'settings'>('idle');
   const [error,setError]=createSignal(''),[notice,setNotice]=createSignal('');
+  const [errorDetails,setErrorDetails]=createSignal<Record<string,unknown>|null>(null);
+  const capture=(e:unknown)=>{setError(e instanceof Error?e.message:String(e));const d=(e as Error & {details?:unknown}).details;setErrorDetails(d&&typeof d==='object'?(d as Record<string,unknown>):null);};
   let generation=0;
   const busy=()=>status()!=='idle' && status()!=='starting';
   const starting=()=>status()==='starting';
@@ -23,9 +25,9 @@ export function useSession() {
   };
   const run=async(kind:'starting'|'sending'|'refreshing'|'continuing'|'settings',work:(seq:number)=>Promise<void>)=>{
     if(status()!=='idle')return false;
-    const seq=++generation;setStatus(kind);setError('');setNotice('');
+    const seq=++generation;setStatus(kind);setError('');setErrorDetails(null);setNotice('');
     try {await work(seq);return seq===generation;}
-    catch(e){if(seq===generation)setError(e instanceof Error?e.message:String(e));return false;}
+    catch(e){if(seq===generation)capture(e);return false;}
     finally {if(seq===generation)setStatus('idle');}
   };
   const start=(settings:CreateSessionInput)=>run('starting',async seq=>{
@@ -53,18 +55,18 @@ export function useSession() {
   };
   const continueSession=async()=>{
     const current=session();
-    if(!current){setError('');setNotice('Update the settings and start a session.');return;}
+    if(!current){setError('');setErrorDetails(null);setNotice('Update the settings and start a session.');return;}
     if(status()!=='idle')return;
     const seq=++generation;setStatus('refreshing');setNotice('');
     try{
       const result=await getTurns(current.id);if(seq!==generation)return;
-      apply(result);setInput('');setError('');setNotice(result.pendingAction?'Session refreshed. Complete the pending action to continue.':'Session refreshed. Continue with a new message.');
+      apply(result);setInput('');setError('');setErrorDetails(null);setNotice(result.pendingAction?'Session refreshed. Complete the pending action to continue.':'Session refreshed. Continue with a new message.');
     }catch(e){
-      if(seq===generation)setError(e instanceof Error?e.message:String(e));
+      if(seq===generation)capture(e);
     }finally{if(seq===generation)setStatus('idle');}
   };
   const continueAfterTurnFailure=()=>{
-    setInput('');setError('');setNotice('The session is still open. Send a new message to continue.');
+    setInput('');setError('');setErrorDetails(null);setNotice('The session is still open. Send a new message to continue.');
   };
   const continueWithOutput=(outputs:unknown)=>run('continuing',async seq=>{
     const current=session();if(!current)return;
@@ -97,8 +99,8 @@ export function useSession() {
   const end=async()=>{
     const current=session();++generation;
     try{if(current)await closeSession(current.id);}
-    catch(e){setError(e instanceof Error?e.message:String(e));setStatus('idle');return;}
-    setSession(null);setEntries(reconcile({}));setOrder([]);setInput('');setError('');setNotice('');setStatus('idle');location.hash='';
+    catch(e){capture(e);setStatus('idle');return;}
+    setSession(null);setEntries(reconcile({}));setOrder([]);setInput('');setError('');setErrorDetails(null);setNotice('');setStatus('idle');location.hash='';
   };
   onMount(async()=>{
     const id=location.hash.match(/^#s=([0-9a-f-]{36})$/i)?.[1];if(!id)return;
@@ -108,5 +110,5 @@ export function useSession() {
     });
   });
   onCleanup(()=>{generation++;});
-  return {session,turns:()=>order().map(id=>entries[id]),input,setInput,status,busy,starting,error,setError,notice,start,send,continueSession,continueAfterTurnFailure,continueWithOutput,flipExtraOutputKeys,configureIntegrations,resumeHandoff,end};
+  return {session,turns:()=>order().map(id=>entries[id]),input,setInput,status,busy,starting,error,setError,errorDetails,notice,start,send,continueSession,continueAfterTurnFailure,continueWithOutput,flipExtraOutputKeys,configureIntegrations,resumeHandoff,end};
 }

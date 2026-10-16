@@ -37,7 +37,14 @@ export default function App() {
   const [follow,setFollow]=createSignal(true),[elapsed,setElapsed]=createSignal(0);
   const [integrations,setIntegrations]=createSignal({...defaultIntegrations});
   const controller=useSession();
-  const {session,turns,input,setInput,busy,starting,status,error,notice,send,continueSession,continueAfterTurnFailure,continueWithOutput,flipExtraOutputKeys,end}=controller;
+  const {session,turns,input,setInput,busy,starting,status,error,errorDetails,notice,send,continueSession,continueAfterTurnFailure,continueWithOutput,flipExtraOutputKeys,end}=controller;
+  const debugDetails=()=>{
+    const d=errorDetails();
+    if(!d)return null;
+    const diagnostics=Array.isArray(d.diagnostics)?(d.diagnostics as Array<Record<string,unknown>>):[];
+    const files=Array.isArray(d.snapshotFiles)?(d.snapshotFiles as string[]):[];
+    return {requestId:typeof d.requestId==='string'?d.requestId:'',source:typeof d.source==='string'?d.source:'',diagnostics,files};
+  };
   let scrollBox:HTMLDivElement|undefined,messageInput:HTMLInputElement|undefined,customSourceInput:HTMLInputElement|undefined;
   let previousSource='',previousRuleSource='';
   createEffect(()=>{const setup=sourceSetup();const key=sfAgent()?(setup?.source??''):activeSource();if(setup&&key&&setup.source===key&&setup.source!==previousRuleSource){previousRuleSource=setup.source;setIntegrations(previous=>({...previous,routingRules:setup.routingRules??''}));}});
@@ -84,6 +91,13 @@ export default function App() {
           <div class="alert bad pagealert">
             {friendlyError(error())}
             <code>{error()}</code>
+            <Show when={debugDetails()}>
+              <details><summary>Debug details{debugDetails()!.requestId?' · '+debugDetails()!.requestId:''}</summary>
+                <Show when={debugDetails()!.source}><div class="mono">source: {debugDetails()!.source}</div></Show>
+                <For each={debugDetails()!.diagnostics}>{d=><div class="mono">{String(d.code)}: {String(d.message)}{(d as {span?:{file?:string;line?:number}}).span?' @ '+String((d as {span:{file?:string;line?:number}}).span.file)+':'+String((d as {span:{file?:string;line?:number}}).span.line):''}</div>}</For>
+                <Show when={debugDetails()!.files.length}><div class="mono">snapshot files ({debugDetails()!.files.length}): {debugDetails()!.files.join(', ')}</div></Show>
+              </details>
+            </Show>
             <button class="btn" disabled={busy()} onClick={() => { void continueInSession(); }}>Continue conversation</button>
           </div>
         </Show>
@@ -114,7 +128,15 @@ export default function App() {
             <button class="btn" onClick={() => customSourceInput?.focus()}>Use a custom source</button>
           </div>
         </Show>
-        <Show when={error() && !isTransportError(error())}><div class="alert bad">{friendlyError(error())} <code>{error()}</code><button class="btn" disabled={busy()} onClick={() => { void editSetup(); }}>Edit setup</button></div></Show>
+        <Show when={error() && !isTransportError(error())}><div class="alert bad">{friendlyError(error())} <code>{error()}</code>
+          <Show when={debugDetails()}>
+            <details><summary>Debug details{debugDetails()!.requestId?' · '+debugDetails()!.requestId:''}</summary>
+              <Show when={debugDetails()!.source}><div class="mono">source: {debugDetails()!.source}</div></Show>
+              <For each={debugDetails()!.diagnostics}>{d=><div class="mono">{String(d.code)}: {String(d.message)}</div>}</For>
+              <Show when={debugDetails()!.files.length}><div class="mono">snapshot files ({debugDetails()!.files.length}): {debugDetails()!.files.join(', ')}</div></Show>
+            </details>
+          </Show>
+          <button class="btn" disabled={busy()} onClick={() => { void editSetup(); }}>Edit setup</button></div></Show>
         <IntegrationControls value={integrations()} disabled={starting()} onChange={patch=>setIntegrations({...integrations(),...patch})} />
         <label>Filter sources ({visibleSources().length} of {sources()?.sources.length ?? 0})
           <input class="textin" aria-label="Filter sources" value={sourceFilter()} onInput={e => setSourceFilter(e.currentTarget.value)} placeholder="Type to filter, e.g. yes.agent" disabled={starting()||!!sfAgent()} />
