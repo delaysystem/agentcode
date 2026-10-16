@@ -27,3 +27,25 @@ test('retired Needle settings are stripped from persisted defaults',()=>{
   expect(integrationSettings({},retired)).toEqual(defaultIntegrations);
   expect(integrationSettings({},retired)).not.toHaveProperty('needle');
 });
+test('fuseInference defaults off (legacy) and accepts an explicit boolean',()=>{
+  expect(defaultIntegrations.fuseInference).toBe(false);
+  expect(legacyIntegrations.fuseInference).toBe(false);
+  expect(integrationSettings({fuseInference:true}).fuseInference).toBe(true);
+  expect(integrationSettings({fuseInference:false}).fuseInference).toBe(false);
+  for(const input of [{fuseInference:'true'},{fuseInference:1},{fuseInference:null}]) {
+    expect(()=>integrationSettings(input)).toThrow('INTEGRATIONS_INVALID');
+  }
+  const persistedWithoutFlag={laya:false,routingRules:'',inputPii:true,inputToxicity:true,outputPii:true,outputToxicity:true};
+  expect(integrationSettings({},persistedWithoutFlag as any).fuseInference).toBe(false);
+});
+test('trustAllowDegraded defaults off (fail closed) and accepts an explicit boolean',()=>{
+  expect(defaultIntegrations.trustAllowDegraded).toBe(false);
+  expect(legacyIntegrations.trustAllowDegraded).toBe(false);
+  expect(integrationSettings({trustAllowDegraded:true}).trustAllowDegraded).toBe(true);
+  expect(integrationSettings({trustAllowDegraded:false}).trustAllowDegraded).toBe(false);
+  for(const input of [{trustAllowDegraded:'true'},{trustAllowDegraded:1},{trustAllowDegraded:null}]) {
+    expect(()=>integrationSettings(input)).toThrow('INTEGRATIONS_INVALID');
+  }
+  const persistedWithoutFlag={laya:false,routingRules:'',inputPii:true,inputToxicity:true,outputPii:true,outputToxicity:true,fuseInference:false};
+  expect(integrationSettings({},persistedWithoutFlag as any).trustAllowDegraded).toBe(false);
+});

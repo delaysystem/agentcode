@@ -1,14 +1,16 @@
 import { assert, hash } from './common.ts';
 import type { Session } from './store.ts';
+import type { TraceRecorder } from './trace.ts';
 
 import { legacyIntegrations } from './integration-settings.ts';
 export { defaultIntegrations, legacyIntegrations, integrationSettings, type IntegrationSettings } from './integration-settings.ts';
 interface Span {text:string;type:string;start:number;end:number}
 export interface IntegrationBindings {
-  TRUST_LAYER?: {detect(text:string,options?:{useLlama?:boolean}):Promise<{spans:Span[];count:number}>;moderate(text:string,options?:{mode:'block';allowedCategories:string[]}):Promise<{safe:boolean;action:string}>};
+  TRUST_LAYER?: {detect(text:string,options?:{useLlama?:boolean;allowDegraded?:boolean}):Promise<{spans:Span[];count:number;models?:string[];cached?:boolean;degraded?:boolean}>;moderate(text:string,options?:{mode:'block';allowedCategories:string[];allowDegraded?:boolean}):Promise<{safe:boolean;action:string;models?:string[];cached?:boolean;degraded?:boolean}>};
   // Needle disabled: NEEDLE?: {activate(input:{query:string;tools:unknown[];maxTools:number}):Promise<{selectedTools:{name:string}[]}>};
-  LAYA?: {handoff(input:{routingRules:string;userMessage:string;userHistory:unknown[]}):Promise<{escalate_to_human:boolean;channel:string}>};
+  LAYA?: {handoff(input:{routingRules:string;userMessage:string;userHistory:unknown[]}):Promise<{escalate_to_human:boolean;channel:string;reasoning?:string}>};
 }
+type RpcSpan={kind:string;name:string;input:unknown;output:(result:any)=>unknown};
 export async function boundedRpc<T>(operation:()=>Promise<T>,code:string,timeoutMs=30000):Promise<T> {
   let timer:ReturnType<typeof setTimeout>|undefined;
   try {return await Promise.race([operation(),new Promise<never>((_,reject)=>{timer=setTimeout(()=>reject(new Error(code+'_TIMEOUT')),timeoutMs);})]);}
@@ -52,16 +54,18 @@ export class IntegrationPipeline {
   private safeModeration=new Set<string>();
   private detected=new Map<string,Span[]>();
   private deadline=Infinity;
+  private trace?:TraceRecorder;
+  private replaying=false;
   constructor(private env:IntegrationBindings) {}
-  begin(s:Session,deadline:number,resuming=false){this.deadline=deadline;if(!resuming)s.integrationMetrics=[];}
-  private async rpc<T>(s:Session,operation:string,call:()=>Promise<T>,lane?:'input'|'output'){
+  begin(s:Session,deadline:number,resuming=false,trace?:TraceRecorder,replaying?:boolean){this.deadline=deadline;this.trace=trace;this.replaying=replaying===true;if(!resuming)s.integrationMetrics=[];}
+  private async rpc<T>(s:Session,operation:string,call:()=>Promise<T>,lane?:'input'|'output',span?:RpcSpan){
     // Read-only inference RPCs retry transport failures within the turn
     // budget; hosted-model latency spikes must not fail an otherwise fine
     // turn. Verdicts arrive as successful responses and never retry. One
-    // metric entry covers all attempts of the logical call.
+    // metric entry (and one trace span) covers all attempts of the call.
     const started=Date.now();
     let status:'success'|'failure'='failure';
-    try{
+    const attemptRpc=async()=>{
       for(let attempt=0;;attempt++){
         const remaining=this.deadline-Date.now();
         assert(remaining>0,'TURN_TIME_BUDGET_EXHAUSTED');
@@ -75,6 +79,10 @@ export class IntegrationPipeline {
           if(backoff>0)await new Promise(resolve=>setTimeout(resolve,backoff));
         }
       }
+    };
+    try{
+      if(span&&this.trace)return await this.trace.run(span.kind,span.name,span.input,attemptRpc,this.replaying,span.output);
+      return await attemptRpc();
     }
     // Append atomically: paired calls run concurrently and must not clobber
     // each other's entries through a shared read-modify-write.
@@ -87,7 +95,8 @@ export class IntegrationPipeline {
     assert(new TextEncoder().encode(text).length<=131072,'TRUST_PAYLOAD_TOO_LARGE');
     const cacheKey=hash([s.tenant,s.id,lane,text]);if(this.safeModeration.has(cacheKey))return;
     // PII belongs in this service; S7 must not reject ordinary contact details.
-    const result=await this.rpc(s,'TRUST_MODERATION',()=>this.env.TRUST_LAYER!.moderate(text,{mode:'block',allowedCategories:['S7']}),lane);
+    const result=await this.rpc(s,'TRUST_MODERATION',()=>this.env.TRUST_LAYER!.moderate(text,{mode:'block',allowedCategories:['S7'],allowDegraded:this.settings(s).trustAllowDegraded}),lane,
+      {kind:'integration',name:`Trust moderation (${lane})`,input:{lane,chars:text.length},output:(r:any)=>({safe:r?.safe??null,action:r?.action??null,...(Array.isArray(r?.models)?{models:r.models}:{}),...(r?.cached===true?{cached:true}:{}),...(r?.degraded===true?{degraded:true}:{})})});
     assert(typeof result?.safe==='boolean' && ['allow','block','warn'].includes(result.action),'TRUST_RESPONSE_INVALID');
     assert(result.safe && result.action==='allow','TOXICITY_'+lane.toUpperCase()+'_BLOCKED');
     this.safeModeration.add(cacheKey);
@@ -119,7 +128,8 @@ export class IntegrationPipeline {
       const chunk=combined.slice(chunkStart,chunkEnd),cacheKey=hash([s.tenant,s.id,chunk]);
       let detected=this.detected.get(cacheKey);
       if(!detected){
-        const result=await this.rpc(s,'TRUST_DETECTION',()=>this.env.TRUST_LAYER!.detect(chunk,{useLlama:true}),lane);
+        const result=await this.rpc(s,'TRUST_DETECTION',()=>this.env.TRUST_LAYER!.detect(chunk,{useLlama:true,allowDegraded:this.settings(s).trustAllowDegraded}),lane,
+          {kind:'integration',name:`Trust PII detection (${lane})`,input:{lane,chars:chunk.length},output:(r:any)=>({spans:Array.isArray(r?.spans)?r.spans.length:0,types:[...new Set((Array.isArray(r?.spans)?r.spans:[]).map((x:any)=>x?.type).filter((t:any)=>typeof t==='string'))],...(Array.isArray(r?.models)?{models:r.models}:{}),...(r?.cached===true?{cached:true}:{}),...(r?.degraded===true?{degraded:true}:{})})});
         assert(Array.isArray(result?.spans) && result.spans.length<=2048,'TRUST_RESPONSE_INVALID');
         for(const span of result.spans)assert(Number.isInteger(span.start)&&Number.isInteger(span.end)&&span.start>=0&&span.end<=chunk.length&&span.end>span.start&&typeof span.type==='string'&&chunk.slice(span.start,span.end)===span.text,'TRUST_RESPONSE_INVALID');
         detected=result.spans;this.detected.set(cacheKey,detected);
@@ -196,7 +206,8 @@ export class IntegrationPipeline {
     if(!this.settings(s).laya)return false;
     assert(this.env.LAYA,'LAYA_BINDING_REQUIRED');
     const input=await this.input(s,{routingRules:this.settings(s).routingRules,userMessage:message,userHistory:s.history.slice(-12)});
-    const result=this.restore(s,await this.rpc(s,'LAYA',()=>this.env.LAYA!.handoff(input)));
+    const result=this.restore(s,await this.rpc(s,'LAYA',()=>this.env.LAYA!.handoff(input),undefined,
+      {kind:'integration',name:'Laya handoff check',input:{rulesChars:(this.settings(s).routingRules??'').length,messageChars:message.length,historyTurns:s.history.slice(-12).length},output:(r:any)=>({escalate_to_human:r?.escalate_to_human??null,channel:r?.channel??null,...(typeof r?.reasoning==='string'?{reasoning:r.reasoning}:{})})}));
     assert(typeof result?.escalate_to_human==='boolean'&&typeof result.channel==='string'&&result.channel.length<=256,'LAYA_RESPONSE_INVALID');
     if(result.escalate_to_human){s.handoff={channel:result.channel,pausedAt:Date.now()};return true;}
     return false;
