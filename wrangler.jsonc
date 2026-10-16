@@ -8,7 +8,8 @@
 // Needle disabled:     {"binding":"NEEDLE","service":"tubot-needle","entrypoint":"NeedleRpc"},
     {"binding":"LAYA","service":"tubot-laya","entrypoint":"LayaRpc"},
     {"binding":"TRUST_LAYER","service":"tubot-trust-layer","entrypoint":"TrustLayerWorkerEntrypoint"},
-    {"binding":"SF_AUTH","service":"tubot-sf-auth","entrypoint":"TubotSfAuthEntrypoint"}
+    {"binding":"SF_AUTH","service":"tubot-sf-auth","entrypoint":"TubotSfAuthEntrypoint"},
+    {"binding":"SEARCHER","service":"1action-searcher","entrypoint":"ActionSearcherEntrypoint"}
   ],
   "compatibility_flags": ["nodejs_compat"],
 	"workers_dev": true,
@@ -61,7 +62,8 @@
 // Needle disabled:     {"binding":"NEEDLE","service":"tubot-needle","entrypoint":"NeedleRpc"},
     {"binding":"LAYA","service":"tubot-laya","entrypoint":"LayaRpc"},
     {"binding":"TRUST_LAYER","service":"tubot-trust-layer","entrypoint":"TrustLayerWorkerEntrypoint"},
-    {"binding":"SF_AUTH","service":"tubot-sf-auth-staging","entrypoint":"TubotSfAuthEntrypoint"}
+    {"binding":"SF_AUTH","service":"tubot-sf-auth-staging","entrypoint":"TubotSfAuthEntrypoint"},
+    {"binding":"SEARCHER","service":"1action-searcher","entrypoint":"ActionSearcherEntrypoint"}
   ],
 
 			"ai": { "binding": "AI", "remote": true },

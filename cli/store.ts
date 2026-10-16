@@ -16,6 +16,8 @@ async function gunzip(value:string) {
 export interface Session {
   integrationMetrics?:{operation:string;lane?:'input'|'output';status:'success'|'failure';durationMs:number}[];
   // Salesforce adapter disabled: actorId?:string;
+  // Real action mode (1action-searcher dispatch): validated at init from context.
+  sfOrg?:string; sfChannelId?:string;
   // Legacy preview marker: never allow caller-provided facts into execution.
   activationOutputsProvided?:boolean;
   integrations?:IntegrationSettings;

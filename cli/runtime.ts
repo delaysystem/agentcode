@@ -12,6 +12,7 @@ import type { NativeExpression, NativeStep, NativeTool } from './native.ts';
 import { LiveServices, mergePromptContext, missingPromptContext, promptBodyMergeReferences, promptMergeIsStructured, promptContextOutputSchema, providerOutputSchema, renderPrompt } from './prompts.ts';
 import { turnClock, validateTimeZone, relativeDate } from './time-context.ts';
 import { TraceRecorder } from './trace.ts';
+import { parseToolProxyScope, type SignedSearcherBinding } from './searcher.ts';
 
 type VerbatimMergeRequirement={value:string;fallback:'repair'|'append';visibility:'natural'|'internal'};
 function mergeRequirements(results:any[]):VerbatimMergeRequirement[] {
@@ -143,12 +144,13 @@ export class Runtime {
   }
   private get modelLimit(){const maximum=this.bundle.nativeProgram?.orchestrator?24:8;return Math.min(maximum,this.bundle.policy.budgets?.maxLlmCalls??maximum,this.externalLimits?.maxCalls??24);}
   private get timeLimit(){const maximum=180000;return Math.min(maximum,this.bundle.policy.budgets?.phaseTimeoutMs??(this.bundle.nativeProgram?.orchestrator?maximum:60000));}
-  constructor(private bundle:Bundle,private cel:Cel,private store:Store,private provider:ReasoningProvider,private fixtures:any,private services?:LiveServices,private externalLimits?:{maxCalls:number;depth:number},private integrations?:IntegrationPipeline) {
+  constructor(private bundle:Bundle,private cel:Cel,private store:Store,private provider:ReasoningProvider,private fixtures:any,private services?:LiveServices,private externalLimits?:{maxCalls:number;depth:number},private integrations?:IntegrationPipeline,private toolProxy?:()=>SignedSearcherBinding) {
     assert(bundle.engine==='agentforce','EINSTEIN_ENGINE_NOT_IMPLEMENTED');
     assert(bundle.policy.simulationOnly===true,'LIVE_EXECUTION_FORBIDDEN');
     assert(bundle.irVersion==='2','BUNDLE_RECOMPILE_REQUIRED');
     assert(bundle.policy.executionMode==='local-live' && fixtures?.mode==='local-live' && !fixtures.actions,'LIVE_FIXTURES_FORBIDDEN');
     assert((bundle.policy.actionMode==='console')===(fixtures?.actionMode==='console'),'ACTION_MODE_MISMATCH');
+    assert((bundle.policy.actionMode==='real')===(fixtures?.actionMode==='real'),'ACTION_MODE_MISMATCH');
     const {bundleHash,...content}=bundle; assert(hash(content)===bundleHash,'BUNDLE_INTEGRITY_FAILED');
     assert(bundle.celEngine===cel.version,'CEL_ENGINE_VERSION_MISMATCH');
     this.traceMethods();
@@ -581,6 +583,7 @@ export class Runtime {
     // Salesforce adapter disabled: actor identity hydration was only needed by that adapter.
     // if(context.actorId!==undefined){assert(typeof context.actorId==='string'&&context.actorId.length>0&&context.actorId.length<=256,'SESSION_ACTOR_INVALID');s.actorId=context.actorId;}
     s.timeZone=validateTimeZone(context.timeZone??'UTC');
+    if(this.bundle.policy.actionMode==='real'){const proxyScope=parseToolProxyScope(context);s.sfOrg=proxyScope.orgId;if(proxyScope.channelId!==undefined)s.sfChannelId=proxyScope.channelId;}
     s.reasoning={provider:this.provider.provider,model:this.provider.model};
     this.activeState=s;
     await this.store.create(s);
@@ -708,6 +711,15 @@ export class Runtime {
 //     const outputs=await this.services.invoke(adapter,s.tenant,args,hash([s.id,this.retryTurnId??s.turn,a.id,args]),a.target,undefined,{actorId:s.actorId,subject:s.subject,channel:s.channel});
 //     await validateOutputs(a,outputs,this.cel,s.allowExtraOutputKeys===true);
 //     return {provenance:'live',status:'SUCCESS',outputs};
+    if(this.bundle.policy.actionMode==='real') {
+      assert(a.class==='C','REAL_ACTION_CLASS_C_ONLY:'+a.id);
+      assert(s.sfOrg,'REAL_ACTION_ORG_REQUIRED');
+      assert(this.toolProxy,'SEARCHER_BINDING_REQUIRED');
+      const call=await this.toolProxy().invokeAgentToolCall({teamId:s.tenant,orgId:s.sfOrg},{action:a.id,target:a.target,arguments:args,idempotencyKey:hash([s.id,this.retryTurnId??s.turn,a.id,args]),apiVersion:this.bundle.policy.salesforceApiVersion,...(s.sfChannelId?{channelId:s.sfChannelId}:{})});
+      assert(call.status>=200&&call.status<300,'REAL_ACTION_UPSTREAM_HTTP_'+call.status);
+      await validateOutputs(a,call.outputs,this.cel,s.allowExtraOutputKeys===true);
+      return {provenance:'live',status:'SUCCESS',outputs:call.outputs};
+    }
     throw new Error('LIVE_ACTION_ADAPTER_NOT_FOUND:'+a.target);
   }
   private retryMergeRequirements(s:Session):VerbatimMergeRequirement[] {

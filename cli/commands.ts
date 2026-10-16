@@ -12,8 +12,13 @@ import { validateTimeZone } from './time-context.ts';
 import { turnClock } from './time-context.ts';
 import { buildAgentforceInput, compareAgentforceInput } from './agentforce-input.ts';
 import { exportSession } from './session-report.ts';
+import { signedSearcherBinding, type SearcherBindings } from './searcher.ts';
 
-export type RuntimeEnv=IntegrationBindings & Omit<Env,'CEL'|'LAYA'|'TRUST_LAYER'|'SF_AUTH'> & {CEL:CelBinding;CONNECTED_CONFIG?:string;LIVE_CONNECTION_SECRET?:string;GOOGLE_API_KEY?:string;CLOUDFLARE_AI_GATEWAY_ID?:string};
+export type RuntimeEnv=IntegrationBindings & Omit<Env,'CEL'|'LAYA'|'TRUST_LAYER'|'SF_AUTH'> & SearcherBindings & {CEL:CelBinding;CONNECTED_CONFIG?:string;LIVE_CONNECTION_SECRET?:string;GOOGLE_API_KEY?:string;CLOUDFLARE_AI_GATEWAY_ID?:string;SEARCHER_CALLER_KEY?:string};
+/** Real-mode tool proxy factory: undefined when the SEARCHER binding is not
+ * configured (dispatch then fails closed); the caller key is checked when the
+ * factory runs at dispatch time, so console/live sessions never require it. */
+export function searcherToolProxy(env:RuntimeEnv){const binding=env.SEARCHER;if(!binding)return undefined;const key=env.SEARCHER_CALLER_KEY;return ()=>signedSearcherBinding(binding,key as string);}
 // Transport-independent command implementation; HTTP adapters authenticate callers.
 export async function executeCommand(operation:string,input:any,env:RuntimeEnv):Promise<any> {
   assert(env.SIMULATION_LOCAL==='true','FORBIDDEN');
@@ -22,7 +27,7 @@ export async function executeCommand(operation:string,input:any,env:RuntimeEnv):
         const compiler=new Compiler(cel,input.metadata);
         await compiler.compile(input.source,input.metadataRoot,input.policy,input.parseOptions);
         let policy=null,policyError=null;
-        if(compiler.description)try{policy=draftPolicy(compiler.description,input.actionMode==='console'||input.actionMode==='auto'&&compiler.description.format==='legacyxml');}catch(e){policyError=(e as Error).message;}
+        if(compiler.description)try{policy=draftPolicy(compiler.description,input.actionMode==='real'?'real':input.actionMode==='console'||input.actionMode==='auto'&&compiler.description.format==='legacyxml');}catch(e){policyError=(e as Error).message;}
         return ({description:compiler.description,policy,policyError,diagnostics:compiler.diagnostics.filter(d=>d.code!=='SIMULATION_POLICY_REQUIRED')});
       }
       if(operation==='/compile') {
@@ -58,7 +63,7 @@ export async function executeCommand(operation:string,input:any,env:RuntimeEnv):
         assert(input.tenant && input.resume && typeof input.pendingId==='string','CONTINUATION_REQUIRED');
         const bundle=input.bundle as Bundle,s=await store.load(input.tenant,input.resume);
         assert(s.subject===store.token(input.context?.subject??'') && s.channel===input.context?.channel,'SESSION_IDENTITY_BINDING_MISMATCH');
-        const runtime=new Runtime(bundle,cel,store,liveProvider(bundle.policy,env),input.actions,new LiveServices(env as unknown as Record<string,any>),undefined,new IntegrationPipeline(env));
+        const runtime=new Runtime(bundle,cel,store,liveProvider(bundle.policy,env),input.actions,new LiveServices(env as unknown as Record<string,any>),undefined,new IntegrationPipeline(env),searcherToolProxy(env));
         const turn=await runtime.resume(input.tenant,input.resume,input.pendingId,input.output);
         return compact(input.resume,[turn]);
       }
@@ -66,7 +71,7 @@ export async function executeCommand(operation:string,input:any,env:RuntimeEnv):
         const bundle=input.bundle as Bundle;
         assert(bundle.policy.executionMode==='local-live' && input.context?.mode==='local-live','LIVE_ENTRY_REQUIRED');
         assert(input.tenant && input.context.subject && input.context.channel,'TENANT_CONTEXT_REQUIRED');
-        const runtime=new Runtime(bundle,cel,store,liveProvider(bundle.policy,env),{mode:'local-live'},new LiveServices(env as unknown as Record<string,any>),undefined,new IntegrationPipeline(env));
+        const runtime=new Runtime(bundle,cel,store,liveProvider(bundle.policy,env),{mode:'local-live'},new LiveServices(env as unknown as Record<string,any>),undefined,new IntegrationPipeline(env),searcherToolProxy(env));
         const occurrence=Math.floor(Date.now()/60000)*60000;
         const event=operation==='/cron'?{id:new Date(occurrence).toISOString(),type:'cron',occurredAt:new Date(occurrence).toISOString(),payload:input.inputs??{}}:input.event;
         assert(event && typeof event.id==='string' && event.id.length>0 && event.id.length<=256 && typeof event.type==='string' && event.type.length>0 && Number.isFinite(Date.parse(event.occurredAt)) && event.payload && typeof event.payload==='object' && !Array.isArray(event.payload),'TRIGGER_EVENT_INVALID');
@@ -126,7 +131,7 @@ export async function executeCommand(operation:string,input:any,env:RuntimeEnv):
         const bundle=input.bundle as Bundle;
         assert(bundle.engine==='agentforce','EINSTEIN_ENGINE_NOT_IMPLEMENTED');
         const provider=liveProvider(bundle.policy,env);
-        const runtime=new Runtime(bundle,cel,store,provider,input.actions,new LiveServices(env as unknown as Record<string,any>),undefined,new IntegrationPipeline(env));
+        const runtime=new Runtime(bundle,cel,store,provider,input.actions,new LiveServices(env as unknown as Record<string,any>),undefined,new IntegrationPipeline(env),searcherToolProxy(env));
         assert(input.tenant,'TENANT_REQUIRED');
         let sessionId=input.resume;let expiredSessionId:string|undefined;let initTurn:any=null;
         if(sessionId) {

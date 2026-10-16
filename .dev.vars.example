@@ -17,3 +17,9 @@ GROQ_API_KEY=""
 # The default gateway is created automatically on first authenticated use.
 # Optionally select an existing gateway in the same Wrangler account.
 # CLOUDFLARE_AI_GATEWAY_ID="default"
+
+# Signed RPC: agentcode -> 1action-searcher real-mode dispatch (agentcode caller id).
+# Generate with the command at the top; 64 hex chars. Must match
+# SEARCHER_CALLER_KEY_AGENTCODE in 1action-searcher/.dev.vars or real-mode
+# dispatch fails with SEARCHER_BINDING_REQUIRED / rpc errors.
+SEARCHER_CALLER_KEY=""

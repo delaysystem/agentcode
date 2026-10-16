@@ -12,7 +12,7 @@ import { validateTimeZone } from './cli/time-context.ts';
 interface Setup {
   version:1;source:string;metadataRoot?:string;policy?:string|Record<string,any>;
   tenant:string;context:any;parse?:ParseOptions;messages?:any[];
-  output?:string;stateDir?:string;actionMode?:'console'|'live';
+  output?:string;stateDir?:string;actionMode?:'console'|'live'|'real';
 }
 const help=`Agent file tester
   bun agentcode/tester.ts <agent-file>                      Setup wizard + chat
@@ -34,7 +34,7 @@ Options:
   --ui tui|plain            Terminal view (default: tui on a terminal)
   --setup-only              Save and compile without running a conversation
   --inspect                 Parse and save schemas without a policy or conversation
-  --action-mode console|live Log mocked actions, or require live execution (XML defaults to console)
+  --action-mode console|live|real Log mocked actions, require live execution (XML defaults to console), or execute real tool calls via 1action-searcher
   --non-interactive         Use supplied values without wizard questions
   --resume <session-id>     Resume the same tenant, subject and bundle
 
@@ -168,10 +168,11 @@ export async function main(argv=process.argv.slice(2)) {
     const sibling=join(dirname(setup.source),'policy.json');if(!policyPath&&!setup.policy&&await existing(sibling))policyPath=sibling;
     if(wizard){const chosen=await terminal.ask('Policy file (blank for automatic local draft)',policyPath??'');policyPath=chosen?resolve(chosen):undefined;}
     let policy=policyPath?await read(policyPath):typeof setup.policy==='object'?structuredClone(setup.policy):undefined;
-    let actionMode=value('action-mode')??setup.actionMode??(policy?policy.actionMode==='console'?'console':'live':'auto');
-    if(!['auto','console','live'].includes(actionMode))throw new Error('ACTION_MODE_INVALID');
+    let actionMode=value('action-mode')??setup.actionMode??(policy?policy.actionMode==='console'?'console':policy.actionMode==='real'?'real':'live':'auto');
+    if(!['auto','console','live','real'].includes(actionMode))throw new Error('ACTION_MODE_INVALID');
     if(policy && (policy.executionMode!=='local-live'||!['workers-ai','google'].includes(policy.provider?.kind)||policy.synthetic!==(policy.actionMode==='console')))throw new Error('LIVE_POLICY_REQUIRED');
     if(policy && (actionMode==='console')!==(policy.actionMode==='console'))throw new Error('ACTION_MODE_POLICY_MISMATCH');
+    if(policy && (actionMode==='real')!==(policy.actionMode==='real'))throw new Error('ACTION_MODE_POLICY_MISMATCH');
     const state=value('state-dir')?resolve(value('state-dir')!):resolve(base,setup.stateDir??join(out,'state'));setup.output=out;setup.stateDir=state;terminal.status='Parsing';terminal.render();
     await harness.start(state,{hosted:true,connectionSecret:settings.LIVE_CONNECTION_SECRET??process.env.LIVE_CONNECTION_SECRET});started=true;
     const description=await harness.command('describe-source',{source:setup.source,metadataRoot:setup.metadataRoot,metadata,policy,parseOptions:setup.parse,actionMode});
@@ -181,14 +182,15 @@ export async function main(argv=process.argv.slice(2)) {
     policy??=description.policy;
     if(!policy){
       const targets=Object.entries<any>(description.description.actions).filter(([,a])=>!a.target.startsWith('prompt://')).map(([id,a])=>id+' ('+a.target+')');
-      throw new Error((description.policyError??'EXPLICIT_POLICY_REQUIRED')+'\nThis source requires an explicit execution policy. Pass --policy /path/policy.json or select it in the wizard.\nParsed schemas: '+join(out,'source-description.json')+'\nTo inspect without executing, rerun with --inspect.'+(targets.length?'\nLive Salesforce action adapters are not implemented for these targets; a policy alone cannot execute them:\n'+targets.join('\n'):''));
+      throw new Error((description.policyError??'EXPLICIT_POLICY_REQUIRED')+'\nThis source requires an explicit execution policy. Pass --policy /path/policy.json or select it in the wizard.\nParsed schemas: '+join(out,'source-description.json')+'\nTo inspect without executing, rerun with --inspect.'+(targets.length?'\nLive Salesforce action targets; an explicit policy with actionMode "real" and a configured 1action-searcher binding is required to execute them:\n'+targets.join('\n'):''));
     }
     policy.budgets={...policy.budgets,phaseTimeoutMs:policy.budgets?.phaseTimeoutMs??180000};
     policy.provider={...policy.provider,kind:'google',model:GEMINI_3_5_FLASH_LITE_MODEL};
     terminal.print('Reasoning provider: Cloudflare AI Gateway / Google AI Studio | '+policy.provider.model);
-    setup.actionMode=policy.actionMode==='console'?'console':'live';
+    setup.actionMode=policy.actionMode==='console'?'console':policy.actionMode==='real'?'real':'live';
     if(value('runtime-profile'))policy.agentforceProfile=await read(resolve(value('runtime-profile')!));
     if(setup.actionMode==='console')terminal.print('Console action mode: real model reasoning; every action is mocked and logged. No action result data or external changes.');
+    if(setup.actionMode==='real')terminal.print('Real action mode: real model reasoning; actions execute against Salesforce via 1action-searcher dispatch. Mutations are real.');
     terminal.print('Found '+Object.keys(description.description.variables).length+' variables, '+Object.keys(description.description.actions).length+' actions and '+description.description.workflows.length+' workflows.');
     if(value('tenant'))setup.tenant=value('tenant')!;
     if(wizard)setup.tenant=await terminal.ask('Tenant',setup.tenant);
@@ -227,7 +229,7 @@ export async function main(argv=process.argv.slice(2)) {
     if(args['setup-only'])return;
     let messages=value('messages')?conversation(await read(resolve(value('messages')!))):setup.messages?conversation(setup.messages):undefined;
     if(!messages&&!process.stdin.isTTY)throw new Error('CONVERSATION_REQUIRED: pass --messages');
-    const request={bundle,tenant:setup.tenant,context:setup.context,actions:{mode:'local-live',...(setup.actionMode==='console'?{actionMode:'console'}:{})}};
+    const request={bundle,tenant:setup.tenant,context:setup.context,actions:{mode:'local-live',...(setup.actionMode==='console'?{actionMode:'console'}:setup.actionMode==='real'?{actionMode:'real'}:{})}};
     result=await harness.command('run',{...request,resume:value('resume'),messages:[]});terminal.session=result.sessionId;
     if(result.initTurn){fullTurns.push(result.initTurn);for(const line of formatThinking(result.initTurn,bundle.policy,{verbose:args.verbose===true}))terminal.print(line);}
     if(result.summary.outcome==='FAILED')throw new Error('SESSION_INIT_FAILED');

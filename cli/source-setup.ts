@@ -24,9 +24,12 @@ export function describeSource(source:string,document:any,actions:Record<string,
 }
 // Live drafts grant only prompt execution and ordinary local state writes.
 // Console drafts permit logging actions, never external execution or action writes.
-export function draftPolicy(description:any, consoleActions=false):Policy {
-  if(consoleActions && description?.format==='legacyxml')description={...description,agents:description.agents.map((a:any,i:number)=>({...a,entry:i===0}))};
-  assert(description?.format==='agentscript'||consoleActions && description?.format==='legacyxml','EXPLICIT_POLICY_REQUIRED_FOR_LEGACY_XML');
+// Real drafts mirror console drafts but execute live through the searcher proxy:
+// same Class-C-only shape, no console stubs, no console confirmation marker.
+export function draftPolicy(description:any, consoleActions:boolean|'real'=false):Policy {
+  const draftActions=consoleActions!==false,realActions=consoleActions==='real';
+  if(draftActions && description?.format==='legacyxml')description={...description,agents:description.agents.map((a:any,i:number)=>({...a,entry:i===0}))};
+  assert(description?.format==='agentscript'||draftActions && description?.format==='legacyxml','EXPLICIT_POLICY_REQUIRED_FOR_LEGACY_XML');
   assert(description.agents.length && description.agents.filter((a:any)=>a.entry).length===1,'EXPLICIT_POLICY_REQUIRED_FOR_ENTRY_ROUTING');
   assert(!description.connected.length && !description.bundles.length,'EXPLICIT_POLICY_REQUIRED_FOR_CONNECTIONS_OR_BUNDLES');
   const variables:any={message_counter:{type:'integer',kind:'mutable',default:0,tier:2,writers:['worker'],operations:[]}};
@@ -39,14 +42,14 @@ export function draftPolicy(description:any, consoleActions=false):Policy {
   }
   const actions:any={};
   for(const [id,a] of Object.entries<any>(description.actions)) {
-    assert(consoleActions||a.target.startsWith('prompt://'),'EXPLICIT_POLICY_REQUIRED_FOR_ACTION:'+id);
-    assert(consoleActions||a.confirmation!==true,'EXPLICIT_POLICY_REQUIRED_FOR_CONFIRMATION:'+id);
+    assert(draftActions||a.target.startsWith('prompt://'),'EXPLICIT_POLICY_REQUIRED_FOR_ACTION:'+id);
+    assert(draftActions||a.confirmation!==true,'EXPLICIT_POLICY_REQUIRED_FOR_CONFIRMATION:'+id);
     const fields=(properties:any,required:string[]=[])=>Object.fromEntries(Object.entries<any>(normalizeActionSchema({properties,required}).properties).map(([n,f])=>[n,{...f,required:required.includes(n)}]));
     const inputs=description.format==='legacyxml'?fields(a.inputs,a.inputSchema?.required):a.inputs;
     const outputs=description.format==='legacyxml'?fields(a.outputs,a.outputSchema?.required):a.outputs;
     if(description.format==='legacyxml')for(const f of Object.values<any>(outputs))if(f['copilotAction:isDisplayable']===true)f.visible=true;
-    actions[id]={target:a.target,class:'C',gate:'true',inputs,outputs,bindings:Object.fromEntries(Object.entries<any>(inputs).map(([n,f])=>[n,Object.hasOwn(f,'const')?{literal:f.const}:{model:true,...(f.required?{}:{optional:true})}])),writes:{},faults:[],...(consoleActions?{confirmation:{kind:'never',source:'console-action'}}:a.confirmation!==undefined?{confirmation:{kind:a.confirmation?'always':'never',source:'agent-script'}}:{})};
+    actions[id]={target:a.target,class:'C',gate:'true',inputs,outputs,bindings:Object.fromEntries(Object.entries<any>(inputs).map(([n,f])=>[n,Object.hasOwn(f,'const')?{literal:f.const}:{model:true,...(f.required?{}:{optional:true})}])),writes:{},faults:[],...(consoleActions===true?{confirmation:{kind:'never',source:'console-action'}}:a.confirmation!==undefined?{confirmation:{kind:a.confirmation?'always':'never',source:'agent-script'}}:{})};
   }
   const entry=description.agents.find((a:any)=>a.entry).id;
-  return {...(description.format==="legacyxml"?{agentforceProfile:suppliedAgentforceProfile}:{}),simulationOnly:true,synthetic:consoleActions,...(consoleActions?{actionMode:"console" as const}:{}),executionMode:'local-live',salesforceApiVersion:'65.0',variables,actions,topics:description.agents.map((a:any)=>({id:a.id,kind:a.id===entry?'system':'user',description:a.description,canAccess:ids,extraction:[],visible:Object.keys(variables).filter(n=>variables[n].tier>=2),instructions:[]})),subagents:description.agents.map((a:any,i:number)=>({id:a.id,priority:a.id===entry?description.agents.length+1:i,entryCondition:a.id===entry?'true':'false',actionsAllowed:ids,topics:[a.id],synthesis:'LLM',before:[],after:[],instructions:[]})),initialTopic:entry,initActions:[],interrupts:[],intercepts:{},templates:{failure:'Execution failed.',budget:'Execution budget exhausted.',clarification:'Please clarify which supported task you want to run.', 'action-fault':'The requested action failed.', 'end-session':'Session ended.'},provider:{kind:'workers-ai',confirmationAffirmations:['yes'],privacy:{variables:Object.fromEntries(Object.keys(variables).filter(n=>['string','object','list','list[string]'].includes(variables[n].type)).map(n=>[n,true]))}}};
+  return {...(description.format==="legacyxml"?{agentforceProfile:suppliedAgentforceProfile}:{}),simulationOnly:true,synthetic:consoleActions===true,...(consoleActions===true?{actionMode:"console" as const}:realActions?{actionMode:"real" as const}:{}),executionMode:'local-live',salesforceApiVersion:'65.0',variables,actions,topics:description.agents.map((a:any)=>({id:a.id,kind:a.id===entry?'system':'user',description:a.description,canAccess:ids,extraction:[],visible:Object.keys(variables).filter(n=>variables[n].tier>=2),instructions:[]})),subagents:description.agents.map((a:any,i:number)=>({id:a.id,priority:a.id===entry?description.agents.length+1:i,entryCondition:a.id===entry?'true':'false',actionsAllowed:ids,topics:[a.id],synthesis:'LLM',before:[],after:[],instructions:[]})),initialTopic:entry,initActions:[],interrupts:[],intercepts:{},templates:{failure:'Execution failed.',budget:'Execution budget exhausted.',clarification:'Please clarify which supported task you want to run.', 'action-fault':'The requested action failed.', 'end-session':'Session ended.'},provider:{kind:'workers-ai',confirmationAffirmations:['yes'],privacy:{variables:Object.fromEntries(Object.keys(variables).filter(n=>['string','object','list','list[string]'].includes(variables[n].type)).map(n=>[n,true]))}}};
 }

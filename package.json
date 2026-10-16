@@ -29,6 +29,7 @@
     "typecheck:gateway": "tsc --project tsconfig.gateway.json",
     "test:gateway": "bun test/gateway-live.ts",
     "test:sf-agents": "bun test/sf-agents-live.ts",
+    "test:real-dispatch": "bun test/live-real-dispatch.ts",
     "test:web": "bun test/live-web-session.ts --browser",
     "test:web-corpus": "bun test/live-web-agent-corpus.ts",
     "test:recovery": "bun test/live-web-recovery.ts",

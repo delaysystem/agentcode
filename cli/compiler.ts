@@ -183,7 +183,7 @@ export class Compiler {
           promptTemplates[name]=template;
           const selected=template.versions.find(v=>v.id===(policy.promptOptions?.[id]?.version??template.active));
           assert(selected?.status==='Published','PROMPT_VERSION_NOT_FOUND:'+name);
-          if(policy.actionMode==='console') {
+          if(policy.actionMode==='console'||policy.actionMode==='real') {
             const bindings=action.bindings??{};
             const promptAction=action as Partial<Action>&{inputSchema?:unknown;outputSchema?:unknown};
             action.inputs=Object.fromEntries(Object.entries(selected.inputs).map(([field,input])=>[field,{type:input.type,required:input.required}]));
@@ -275,7 +275,7 @@ export class Compiler {
   private async validatePolicy(policy: Policy, file: string, sourceActions: Record<string,any>, sourceVars: Record<string,any>) {
     assert(policy.executionMode==='local-live' && ['workers-ai','google','groq'].includes(policy.provider?.kind),'LIVE_POLICY_REQUIRED');
     if(policy.agentforceProfile)validateProfile(policy.agentforceProfile);
-    if(policy.actionMode!==undefined){assert(policy.actionMode==='console' && policy.executionMode==='local-live' && policy.synthetic===true && ['workers-ai','google','groq'].includes(policy.provider.kind),'CONSOLE_ACTION_POLICY_REQUIRED');for(const action of Object.values(policy.actions))assert(Object.keys(action.writes??{}).length===0,'CONSOLE_ACTION_WRITES_FORBIDDEN');}
+    if(policy.actionMode!==undefined){assert(policy.actionMode==='console'||policy.actionMode==='real','ACTION_MODE_INVALID');if(policy.actionMode==='console'){assert(policy.executionMode==='local-live' && policy.synthetic===true && ['workers-ai','google','groq'].includes(policy.provider.kind),'CONSOLE_ACTION_POLICY_REQUIRED');for(const action of Object.values(policy.actions))assert(Object.keys(action.writes??{}).length===0,'CONSOLE_ACTION_WRITES_FORBIDDEN');}else assert(policy.executionMode==='local-live' && policy.synthetic===false && ['workers-ai','google','groq'].includes(policy.provider.kind),'REAL_ACTION_POLICY_REQUIRED');}
     assert(policy.simulationOnly === true && typeof policy.synthetic === 'boolean','SIMULATION_ONLY_REQUIRED');
     for(const [id,options] of Object.entries(policy.promptOptions??{})) {
       assert(policy.actions[id]?.target?.startsWith('prompt://'),'PROMPT_OPTIONS_ACTION_INVALID:'+id);

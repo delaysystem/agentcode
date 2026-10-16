@@ -10,10 +10,12 @@ interface __BaseEnv_Env {
 	MISTRAL_API_KEY: string;
 	GOOGLE_API_KEY: string;
 	GROQ_API_KEY: string;
+	SEARCHER_CALLER_KEY: string;
 	SESSION_ROOM: DurableObjectNamespace<import("./src/index").SessionRoom>;
 	LAYA: Service /* entrypoint LayaRpc from tubot-laya */;
 	TRUST_LAYER: Service /* entrypoint TrustLayerWorkerEntrypoint from tubot-trust-layer */;
 	SF_AUTH: Service /* entrypoint TubotSfAuthEntrypoint from tubot-sf-auth-staging */ | Service /* entrypoint TubotSfAuthEntrypoint from tubot-sf-auth */;
+	SEARCHER: Service /* entrypoint ActionSearcherEntrypoint from 1action-searcher */;
 }
 declare namespace Cloudflare {
 	interface GlobalProps {
@@ -30,10 +32,12 @@ declare namespace Cloudflare {
 		MISTRAL_API_KEY: string;
 		GOOGLE_API_KEY: string;
 		GROQ_API_KEY: string;
+		SEARCHER_CALLER_KEY: string;
 		SESSION_ROOM: DurableObjectNamespace<import("./src/index").SessionRoom>;
 		LAYA: Service /* entrypoint LayaRpc from tubot-laya */;
 		TRUST_LAYER: Service /* entrypoint TrustLayerWorkerEntrypoint from tubot-trust-layer */;
 		SF_AUTH: Service /* entrypoint TubotSfAuthEntrypoint from tubot-sf-auth-staging */;
+		SEARCHER: Service /* entrypoint ActionSearcherEntrypoint from 1action-searcher */;
 	}
 	interface Env extends __BaseEnv_Env {}
 }
@@ -42,5 +46,5 @@ type StringifyValues<EnvType extends Record<string, unknown>> = {
 	[Binding in keyof EnvType]: EnvType[Binding] extends string ? EnvType[Binding] : string;
 };
 declare namespace NodeJS {
-	interface ProcessEnv extends StringifyValues<Pick<Cloudflare.Env, "PANEL_BASE_URL" | "GATEWAY_PROVIDER" | "AGENTCODE_STATE_KEY" | "MISTRAL_API_KEY" | "GOOGLE_API_KEY" | "GROQ_API_KEY">> {}
+	interface ProcessEnv extends StringifyValues<Pick<Cloudflare.Env, "PANEL_BASE_URL" | "GATEWAY_PROVIDER" | "AGENTCODE_STATE_KEY" | "MISTRAL_API_KEY" | "GOOGLE_API_KEY" | "GROQ_API_KEY" | "SEARCHER_CALLER_KEY">> {}
 }

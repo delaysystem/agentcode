@@ -13,6 +13,7 @@ import { evaluateCel, precompileCel } from '../../n-cel/src/index.ts';
 import { CEL_ENGINE_VERSION, PROMPT_FILES, SOURCES, FILES, type CorpusSource } from '../web/corpora.gen.ts';
 import { HttpError, httpError, type GatewayEnv, type PanelIdentity } from './gateway-env.ts';
 import { parseSfAuthSelector, sfSnapshotSource, signedAuthBinding, type SfAgentSummary, type SfAuthBinding } from '../cli/sf-auth.ts';
+import { assertOrgId } from '../cli/sf-auth-sign.ts';
 
 export { readBounded };
 
@@ -189,14 +190,14 @@ function sourceMetadata(found: CorpusSource) {
   return metadata;
 }
 
-export type ActionMode = 'auto' | 'console' | 'live';
+export type ActionMode = 'auto' | 'console' | 'live' | 'real';
 
 export async function compileFor(env: GatewayEnv, found: CorpusSource, requestedMode?: string, opts?: { metadata?: Record<string, string>; contentHash?: string }) {
   const providerKind: string = env.GATEWAY_PROVIDER ?? 'google';
   if (providerKind !== 'google' && providerKind !== 'groq' && providerKind !== 'workers-ai') throw httpError(500, 'GATEWAY_PROVIDER_INVALID');
   const bundled = found.policy ? structuredClone(found.policy) : undefined;
-  const actionMode = (requestedMode ?? (bundled ? (bundled.actionMode === 'console' ? 'console' : 'live') : 'auto')) as ActionMode;
-  if (!['auto', 'console', 'live'].includes(actionMode)) throw httpError(400, 'ACTION_MODE_INVALID');
+  const actionMode = (requestedMode ?? (bundled ? (bundled.actionMode === 'console' ? 'console' : bundled.actionMode === 'real' ? 'real' : 'live') : 'auto')) as ActionMode;
+  if (!['auto', 'console', 'live', 'real'].includes(actionMode)) throw httpError(400, 'ACTION_MODE_INVALID');
   const cacheKey = hash({ source: found.id, content: opts?.contentHash ?? hash(FILES[found.file] ?? ''), actionMode, provider: providerKind });
   const cached = await env.STATE.prepare('SELECT bundle, description FROM gateway_bundles WHERE cache_key = ?').bind(cacheKey)
     .first<{ bundle: string; description: string }>().catch(() => null);
@@ -213,6 +214,7 @@ export async function compileFor(env: GatewayEnv, found: CorpusSource, requested
   if (!policy) throw httpError(400, (description0.policyError ?? 'EXPLICIT_POLICY_REQUIRED') + ': source has no bundled policy');
   if (actionMode === 'console') { policy.actionMode = 'console'; policy.synthetic = true; }
   if (actionMode === 'live') { delete policy.actionMode; policy.synthetic = false; }
+  if (actionMode === 'real') { policy.actionMode = 'real'; policy.synthetic = false; }
   policy.budgets = { ...policy.budgets, phaseTimeoutMs: policy.budgets?.phaseTimeoutMs ?? 180_000 };
   if (providerKind === 'workers-ai' && !policy.provider.model && env.WORKERS_AI_MODEL) {
     if (!(WORKERS_AI_MODELS as readonly string[]).includes(env.WORKERS_AI_MODEL)) throw httpError(500, 'WORKERS_AI_MODEL_INVALID');
@@ -313,6 +315,8 @@ export interface CreateSessionInput {
   timeZone?: string; linked?: unknown; mockWait?: boolean; initialVariables?: Record<string, unknown>;
   /** Salesforce saved-agent selector `{ org, agent }`: exactly one of agentScript/sfAuth. */
   sfAuth?: unknown;
+  /** Explicit org for real-mode local-script sessions (sfAuth sessions use the selector org). */
+  sfOrg?: unknown;
 }
 
 export async function createSession(env: GatewayEnv, identity: PanelIdentity, input: CreateSessionInput, scriptFromHeader?: string | null) {
@@ -336,13 +340,22 @@ export async function createSession(env: GatewayEnv, identity: PanelIdentity, in
     timeZone: validateTimeZone(typeof input.timeZone === 'string' ? input.timeZone : 'UTC'),
     initialVariables: input.initialVariables ?? {}, linked: linkedContext(description.variables, input.linked), promptContext: {},
   };
+  if (bundle.policy.actionMode === 'real') {
+    const sfAuthOrg = input.sfAuth != null ? parseSfAuthSelector(input.sfAuth).org : undefined;
+    let explicitOrg: string | undefined;
+    try { explicitOrg = input.sfOrg !== undefined ? assertOrgId(input.sfOrg) : undefined; }
+    catch { throw httpError(400, 'SF_ORG_INVALID'); }
+    if (sfAuthOrg !== undefined && explicitOrg !== undefined && sfAuthOrg !== explicitOrg) throw httpError(400, 'SF_ORG_CONFLICT');
+    if (sfAuthOrg === undefined && explicitOrg === undefined) throw httpError(400, 'SF_ORG_REQUIRED_FOR_REAL_MODE');
+    (context as any).sfOrg = sfAuthOrg ?? explicitOrg;
+  }
   if (bundle.parsedSource.planner) {
     const variables = Object.fromEntries(Object.entries<any>(bundle.policy.variables).map(([n, v]) => [n, v.kind === 'linked' ? context.linked[v.linkedTo ?? n] : context.initialVariables[n] ?? v.default]));
     await cmd(env, 'prompt-preview', { bundle, timeZone: context.timeZone, variables });
   }
   const request = {
     bundle, tenant: identity.teamId, context, integrations:integrationSettings(input.integrations??{},{...defaultIntegrations,routingRules:bundle.policy.handoffRoutingRules??''}),responseMode: 'turn',
-    actions: { mode: 'local-live', ...(bundle.policy.actionMode === 'console' ? { actionMode: 'console' } : {}) },
+    actions: { mode: 'local-live', ...(bundle.policy.actionMode === 'console' ? { actionMode: 'console' } : bundle.policy.actionMode === 'real' ? { actionMode: 'real' } : {}) },
   };
   const result = await cmd(env, 'run', { ...request, resume: undefined, messages: [], ...(input.mockWait === true ? { mockWait: true } : {}) });
   if (result.summary?.outcome === 'FAILED') throw httpError(500, 'SESSION_INIT_FAILED');
@@ -490,7 +503,7 @@ export async function createChannel(env: GatewayEnv, identity: PanelIdentity, in
   const id = crypto.randomUUID();
   try {
     await env.STATE.prepare('INSERT INTO gateway_channels(id, tenant, name, agent_script, action_mode, default_subject, callback_url, secret_ciphertext, cron_enabled, integrations, created) VALUES(?,?,?,?,?,?,?,?,?,?,?)')
-      .bind(id, identity.teamId, name, found.id, bundle.policy.actionMode === 'console' ? 'console' : 'live',
+      .bind(id, identity.teamId, name, found.id, bundle.policy.actionMode === 'console' ? 'console' : bundle.policy.actionMode === 'real' ? 'real' : 'live',
         typeof input.subject === 'string' && input.subject.trim() ? input.subject.trim().slice(0, 256) : identity.userId,
         callbackUrl, await encryptChannelSecret(env, secret), cronEnabled, JSON.stringify(settings), Date.now()).run();
   } catch {

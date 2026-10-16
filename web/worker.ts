@@ -1,5 +1,6 @@
 import { defaultIntegrations, integrationSettings } from '../cli/integrations.ts';
 import { parseSfAuthSelector, sfSnapshotSource, signedAuthBinding, type SfAuthBinding, type SfAgentSummary } from '../cli/sf-auth.ts';
+import { assertOrgId } from '../cli/sf-auth-sign.ts';
 // Agent web tester worker. Same engine as the CLI tester (simulator commands
 // run in-process, CEL runs in-process, corpora are bundled at build time).
 // Local dev only: encrypted sessions and registrations persist in local D1.
@@ -15,7 +16,8 @@ import { evaluateCel, precompileCel } from '../../n-cel/src/index.ts';
 import { CEL_ENGINE_VERSION, PROMPT_FILES, SOURCES, FILES } from './corpora.gen.ts';
 
 type WebEnv = Omit<Env,'LAYA'|'TRUST_LAYER'|'SF_AUTH'> & import('../cli/integrations.ts').IntegrationBindings & { WEB_STAGING_UNLOCK_KEY?: string }
-  & import('../cli/sf-auth.ts').SfAuthBindings & { SF_AUTH_CALLER_KEY?: string };
+  & import('../cli/sf-auth.ts').SfAuthBindings & { SF_AUTH_CALLER_KEY?: string }
+  & import('../cli/searcher.ts').SearcherBindings & { SEARCHER_CALLER_KEY?: string };
 
 interface Session { id:string; workerSession:string; bundle:any; tenant:string; context:any; request:any }
 const state=(env:WebEnv)=>new Store(env.STATE,env.AGENTCODE_STATE_KEY,'latest');
@@ -146,10 +148,11 @@ async function createSession(env: WebEnv, input: any) {
   }
   if (!/^[a-f0-9]{64}$/i.test(env.AGENTCODE_STATE_KEY ?? '')) throw new Error('AGENTCODE_STATE_KEY_REQUIRED_32_BYTE_HEX: configure agentcode/.dev.vars');
   let policy = found.policy ? structuredClone(found.policy) : undefined;
-  const actionMode = input?.actionMode ?? (policy ? (policy.actionMode === 'console' ? 'console' : 'live') : 'auto');
-  if (!['auto', 'console', 'live'].includes(actionMode)) throw new Error('ACTION_MODE_INVALID');
+  const actionMode = input?.actionMode ?? (policy ? (policy.actionMode === 'console' ? 'console' : policy.actionMode === 'real' ? 'real' : 'live') : 'auto');
+  if (!['auto', 'console', 'live', 'real'].includes(actionMode)) throw new Error('ACTION_MODE_INVALID');
   if (policy && (policy.executionMode !== 'local-live' || !['workers-ai', 'google'].includes(policy.provider?.kind) || policy.synthetic !== (policy.actionMode === 'console'))) throw new Error('LIVE_POLICY_REQUIRED');
   if (policy && (actionMode === 'console') !== (policy.actionMode === 'console')) throw new Error('ACTION_MODE_POLICY_MISMATCH');
+  if (policy && (actionMode === 'real') !== (policy.actionMode === 'real')) throw new Error('ACTION_MODE_POLICY_MISMATCH');
   try {
     const description = await describeSource(env,found,policy,actionMode,metadata);
     if (!description.description) throw new Error('SOURCE_PARSE_REJECTED');
@@ -171,11 +174,20 @@ async function createSession(env: WebEnv, input: any) {
     if (!compiled.bundle) throw new Error('COMPILATION_REJECTED: ' + JSON.stringify(compiled.diagnostics?.filter((d: any) => d.severity === 'error') ?? []));
     console.log('[web] ' + id + ' compile ok ' + (Date.now() - t0) + 'ms');
     const bundle = compiled.bundle;
+    if (bundle.policy.actionMode === 'real') {
+      const sfAuthOrg = input?.sfAuth != null ? parseSfAuthSelector(input.sfAuth).org : undefined;
+      let explicitOrg: string | undefined;
+      try { explicitOrg = input?.sfOrg !== undefined ? assertOrgId(input.sfOrg) : undefined; }
+      catch { throw new Error('SF_ORG_INVALID'); }
+      if (sfAuthOrg !== undefined && explicitOrg !== undefined && sfAuthOrg !== explicitOrg) throw new Error('SF_ORG_CONFLICT');
+      if (sfAuthOrg === undefined && explicitOrg === undefined) throw new Error('SF_ORG_REQUIRED_FOR_REAL_MODE');
+      (context as any).sfOrg = sfAuthOrg ?? explicitOrg;
+    }
     if (bundle.parsedSource.planner) {
       const variables = Object.fromEntries(Object.entries<any>(policy.variables).map(([n, v]) => [n, v.kind === 'linked' ? context.linked[v.linkedTo ?? n] : context.initialVariables[n] ?? v.default]));
       await cmd(env, 'prompt-preview', { bundle, timeZone: context.timeZone, variables });
     }
-    const request = { bundle, tenant, context, integrations:integrationSettings(input?.integrations??{},{...defaultIntegrations,routingRules:bundle.policy.handoffRoutingRules??''}),responseMode:'turn', actions: { mode: 'local-live', ...(policy.actionMode === 'console' ? { actionMode: 'console' } : {}) } };
+    const request = { bundle, tenant, context, integrations:integrationSettings(input?.integrations??{},{...defaultIntegrations,routingRules:bundle.policy.handoffRoutingRules??''}),responseMode:'turn', actions: { mode: 'local-live', ...(policy.actionMode === 'console' ? { actionMode: 'console' } : policy.actionMode === 'real' ? { actionMode: 'real' } : {}) } };
     const result = await cmd(env, 'run', { ...request, resume: undefined, messages: [], ...(input?.mockWait === true ? { mockWait: true } : {}) });
     if (result.summary.outcome === 'FAILED') throw new Error('SESSION_INIT_FAILED');
     console.log('[web] ' + id + ' session-init ok ' + (Date.now() - t0) + 'ms');
@@ -217,7 +229,7 @@ export default {
       if(path==='/api/source-setup' && request.method==='GET') {
         const sfOrg=url.searchParams.get('sfOrg')??'',sfAgent=url.searchParams.get('sfAgent')??'',team=url.searchParams.get('team')??'';
         const actionMode=url.searchParams.get('actionMode')??'auto';
-        assert(['auto','console','live'].includes(actionMode),'ACTION_MODE_INVALID');
+        assert(['auto','console','live','real'].includes(actionMode),'ACTION_MODE_INVALID');
         let id:string,found:(typeof SOURCES)[number],injected:Record<string,string>|undefined,policy:any;
         if(sfOrg||sfAgent) {
           if(!team)throw new Error('TENANT_REQUIRED');

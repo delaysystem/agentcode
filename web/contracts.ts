@@ -5,12 +5,14 @@ import type { ExecutionTrace } from '../cli/trace';
 export interface CreateSessionInput {
   integrations?: Partial<IntegrationSettings>;
   source: string; tenant: string; subject: string; channel: string; timeZone: string;
-  actionMode: 'auto'|'console'|'live'; mockWait: boolean; linked?: Record<string, unknown>;
+  actionMode: 'auto'|'console'|'live'|'real'; mockWait: boolean; linked?: Record<string, unknown>;
   /** Salesforce saved-agent selector: when set, source must be ''. */
   sfAuth?: { org: string; agent?: string };
+  /** Explicit org for real-mode local-corpus sessions (sfAuth sessions use the selector org). */
+  sfOrg?: string;
 }
 export interface LinkedVariable { name:string; linkedTo:string; type:string; description:string; hasDefault:boolean }
-export interface SourceSetup { routingRules?:string;source:string; format?:string; policyError?:string|null; hasBundledPolicy?:boolean; preferredActionMode?:'auto'|'console'|'live'; linkedVariables:LinkedVariable[]; actionNames?:string[] }
+export interface SourceSetup { routingRules?:string;source:string; format?:string; policyError?:string|null; hasBundledPolicy?:boolean; preferredActionMode?:'auto'|'console'|'live'|'real'; linkedVariables:LinkedVariable[]; actionNames?:string[] }
 export interface TracedTurn { executionTrace?:ExecutionTrace; [key:string]:any }
 export interface TurnEntry { turn: TracedTurn }
 export interface SessionSnapshot {

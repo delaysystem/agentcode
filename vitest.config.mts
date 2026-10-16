@@ -24,6 +24,25 @@ export class TrustLayerWorkerEntrypoint extends WorkerEntrypoint {
 	}
 }
 `;
+const sfAuthStub = `
+import { WorkerEntrypoint } from "cloudflare:workers";
+export class TubotSfAuthEntrypoint extends WorkerEntrypoint {
+	async listAgentSnapshots() {
+		throw new Error("SF_AUTH_STUB_UNAVAILABLE");
+	}
+	async getAgentSnapshot() {
+		throw new Error("SF_AUTH_STUB_UNAVAILABLE");
+	}
+}
+`;
+const searcherStub = `
+import { WorkerEntrypoint } from "cloudflare:workers";
+export class ActionSearcherEntrypoint extends WorkerEntrypoint {
+	async invokeAgentToolCall() {
+		throw new Error("SEARCHER_STUB_UNAVAILABLE");
+	}
+}
+`;
 
 export default defineConfig({
 	plugins: [
@@ -33,6 +52,8 @@ export default defineConfig({
 				workers: [
 					{ name: "tubot-laya", modules: true, script: layaStub },
 					{ name: "tubot-trust-layer", modules: true, script: trustStub },
+					{ name: "tubot-sf-auth", modules: true, script: sfAuthStub },
+					{ name: "1action-searcher", modules: true, script: searcherStub },
 				],
 			},
 		}),
