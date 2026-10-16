@@ -27,7 +27,7 @@
 import { strict as assert } from 'node:assert';
 import { spawn, type ChildProcess } from 'node:child_process';
 import { randomBytes } from 'node:crypto';
-import { mkdtemp, readFile, writeFile, mkdir } from 'node:fs/promises';
+import { mkdtemp, readFile, writeFile, mkdir, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { dirname, isAbsolute, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -171,24 +171,36 @@ try {
   const sfService = 'tubot-sf-auth-e2e-' + randomBytes(4).toString('hex');
   const searcherService = 'action-searcher-e2e-' + randomBytes(4).toString('hex');
   const panelService = 'tubot-panel-e2e-' + randomBytes(4).toString('hex');
-  async function genConfig(src: string, patch: (c: any) => void) {
+  // Configs with a tsconfig field must sit in wrangler's own cwd (removed
+  // in killAll): wrangler joins tsconfig onto the cwd->config relative
+  // prefix, which only resolves when that prefix is empty.
+  const genConfigs: string[] = [];
+  const cleanupGenConfigs = async () => {
+    for (const f of genConfigs) { try { await rm(f); } catch { /* raced */ } }
+  };
+  async function genConfig(src: string, patch: (c: any) => void, outDir: string = tmp) {
     const dir = dirname(src);
     const cfg = JSON.parse(stripJsonc(await readFile(src, 'utf8')));
     const abs = (p: string) => isAbsolute(p) ? p : join(dir, p);
     if (typeof cfg.main === 'string') cfg.main = abs(cfg.main);
     if (typeof cfg.tsconfig === 'string') {
+      // extends must be absolute (esbuild resolves it against its own cwd,
+      // not the tsconfig file), and the copy must sit next to the generated
+      // config with a bare name (wrangler mangles any other tsconfig path).
       const origTs = abs(cfg.tsconfig);
       const ts = JSON.parse(stripJsonc(await readFile(origTs, 'utf8')));
       if (typeof ts.extends === 'string' && !isAbsolute(ts.extends)) ts.extends = join(dirname(origTs), ts.extends);
-      const tsOut = 'tsconfig.gen.' + randomBytes(2).toString('hex') + '.json';
-      await writeFile(join(tmp, tsOut), JSON.stringify(ts));
-      cfg.tsconfig = join(tmp, tsOut);
+      const tsOut = 'tsconfig.e2e.' + randomBytes(2).toString('hex') + '.json';
+      await writeFile(join(outDir, tsOut), JSON.stringify(ts));
+      cfg.tsconfig = tsOut;
+      if (outDir !== tmp) genConfigs.push(join(outDir, tsOut));
     }
     if (cfg.assets && typeof cfg.assets.directory === 'string') cfg.assets.directory = abs(cfg.assets.directory);
     for (const d1 of cfg.d1_databases ?? []) if (typeof d1.migrations_dir === 'string') d1.migrations_dir = abs(d1.migrations_dir);
     patch(cfg);
-    const out = join(tmp, 'wrangler.gen.' + randomBytes(2).toString('hex') + '.jsonc');
+    const out = join(outDir, 'wrangler.e2e.' + randomBytes(4).toString('hex') + '.jsonc');
     await writeFile(out, JSON.stringify(cfg));
+    if (outDir !== tmp) genConfigs.push(out);
     return out;
   }
   // Panel entry shim: re-export only the entrypoints this test needs. A peer's
@@ -227,7 +239,7 @@ try {
       if (s.binding === 'SF_AUTH') s.service = sfService;
       if (s.binding === 'SEARCHER') s.service = searcherService;
     }
-  });
+  }, project);
   console.log(`per-run services: auth=${sfService} searcher=${searcherService} panel=${panelService}`);
   const devVars = await readFile(join(project, '.dev.vars'), 'utf8');
   const unq = (v: string) => v.trim().replace(/^"|"$/g, '');
@@ -388,11 +400,13 @@ try {
   console.log(`blind D1 check passed (nonces=${nonces} sessions=${sessions}).`);
 
   await killAll();
+  await cleanupGenConfigs();
   console.log('LIVE REAL DISPATCH PASSED');
 } catch (e) {
   console.error('LIVE REAL DISPATCH FAILED:', (e as Error).message);
   dumpLogs();
   await killAll();
+  try { await cleanupGenConfigs(); } catch { /* best effort */ }
   process.exit(1);
 }
 

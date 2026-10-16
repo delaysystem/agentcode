@@ -173,3 +173,7 @@ dist
 web-data/
 # Generated corpora bundle (run `bun run web:corpora`)
 web/corpora.gen.ts
+
+# Per-run E2E wrangler configs (removed by the test; leftovers on crash)
+wrangler.e2e.*.jsonc
+tsconfig.e2e.*.json
