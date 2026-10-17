@@ -1,4 +1,5 @@
 import { IntegrationPipeline, integrationSettings } from './integrations.ts';
+import { sharedNerSpanCache } from './ner-span-cache.ts';
 import { executeCommand, searcherToolProxy } from './commands.ts';
 import { timingSafeEqual } from 'node:crypto';
 import { Cel, type CelBinding } from './cel.ts';
@@ -34,7 +35,7 @@ export default {
           const payloadHash=hash(values);
           let row=await env.STATE.prepare('SELECT session,payload_hash FROM invocation_sessions WHERE tenant=? AND key=?').bind(ref,key).first<{session:string|null;payload_hash:string|null}>();
           if(row)assert(row.payload_hash===payloadHash,'CONNECTED_CALL_CONTENT_MISMATCH');
-          const runtime=new Runtime(config.bundle,cel,store,liveProvider(config.bundle.policy,env),{mode:'local-live'},new LiveServices(env as unknown as Record<string,any>),{maxCalls:remaining,depth},new IntegrationPipeline(env),searcherToolProxy(env));
+          const runtime=new Runtime(config.bundle,cel,store,liveProvider(config.bundle.policy,env),{mode:'local-live'},new LiveServices(env as unknown as Record<string,any>),{maxCalls:remaining,depth},new IntegrationPipeline(env,sharedNerSpanCache()),searcherToolProxy(env));
           if(!row) {
             await env.STATE.prepare('INSERT INTO invocation_sessions(tenant,key,session,created,payload_hash) VALUES(?,?,NULL,?,?)').bind(ref,key,Date.now(),payloadHash).run();
             const session=await runtime.init(tenant,config.context,{integrations});

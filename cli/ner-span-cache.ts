@@ -116,7 +116,12 @@ export function remapBatchedSpans(spans: NerSpan[], batch: NerBatchSegment[]): {
   return { real, perSegment };
 }
 
-interface LineEntry { spans: NerSpan[]; entities: FastNerEntity[] }
+interface LineEntry { spans: NerSpan[]; entities: FastNerEntity[]; expires: number }
+
+/** Cross-turn entry lifetime. Detector weights are versioned outside this
+ * service; the TTL bounds how long spans from an older model can satisfy a
+ * later turn. Within a turn the TTL never fires (turns run for seconds). */
+export const NER_SPAN_CACHE_TTL_MS = 3600000;
 
 /** Cross-round NER span cache. Round N+1 inputs contain round N outputs, so
  * already-scanned lines are never re-detected: exact (verbatim) lines reuse
@@ -131,12 +136,28 @@ interface LineEntry { spans: NerSpan[]; entities: FastNerEntity[] }
  * closed and recall can only stay equal or improve versus re-detection. */
 export class NerSpanCache {
   private lines = new Map<string, LineEntry>();
-  private pairs = new Set<string>();
-  private multi = new Map<string, { text: string; type: string }>();
-  constructor(private caps = { lines: 2048, pairs: 4096, multi: 256 }) {}
+  private pairs = new Map<string, number>();
+  private multi = new Map<string, { text: string; type: string; expires: number }>();
+  constructor(
+    private caps = { lines: 2048, pairs: 4096, multi: 256 },
+    private ttlMs: number = NER_SPAN_CACHE_TTL_MS,
+    private now: () => number = Date.now,
+  ) {}
 
   private lineKey(scope: unknown[], mode: string, text: string) { return hash([scope, mode, 'ner-line', text]); }
   private pairKey(scope: unknown[], mode: string, first: string, second: string) { return hash([scope, mode, 'ner-pair', first, second]); }
+  private liveLine(key: string): LineEntry | undefined {
+    const entry = this.lines.get(key);
+    if (entry === undefined) return undefined;
+    if (entry.expires <= this.now()) { this.lines.delete(key); return undefined; }
+    return entry;
+  }
+  private livePair(key: string): boolean {
+    const expires = this.pairs.get(key);
+    if (expires === undefined) return false;
+    if (expires <= this.now()) { this.pairs.delete(key); return false; }
+    return true;
+  }
 
   plan(combined: string, opts: { scope: unknown[]; mode: string; restoreLine: (line: string) => string; batch?: boolean }): NerPlan {
     const { scope, mode, restoreLine } = opts;
@@ -146,7 +167,7 @@ export class NerSpanCache {
     const state: { unseen: boolean; spans: NerSpan[] }[] = [];
     for (const line of lines) {
       if (!line.text) { state.push({ unseen: false, spans: [] }); continue; }
-      const exact = this.lines.get(this.lineKey(scope, mode, line.text));
+      const exact = this.liveLine(this.lineKey(scope, mode, line.text));
       if (exact) {
         const spans = exact.spans.map(span => ({ ...span, start: span.start + line.start, end: span.end + line.start }));
         state.push({ unseen: false, spans });
@@ -154,7 +175,7 @@ export class NerSpanCache {
         continue;
       }
       const restored = restoreLine(line.text);
-      const prior = restored !== line.text ? this.lines.get(this.lineKey(scope, mode, restored)) : undefined;
+      const prior = restored !== line.text ? this.liveLine(this.lineKey(scope, mode, restored)) : undefined;
       if (prior) {
         // The line's real content was fully scanned before; only known
         // substitutions changed it. Regrounded entities that survive are
@@ -165,6 +186,7 @@ export class NerSpanCache {
         this.storeLine(scope, mode, line.text, {
           spans: spans.map(span => ({ ...span, start: span.start - line.start, end: span.end - line.start })),
           entities: prior.entities,
+          expires: this.now() + this.ttlMs,
         });
         continue;
       }
@@ -172,7 +194,10 @@ export class NerSpanCache {
     }
     // Multi-line spans (PEM blocks, cross-line entities) reground globally by
     // exact content: substituted-away text finds nothing, intact text grounds.
-    for (const { text, type } of this.multi.values()) {
+    const tick = this.now();
+    for (const [key, entry] of this.multi) {
+      if (entry.expires <= tick) { this.multi.delete(key); continue; }
+      const { text, type } = entry;
       let from = 0;
       while (from + text.length <= combined.length) {
         const idx = combined.indexOf(text, from);
@@ -213,7 +238,7 @@ export class NerSpanCache {
     for (let i = 0; i + 1 < lines.length; i++) {
       const insideSpan = spanLo >= 0 && i >= spanLo && i + 1 <= spanHi;
       const fresh = !state[i].unseen && !state[i + 1].unseen && !insideSpan
-        && !this.pairs.has(this.pairKey(scope, mode, restoredAt(i), restoredAt(i + 1)));
+        && !this.livePair(this.pairKey(scope, mode, restoredAt(i), restoredAt(i + 1)));
       if (fresh) { if (runStart < 0) runStart = i; }
       else if (runStart >= 0) { flushRun(i - 1); }
     }
@@ -319,13 +344,15 @@ export class NerSpanCache {
    * only add recall, never remove it. */
   observe(token: NerObserveToken, spans: NerSpan[]): void {
     const { scope, mode, restoreLine } = token;
+    const expires = this.now() + this.ttlMs;
     const valid = spans.filter(span => Number.isInteger(span.start) && Number.isInteger(span.end)
       && span.start >= 0 && span.end <= token.text.length && span.start < span.end
       && typeof span.type === 'string' && typeof span.text === 'string' && span.text.length > 0);
     for (const line of token.lines) {
       if (!line.text) continue;
       const key = this.lineKey(scope, mode, line.text);
-      const entry = this.lines.get(key) ?? { spans: [], entities: [] };
+      const entry = this.liveLine(key) ?? { spans: [], entities: [], expires };
+      entry.expires = expires;
       const have = new Set(entry.spans.map(span => span.start + ':' + span.end + ':' + span.type));
       const haveEntities = new Set(entry.entities.map(entity => entity.text + ':' + entity.type));
       for (const span of valid) {
@@ -344,19 +371,50 @@ export class NerSpanCache {
       const single = token.lines.some(line => line.text && span.start >= line.start && span.end <= line.end);
       if (single) continue;
       const key = hash([scope, mode, 'ner-multi', span.text]);
-      if (!this.multi.has(key)) {
-        this.multi.set(key, { text: span.text, type: span.type });
+      if (this.multi.get(key)?.expires !== expires) {
+        this.multi.delete(key);
+        this.multi.set(key, { text: span.text, type: span.type, expires });
         if (this.multi.size > this.caps.multi) this.multi.delete(this.multi.keys().next().value!);
       }
     }
     for (let i = 0; i + 1 < token.lines.length; i++) {
-      this.pairs.add(this.pairKey(scope, mode, restoreLine(token.lines[i].text), restoreLine(token.lines[i + 1].text)));
+      const pair = this.pairKey(scope, mode, restoreLine(token.lines[i].text), restoreLine(token.lines[i + 1].text));
+      // Delete-then-set refreshes recency: hot seams stay cached, ancient
+      // ones evict first. Re-observation is fresh evidence, so it also
+      // refreshes the entry lifetime.
+      this.pairs.delete(pair);
+      this.pairs.set(pair, expires);
       if (this.pairs.size > this.caps.pairs) {
-        // Sets iterate in insertion order; evicting the oldest keeps the
-        // pair set bounded while only re-scanning ancient seams.
-        const oldest = this.pairs.values().next().value!;
+        const oldest = this.pairs.keys().next().value!;
         this.pairs.delete(oldest);
       }
     }
   }
+
+  /** Drops every cached line, pair, and multi-line span. */
+  clear(): void {
+    this.lines.clear();
+    this.pairs.clear();
+    this.multi.clear();
+  }
+}
+
+/** Isolate-local shared span cache for cross-turn reuse.
+ *
+ * Request entry points hand this instance to the per-request pipeline so
+ * turn N+1 reuses turn N's scanned lines instead of re-detecting full
+ * history. Keys already scope tenant + session + mode + exact text, so
+ * sessions never see each other's spans; entries expire after
+ * {@link NER_SPAN_CACHE_TTL_MS} and the maps stay FIFO-capped. Eviction or
+ * expiry only ever causes re-detection, never a missed span.
+ */
+let sharedNerSpanCacheInstance: NerSpanCache | null = null;
+
+export function sharedNerSpanCache(): NerSpanCache {
+  return sharedNerSpanCacheInstance ?? (sharedNerSpanCacheInstance = new NerSpanCache());
+}
+
+/** Test-only reset for the shared span cache. Not RPC-exposed. */
+export function clearSharedNerSpanCache(): void {
+  sharedNerSpanCacheInstance = null;
 }

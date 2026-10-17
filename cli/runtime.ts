@@ -1,4 +1,5 @@
 import { IntegrationPipeline, integrationSettings, type IntegrationSettings } from './integrations.ts';
+import { TurnAiMeter, maybeLogTurnAiUsage } from './ai-meter.ts';
 import Ajv from 'ajv';
 import { AwaitingStub, dependencyOutputKey, Execution, executionState, type PendingAction } from './execution.ts';
 import { autosplitMergedArgs, composeEchoReply, fanoutArguments, fanoutItems, fanoutRemaining, resolveRouterBypass, splitListValue } from './call-saving.ts';
@@ -69,7 +70,9 @@ export function validValue(v: Variable,value: any): boolean {
 // short retries; budget exhaustion never retries.
 export function modelRetryDelayMs(code:string,attempt:number,rand:()=>number=Math.random):number|null {
   if(attempt<0)return null;
-  if(code==='MODEL_BUDGET_EXHAUSTED'||code==='TURN_TIME_BUDGET_EXHAUSTED')return null;
+  // Quota exhaustion cannot clear within a turn: fail fast instead of burning
+  // the retry sequence (and its backoff sleeps) on attempts that cannot succeed.
+  if(code==='MODEL_BUDGET_EXHAUSTED'||code==='TURN_TIME_BUDGET_EXHAUSTED'||code==='WORKERS_AI_ERROR_4006')return null;
   const backoff=(base:number)=>{if(attempt>3)return null;const half=Math.min(4000,base*2**attempt);return half+Math.floor(rand()*(half+1));};
   if(code==='PROVIDER_RATE_LIMIT'||code==='GOOGLE_HTTP_429'||code==='GROQ_HTTP_429'||code==='WORKERS_AI_HTTP_429')return backoff(1000);
   const transient=code==='GOOGLE_HTTP_400'
@@ -145,6 +148,7 @@ export class Runtime {
     turn.turnOutput={conversationalText:'The agent is waiting for an action result.',conversationalTextGenerator:'action-result'};
     this.trace.finish(turn,'WAITING');
     await this.store.save(s,owner);
+    this.reportAiUsage(turn);
     return turn;
   }
   async resume(tenant:string,id:string,pendingId:string,output?:unknown) {
@@ -278,7 +282,16 @@ export class Runtime {
     return {conversationalText:reply,conversationalTextGenerator:'template:'+id,reasoning:id};
   }
   private snapshot(s:Session) { return {activeSubagent:s.activeSubagent,activeTopic:s.activeTopic,...clone(s.variables)}; }
-  private reset() { this.trace=new TraceRecorder();this.execution=undefined;this.clock=0;this.started=Date.now();this.evaluations=0;this.calls=0;this.modelRecords=[];this.dispatched=0;this.financialDispatches=0;this.retryTurnId=null;this.warnings=[]; }
+  private aiMeter=new TurnAiMeter();
+  private reset() { this.trace=new TraceRecorder();this.execution=undefined;this.clock=0;this.started=Date.now();this.evaluations=0;this.calls=0;this.modelRecords=[];this.dispatched=0;this.financialDispatches=0;this.retryTurnId=null;this.warnings=[];this.aiMeter=new TurnAiMeter();if(this.provider)this.provider.aiMeter=this.aiMeter;if(this.integrations)this.integrations.aiMeter=this.aiMeter; }
+  /** Attaches the turn AI figures to the returned turn object. Callers must
+   * invoke this strictly AFTER the final save: the figures are response-only
+   * (plus a sampled log line) and must never reach D1. */
+  private reportAiUsage(turn:any) {
+    const usage=this.aiMeter.snapshot();
+    turn.aiUsage=usage;
+    maybeLogTurnAiUsage(turn.turnId,usage);
+  }
   private nativeAgent(s:Session) {return this.bundle.nativeProgram?.agents[s.activeSubagent];}
   private async nativeValue(expression:NativeExpression,s:Session,outputs:any={}) {
     assert(++this.evaluations<=(this.bundle.policy.budgets?.maxEvaluations??200),'CEL_BUDGET_EXHAUSTED');
@@ -660,6 +673,7 @@ export class Runtime {
       s.trace.push(turn);s.working=null;
       await this.save(s,owner,{decision:this.decision(turn,s)});
     }
+    this.reportAiUsage(turn);
     return turn;
   }
   private arguments(a:Action,s:Session,model:Record<string,any>) {
@@ -1244,6 +1258,7 @@ export class Runtime {
       this.finishTrace(turn);
       s.trace.push(turn);s.working=null;
       await this.save(s,owner,{message:{id:message.id,result:turn},decision:this.decision(turn,s)});
+      this.reportAiUsage(turn);
       return turn;
   }
   private finishTrace(turn:any) {

@@ -1,6 +1,7 @@
 import { assert, hash } from './common.ts';
 import type { Session } from './store.ts';
 import type { TraceRecorder } from './trace.ts';
+import { recordGlobalAttempt, runAiModel, type TurnAiMeter } from './ai-meter.ts';
 import { NerSpanCache, groundFastNerEntities, remapBatchedSpans, splitNerLines, type FastNerEntity } from './ner-span-cache.ts';
 export { groundFastNerEntities } from './ner-span-cache.ts';
 export type { FastNerEntity } from './ner-span-cache.ts';
@@ -213,11 +214,17 @@ function trustDetectionOutput(r:any){return {spans:Array.isArray(r?.spans)?r.spa
 export class IntegrationPipeline {
   private safeModeration=new Set<string>();
   private detected=new Map<string,Span[]>();
-  private nerCache=new NerSpanCache();
+  private nerCache:NerSpanCache;
   private deadline=Infinity;
   private trace?:TraceRecorder;
   private replaying=false;
-  constructor(private env:IntegrationBindings) {}
+  /** Per-turn AI meter, installed by the runtime. Null skips turn records. */
+  aiMeter:TurnAiMeter|null=null;
+  constructor(private env:IntegrationBindings,sharedNerCache?:NerSpanCache) {
+    // Default per-pipeline cache preserves existing isolation; request entry
+    // points pass the isolate-shared cache for cross-turn span reuse.
+    this.nerCache=sharedNerCache??new NerSpanCache();
+  }
   begin(s:Session,deadline:number,resuming=false,trace?:TraceRecorder,replaying?:boolean){this.deadline=deadline;this.trace=trace;this.replaying=replaying===true;if(!resuming)s.integrationMetrics=[];}
   private async rpc<T>(s:Session,operation:string,call:()=>Promise<T>,lane?:'input'|'output',span?:RpcSpan){
     // Read-only inference RPCs retry transport failures within the turn
@@ -233,8 +240,10 @@ export class IntegrationPipeline {
         // Entity extraction runs full NER inference (observed 20s+); verdict
         // and handoff calls answer in seconds. Both stay bounded reads.
         const cap=operation==='TRUST_DETECTION'?60000:30000;
-        try{const result=await boundedRpc(call,operation,Math.min(cap,remaining));status='success';return result;}
+        const attemptStarted=Date.now();
+        try{const result=await boundedRpc(call,operation,Math.min(cap,remaining));status='success';this.recordRpcAttempt(operation,true,null,Date.now()-attemptStarted);return result;}
         catch(error){
+          this.recordRpcAttempt(operation,false,error instanceof Error && error.message?error.message.slice(0,128):'ERROR',Date.now()-attemptStarted);
           if(attempt>=2)throw error;
           const backoff=Math.min(250*(attempt+1),Math.max(0,this.deadline-Date.now()));
           if(backoff>0)await new Promise(resolve=>setTimeout(resolve,backoff));
@@ -248,6 +257,16 @@ export class IntegrationPipeline {
     // Append atomically: paired calls run concurrently and must not clobber
     // each other's entries through a shared read-modify-write.
     finally{(s.integrationMetrics??(s.integrationMetrics=[])).push({operation,...(lane?{lane}:{}),status,durationMs:Date.now()-started});s.integrationMetrics=s.integrationMetrics.slice(-64);}
+  }
+  /** Counts trust/handoff RPC attempts on the turn meter. TRUST_FAST_NER is
+   * skipped: its model attempt is already recorded by the AI choke point
+   * inside the scan, and double counting would inflate the turn figures. */
+  private recordRpcAttempt(operation:string,ok:boolean,errorCode:string|null,durationMs:number){
+    if(operation==='TRUST_FAST_NER')return;
+    const model=operation==='LAYA'?'laya':'trust-layer';
+    const attempt={model,operation,ok,...(errorCode?{errorCode}:{}),durationMs};
+    this.aiMeter?.record(attempt);
+    recordGlobalAttempt(attempt);
   }
   private settings(s:Session){return s.integrations??legacyIntegrations;}
   private fastNer(s:Session){
@@ -303,7 +322,7 @@ export class IntegrationPipeline {
     assert(this.env.AI,'WORKERS_AI_BINDING_REQUIRED');
     let raw:unknown;
     try{
-      raw=await this.env.AI.run(TRUST_FAST_NER_MODEL,{messages:[{role:'system',content:TRUST_FAST_NER_PROMPT},{role:'user',content:chunk}],temperature:0,max_tokens:TRUST_FAST_NER_MAX_TOKENS},{gateway:{id:this.env.CLOUDFLARE_AI_GATEWAY_ID??'default',skipCache:false,cacheTtl:TRUST_FAST_NER_CACHE_TTL}});
+      raw=await runAiModel(this.env.AI,[TRUST_FAST_NER_MODEL],{messages:[{role:'system',content:TRUST_FAST_NER_PROMPT},{role:'user',content:chunk}],temperature:0,max_tokens:TRUST_FAST_NER_MAX_TOKENS},{operation:'ner',meter:this.aiMeter,options:{gateway:{id:this.env.CLOUDFLARE_AI_GATEWAY_ID??'default',skipCache:false,cacheTtl:TRUST_FAST_NER_CACHE_TTL}}});
     }catch{throw new Error('TRUST_FAST_NER_UNAVAILABLE');}
     const truncated=fastNerOutputTruncated(raw);
     let entities:FastNerEntity[];

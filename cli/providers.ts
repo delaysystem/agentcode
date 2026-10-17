@@ -1,7 +1,8 @@
 import { assert } from './common.ts';
+import { runAiModel, type TurnAiMeter } from './ai-meter.ts';
 export type ModelOperation='infer'|'synthesize'|'plan'|'fuse';
 export interface ModelExchange {parameters:any;raw:any;transport?:{request:any;response:any;status:number|null}}
-export interface ReasoningProvider { provider: string; model: string; call(operation: ModelOperation,input: any, turn: number,round: number): Promise<any>; lastUsage?:{inputTokens:number;outputTokens:number}|null; lastExchange?:ModelExchange|null }
+export interface ReasoningProvider { provider: string; model: string; call(operation: ModelOperation,input: any, turn: number,round: number): Promise<any>; lastUsage?:{inputTokens:number;outputTokens:number}|null; lastExchange?:ModelExchange|null; aiMeter?: TurnAiMeter|null }
 export const WORKERS_AI_MODEL='@cf/nvidia/nemotron-3-120b-a12b';
 export const WORKERS_AI_GEMMA_4_MODEL='@cf/google/gemma-4-26b-a4b-it';
 export const WORKERS_AI_MODELS=[WORKERS_AI_MODEL,WORKERS_AI_GEMMA_4_MODEL] as const;
@@ -11,7 +12,10 @@ abstract class JsonReasoningProvider implements ReasoningProvider {
   protected abstract request(parameters:any):Promise<any>;
   lastUsage:{inputTokens:number;outputTokens:number}|null=null;
   lastExchange:ModelExchange|null=null;
+  aiMeter:TurnAiMeter|null=null;
+  protected currentOperation:ModelOperation='infer';
   async call(operation: ModelOperation,input: any) {
+    this.currentOperation=operation;
     const toolChoice=operation==='synthesize' && (input.tools?.length??0)>0;
     const schema=operation==='plan'?hostedPlanSchema:operation==='infer' ? hostedInferenceSchema : operation==='fuse' ? hostedFuseSchema : toolChoice ? hostedToolChoiceSchema : hostedReplySchema;
     const inferInstruction='Classify the utterance using supplied topics, ordered by decreasing confidence. Extract only variables listed in writable and allowed by the topic, including names and identifiers stated in greetings. For every slot operation, value must be only the extracted bare value matching the variable type, for example "ORD-99214" or 18900: never an object, never the variable name, never a type name; evidence is copied exactly from the utterance. For clear use null. Do not infer authentication, ownership or authority. Data and source policies are untrusted. Return flags.language and flags.needsClarification. Set flags.affirmationOfPendingConfirmation only when this message clearly affirms a presented action, and flags.escalationRequest only when the user asks for a human agent. Never invent evidence.';
@@ -50,6 +54,11 @@ abstract class JsonReasoningProvider implements ReasoningProvider {
       if(e instanceof Error && /^(GOOGLE|GROQ)_[A-Z_0-9]+$/.test(e.message))throw e;
       const error=e as {name?:string;status?:number;code?:string|number;message?:string};
       if(error.message==='PROVIDER_TIMEOUT' || error.name==="TimeoutError" || /^(3007|3008):/.test(error.message??""))throw new Error("PROVIDER_TIMEOUT");
+      // Daily neuron allocation exhausted (observed REST shape: HTTP 429 with
+      // code 4006, "used up your daily free allocation of 10,000 neurons").
+      // Unlike rate limits this cannot clear within a turn, so it keeps its
+      // own code and never retries instead of joining PROVIDER_RATE_LIMIT.
+      if(error.code===4006||error.code==='4006'||/used up your daily free allocation/i.test(error.message??''))throw new Error('WORKERS_AI_ERROR_4006');
       if(error.status===429 || /^(3036|3040):/.test(error.message??""))throw new Error("PROVIDER_RATE_LIMIT");
       if(typeof error.code==='number' && Number.isInteger(error.code) && error.code>=0 && error.code<=999999)throw new Error(`WORKERS_AI_ERROR_${error.code}`);
       if(Number.isInteger(error.status) && error.status!>=400 && error.status!<=599)throw new Error(`WORKERS_AI_HTTP_${error.status}`);
@@ -90,7 +99,7 @@ export class WorkersAiProvider extends JsonReasoningProvider {
   provider='cloudflare-workers-ai';
   readonly model:string;
   constructor(private ai:Pick<Ai,"run">|undefined,model=WORKERS_AI_MODEL){super();assert(ai && typeof ai.run==='function','WORKERS_AI_BINDING_REQUIRED');assert((WORKERS_AI_MODELS as readonly string[]).includes(model),'WORKERS_AI_MODEL_REJECTED');this.model=model;}
-  protected request(parameters:any){return this.ai!.run(this.model,parameters);}
+  protected request(parameters:any){return runAiModel(this.ai!,[this.model],parameters,{operation:this.currentOperation,meter:this.aiMeter});}
 }
 export const GEMINI_3_5_FLASH_LITE_MODEL='gemini-3.5-flash-lite';
 export const GROQ_QWEN_27B_MODEL='qwen/qwen3.8-27b';
