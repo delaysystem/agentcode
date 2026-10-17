@@ -1,0 +1,53 @@
+# VisitorBind - demo agent for the test3 video (Phase 4): binds a visitor
+# reference onto a messaging session through the REAL invocable action
+# apex://TubotVisitorBindingService dispatched by 1action-searcher.
+# Session id + reference arrive as linked context (typed in the web UI);
+# nothing org-specific is hardcoded here.
+
+config:
+   developer_name: "VisitorBind"
+   agent_label: "Visitor Bind Demo"
+   agent_type: "AgentforceEmployeeAgent"
+   description: "Binds a visitor reference onto a messaging session via a real Salesforce action."
+
+variables:
+   record_id: linked string
+      description: "MessagingSession record id to bind onto"
+      source: @demo.recordId
+
+   echo_ref: linked string
+      description: "64-hex visitor reference to bind"
+      source: @demo.echoRef
+
+   bound: mutable boolean = False
+      description: "Whether the bind already ran this session"
+
+system:
+   messages:
+      welcome: "Ready to bind a visitor reference."
+      error: "The bind did not complete."
+
+   instructions: "You bind visitor references onto messaging sessions. Use the provided context values exactly."
+
+start_agent agent_router:
+   description: "Bind the visitor reference when asked"
+   reasoning:
+      instructions:->
+         if not @variables.bound:
+            run @actions.BindVisitor
+               with recordId=@variables.record_id
+               with echoVisitorRef=@variables.echo_ref
+            set @variables.bound = True
+         | The visitor reference is bound onto the session. Answer the user briefly.
+
+   actions:
+      BindVisitor:
+         description: "Bind proxy echo visitor reference onto a MessagingSession"
+         target: "apex://TubotVisitorBindingService"
+         inputs:
+            recordId: string
+               description: "MessagingSession record id"
+               is_required: True
+            echoVisitorRef: string
+               description: "64-hex visitor reference"
+               is_required: True

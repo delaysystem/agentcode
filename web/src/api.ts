@@ -49,11 +49,11 @@ export async function api<T>(path: string, init?: RequestInit, timeoutMs = 24000
   return body as T;
 }
 export const listSources = (): Promise<{ sources: string[] }> => api('/api/sources');
-export const getSourceSetup = (source:string): Promise<SourceSetup> => api('/api/source-setup?source='+encodeURIComponent(source));
+export const getSourceSetup = (source:string,actionMode='auto'): Promise<SourceSetup> => api('/api/source-setup?source='+encodeURIComponent(source)+'&actionMode='+encodeURIComponent(actionMode));
 export const listSfAgents = (org:string,team:string): Promise<{ agents: SfAgentSummary[] }> =>
   api('/api/sf-agents?org='+encodeURIComponent(org)+'&team='+encodeURIComponent(team));
-export const getSfSourceSetup = (org:string,agent:string,team:string): Promise<SourceSetup> =>
-  api('/api/source-setup?sfOrg='+encodeURIComponent(org)+'&sfAgent='+encodeURIComponent(agent)+'&team='+encodeURIComponent(team));
+export const getSfSourceSetup = (org:string,agent:string,team:string,actionMode='auto'): Promise<SourceSetup> =>
+  api('/api/source-setup?sfOrg='+encodeURIComponent(org)+'&sfAgent='+encodeURIComponent(agent)+'&team='+encodeURIComponent(team)+'&actionMode='+encodeURIComponent(actionMode));
 export const createSession = (input: CreateSessionInput): Promise<SessionUpdate> => api('/api/sessions', { method: 'POST', body: JSON.stringify(input) });
 export const sendMessage = (id: string, message: {id:string;text:string}): Promise<SessionUpdate> => api('/api/sessions/' + id + '/messages', { method: 'POST', body: JSON.stringify(message) });
 export const closeSession = (id: string): Promise<any> => api('/api/sessions/' + id, { method: 'DELETE' });

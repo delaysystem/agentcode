@@ -118,7 +118,7 @@ function snapshotEntry(agentName: string, paths: string[]): string {
   return entry;
 }
 
-export interface SfSnapshotSource { source: CorpusSource; metadata: Record<string, string> }
+export interface SfSnapshotSource { source: CorpusSource; metadata: Record<string, string>; excludedReferences: string[] }
 
 /** Builds a synthetic corpus source from a fetched snapshot: every file lands
  * under one metadata root so planner/bundle references resolve like a local
@@ -142,5 +142,9 @@ export function sfSnapshotSource(snapshot: SfAgentSnapshot, org: string): SfSnap
   }
   const entry = snapshotEntry(snapshot.agentName, paths);
   const file = snapshotKey(root, entry);
-  return { source: { id: `sf-auth/${org}/${snapshot.agentName}@${snapshot.sha}`, file, root, policy: null }, metadata };
+  // Salesforce-owned references the snapshot correctly excludes (unretrievable
+  // standard actions); the compiler skips these instead of rejecting them.
+  const rawExcluded = (snapshot.manifest as { excludedStandardReferences?: unknown } | null)?.excludedStandardReferences;
+  const excludedReferences = Array.isArray(rawExcluded) ? rawExcluded.filter((s): s is string => typeof s === 'string' && s.length > 0) : [];
+  return { source: { id: `sf-auth/${org}/${snapshot.agentName}@${snapshot.sha}`, file, root, policy: null }, metadata, excludedReferences };
 }

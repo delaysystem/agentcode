@@ -24,11 +24,12 @@ export default function App() {
   };
   const visibleSources=()=>{const query=sourceFilter().trim().toLowerCase(),list=sources()?.sources??[];return query?list.filter(s=>s.toLowerCase().includes(query)):list;};
   const activeSource=()=>sfAgent()? '':(customSource().trim()||source());
-  const setupKey=()=>sfAgent()? 'sf:'+sfOrg().trim()+':'+sfAgent()+':'+tenant().trim():activeSource();
+  const setupKey=()=>sfAgent()? 'sf:'+sfOrg().trim()+':'+sfAgent()+':'+tenant().trim()+':'+actionMode():activeSource()?actionMode()+':'+activeSource():'';
   const [sourceSetup]=createResource(setupKey,id=>{
     if(!id)return Promise.resolve({source:'',linkedVariables:[]});
-    if(id.startsWith('sf:')){const [,org,agent,team]=id.split(':');return getSfSourceSetup(org,agent,team);}
-    return getSourceSetup(id);
+    if(id.startsWith('sf:')){const [,org,agent,team,mode]=id.split(':');return getSfSourceSetup(org,agent,team,mode);}
+    const mode=id.slice(0,id.indexOf(':'));
+    return getSourceSetup(id.slice(mode.length+1),mode);
   });
   const [linkedValues,setLinkedValues]=createSignal<Record<string,string>>({}),[emptyLinked,setEmptyLinked]=createSignal<Record<string,boolean>>({});
   const [tenant,setTenant]=createSignal('web'),[subject,setSubject]=createSignal('web-tester'),[channel,setChannel]=createSignal('web');
@@ -64,7 +65,7 @@ export default function App() {
     for(const field of linkedBindings())if(emptyLinked()[field.linkedTo])values[field.linkedTo]=null;else if(linkedValues()[field.linkedTo]?.trim())values[field.linkedTo]=linkedValues()[field.linkedTo].trim();
     return values;
   };
-  const start=()=>controller.start({source:activeSource(),tenant:tenant().trim(),subject:subject().trim(),channel:channel().trim(),timeZone:timeZone().trim(),actionMode:actionMode(),mockWait:actionMode()==='console',linked:linkedContext(),integrations:integrations(),...(sfAgent()?{sfAuth:{org:sfOrg().trim(),agent:sfAgent()}}:{})});
+  const start=()=>controller.start({source:activeSource(),tenant:tenant().trim(),subject:subject().trim(),channel:channel().trim(),timeZone:timeZone().trim(),actionMode:actionMode(),mockWait:actionMode()==='console',linked:linkedContext(),integrations:integrations(),...(sfAgent()?{sfAuth:{org:sfOrg().trim(),agent:sfAgent()}}:actionMode()==='real'?{sfOrg:sfOrg().trim()}:{})});
   const continueInSession=async()=>{await continueSession();messageInput?.focus();};
   const continueTurn=()=>{continueAfterTurnFailure();messageInput?.focus();};
   const editSetup=async()=>{await continueSession();customSourceInput?.focus();};
@@ -188,12 +189,13 @@ export default function App() {
           <label>Timezone<input class="textin" aria-label="Timezone" value={timeZone()} onInput={e => setTimeZone(e.currentTarget.value)} disabled={starting()} /></label>
           <label>Action mode
             <select aria-label="Action mode" value={actionMode()} onChange={e => setActionMode(e.currentTarget.value as CreateSessionInput['actionMode'])} disabled={starting()}>
-              <option value="auto">auto</option><option value="console">supplied action results</option><option value="live">live</option>
+              <option value="auto">auto</option><option value="console">supplied action results</option><option value="live">live</option><option value="real">real Salesforce actions</option>
             </select>
           </label>
         </div>
         <Show when={actionMode()==='console'}><p class="sub">Actions pause for supplied results. Prompt templates still run through the hosted model.</p></Show>
-        <button class="btn primary" onClick={start} disabled={starting()||sourceSetup.loading||!!sourceSetup.error||!sourceSetup()||!linkedReady()}>{starting() ? 'Compiling + starting session… ' + elapsed() + 's' : 'Start session'}</button>
+        <Show when={actionMode()==='real'}><p class="sub">Actions execute for real in the Salesforce org id above via 1action-searcher. Enter the org id first; no stubs, no supplied results.</p></Show>
+        <button class="btn primary" onClick={start} disabled={starting()||sourceSetup.loading||!!sourceSetup.error||!sourceSetup()||!linkedReady()||(actionMode()==='real'&&!sfOrg().trim())}>{starting() ? 'Compiling + starting session… ' + elapsed() + 's' : 'Start session'}</button>
         <Show when={starting()}><p class="sub">Compile and session init take ~10–30s against live services.</p></Show>
       </div>
     </Show>

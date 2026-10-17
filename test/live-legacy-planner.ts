@@ -1,5 +1,5 @@
 import { strict as assert } from 'node:assert';
-import { access, cp, mkdtemp, readFile, rm, stat } from 'node:fs/promises';
+import { access, cp, mkdir, mkdtemp, readFile, rm, stat, writeFile } from 'node:fs/promises';
 import { join, resolve, basename } from 'node:path';
 import { tmpdir } from 'node:os';
 import { XMLParser } from 'fast-xml-parser';
@@ -39,6 +39,20 @@ try {
   const ambiguous=await describe();assert.ok(ambiguous.diagnostics.some((d:any)=>d.code==='ACTION_SCHEMA_NOT_FOUND'&&d.message.includes(globalName+'/input')));
   await rm(alternate);await rm(output);await assert.rejects(access(output));
   const missingOutput=await describe();assert.ok(missingOutput.diagnostics.some((d:any)=>d.code==='ACTION_SCHEMA_NOT_FOUND'&&d.message.includes(globalName+'/output')));assert.equal(missingOutput.description.actions[globalName].outputSchema,undefined);
-  await write(out,'verification.json',{source,actions:expected.length,plannerActions:list(planner.plannerActions).length,localActions:expected.length-list(planner.plannerActions).length,scopedDiscovery:true,missingRejected:true,ambiguousRejected:true});
-  console.log('Real Coral Cloud XML: '+expected.length+' action input/output schemas matched independent filesystem reads; missing/ambiguous schemas rejected without borrowing from other exports. '+out);
+  // Snapshot-excluded Salesforce-owned standard actions (manifest
+  // excludedStandardReferences) exist in no org: without an exclusion the
+  // missing reference rejects; with it the compiler skips (warning) and the
+  // remaining bundle still describes.
+  const excludedDir=join(out,'excluded'),excludedSource=join(excludedDir,'Agent.genAiPlannerBundle');
+  await mkdir(excludedDir,{recursive:true});
+  await writeFile(excludedSource,'<GenAiPlannerBundle><genAiFunctions><functionName>EmployeeCopilot__QueryRecords</functionName></genAiFunctions></GenAiPlannerBundle>');
+  const excludedMeta=await metadataFiles(excludedDir,excludedSource);
+  const rejected=await harness.command('describe-source',{source:excludedSource,metadataRoot:excludedDir,metadata:excludedMeta,parseOptions:{sourcePreference:'requested'}});
+  assert.ok(rejected.diagnostics.some((d:any)=>d.code==='FUNCTION_REFERENCE_NOT_FOUND'));
+  const skipped=await harness.command('describe-source',{source:excludedSource,metadataRoot:excludedDir,metadata:excludedMeta,parseOptions:{sourcePreference:'requested',excludedReferences:['GenAiFunction:EmployeeCopilot__QueryRecords']}});
+  assert.ok(!skipped.diagnostics.some((d:any)=>d.code==='FUNCTION_REFERENCE_NOT_FOUND'));
+  assert.ok(skipped.diagnostics.some((d:any)=>d.code==='EXCLUDED_STANDARD_REFERENCE'&&d.severity==='warning'));
+  assert.deepEqual(skipped.description.actions,{});
+  await write(out,'verification.json',{source,actions:expected.length,plannerActions:list(planner.plannerActions).length,localActions:expected.length-list(planner.plannerActions).length,scopedDiscovery:true,missingRejected:true,ambiguousRejected:true,excludedSkipped:true});
+  console.log('Real Coral Cloud XML: '+expected.length+' action input/output schemas matched independent filesystem reads; missing/ambiguous schemas rejected without borrowing from other exports; snapshot-excluded standard references skipped. '+out);
 } finally {await harness.close();}

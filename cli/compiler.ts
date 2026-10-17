@@ -11,7 +11,7 @@ import { parsePrompt, promptBodyMergeReferences, type PromptTemplate } from './p
 import { describeSource } from './source-setup.ts';
 import { validateProfile } from './agentforce-input.ts';
 import { unwrapBase64Source } from './base64-source.ts';
-export interface ParseOptions {sourcePreference?:'auto'|'requested';decodeBase64?:boolean;warningsAsErrors?:boolean}
+export interface ParseOptions {sourcePreference?:'auto'|'requested';decodeBase64?:boolean;warningsAsErrors?:boolean;excludedReferences?:string[]}
 
 const xml = new XMLParser({ ignoreAttributes: false, parseTagValue: false, trimValues: true });
 const array = (v: any): any[] => v == null ? [] : Array.isArray(v) ? v : [v];
@@ -72,7 +72,7 @@ export class Compiler {
     return Object.assign(document,merged,{__bundleScopes:scopes,__bundleInstructions:instructions,__bundleAssets:assets});
   }
   async compile(source: string, metadataRoot: string, policy?: Policy, options:ParseOptions={}): Promise<Bundle|null> {
-    assert(options && typeof options==='object' && !Array.isArray(options) && Object.keys(options).every(k=>['sourcePreference','decodeBase64','warningsAsErrors'].includes(k)) && ['auto','requested'].includes(options.sourcePreference??'auto') && [options.decodeBase64,options.warningsAsErrors].every(v=>v===undefined||typeof v==='boolean'),'PARSE_OPTIONS_INVALID');
+    assert(options && typeof options==='object' && !Array.isArray(options) && Object.keys(options).every(k=>['sourcePreference','decodeBase64','warningsAsErrors','excludedReferences'].includes(k)) && ['auto','requested'].includes(options.sourcePreference??'auto') && [options.decodeBase64,options.warningsAsErrors].every(v=>v===undefined||typeof v==='boolean') && (options.excludedReferences===undefined || Array.isArray(options.excludedReferences) && options.excludedReferences.length<=1024 && options.excludedReferences.every(v=>typeof v==='string'&&v.length>0&&v.length<=512)),'PARSE_OPTIONS_INVALID');
     this.description=null;
     this.diagnostics = []; this.lossReport = []; this.contents.clear();
     source = resolve(source); metadataRoot = resolve(metadataRoot);
@@ -107,7 +107,7 @@ export class Compiler {
         if (authoritative.length > 1) this.diagnostic('AMBIGUOUS_AGENT_SOURCE',source,'Multiple authoritative Agent Script sources.','Choose the .agent source explicitly.');
         else if (authoritative.length === 1) { source = authoritative[0]; text = await this.read(source); }
         else {
-          const result = await this.legacy(source,corpus);
+          const result = await this.legacy(source,corpus,options.excludedReferences);
           parsedSource = result.document; sourceActions = result.actions;
         }
       }
@@ -215,14 +215,20 @@ export class Compiler {
     const partial = { irVersion:IR_VERSION,compilerVersion:VERSION,celEngine:this.cel.version,sourceHash:hash([...this.contents]),engine,source,sources:[...this.contents].map(([path,text])=>({path,hash:hash(text)})),parsedSource,promptTemplates,...(nativeProgram?{nativeProgram}:{}),policy:finalPolicy,diagnostics:this.diagnostics,lossReport:this.lossReport };
     return {...partial,bundleHash:hash(partial)};
   }
-  private async legacy(source: string, corpus: string[]) {
+  private async legacy(source: string, corpus: string[], excludedReferences: string[] = []) {
     const root = await this.readXml(source);
     const planner = root.GenAiPlannerBundle;
     if (!planner) { this.diagnostic('UNSUPPORTED_SOURCE',source,'Expected a GenAi planner bundle.','Supply a planner, BotVersion, or .agent source.'); return {document:root,actions:{}}; }
+    // Snapshot-excluded Salesforce-owned references (manifest.excludedStandardReferences,
+    // `Type:Name` form) exist in no org and cannot be retrieved; they resolve at
+    // Salesforce runtime, so the compiler skips them instead of rejecting.
+    const excluded = new Set(excludedReferences);
+    const skipped = (link: string, type: string) => excluded.has(link) || excluded.has(type+':'+link);
     const topics: any[] = array(planner.localTopics);
     const links = [...array(planner.genAiPlugins),...array(planner.localTopicLinks)].map(l=>l.genAiPluginName ?? l.pluginName).filter(Boolean);
     for (const link of links) {
       if (topics.some(t=>[t.fullName,t.developerName,t.localDeveloperName].includes(link))) continue;
+      if (skipped(link,'GenAiPlugin')) { this.diagnostic('EXCLUDED_STANDARD_REFERENCE',source,'Skipped snapshot-excluded plugin reference: '+link,'None: the reference resolves at Salesforce runtime.',null,'warning'); continue; }
       const matches = corpus.filter(p=>/\.genAiPlugin(?:-meta\.xml|\.xml)?$/.test(p) && basename(p).split('.')[0] === link);
       if (matches.length !== 1) this.diagnostic('PLUGIN_REFERENCE_NOT_FOUND',source,'Plugin must resolve uniquely: '+link,'Supply the referenced plugin metadata.');
       else topics.push((await this.readXml(matches[0])).GenAiPlugin);
@@ -233,6 +239,7 @@ export class Compiler {
       const links = [...array(topic.genAiFunctions),...array(topic.localActionLinks)].map(f=>f.functionName??f.genAiFunctionName).filter(Boolean);
       for (const link of links) {
         if (local.some(a=>[a.fullName,a.developerName,a.localDeveloperName].includes(link))) continue;
+        if (skipped(link,'GenAiFunction')) { this.diagnostic('EXCLUDED_STANDARD_REFERENCE',source,'Skipped snapshot-excluded function reference: '+link,'None: the reference resolves at Salesforce runtime.',null,'warning'); continue; }
         const matches = corpus.filter(p=>/\.genAiFunction(?:-meta\.xml|\.xml)?$/.test(p) && basename(p).split('.')[0] === link);
         if (matches.length !== 1) this.diagnostic('FUNCTION_REFERENCE_NOT_FOUND',source,'Function must resolve uniquely: '+link,'Supply the referenced function metadata.');
         else { const doc = await this.readXml(matches[0]); local.push({...doc.GenAiFunction,fullName:doc.GenAiFunction?.fullName??link,__file:matches[0]}); }

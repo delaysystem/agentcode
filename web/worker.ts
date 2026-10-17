@@ -105,8 +105,8 @@ function sourceMetadata(found:(typeof SOURCES)[number]) {
   return metadata;
 }
 const parseOptions={sourcePreference:'auto',decodeBase64:true,warningsAsErrors:false};
-async function describeSource(env:WebEnv,found:(typeof SOURCES)[number],policy:any,actionMode?:string,injected?:Record<string,string>) {
-  return cmd(env,'describe-source',{source:found.file,metadataRoot:found.root,metadata:injected??sourceMetadata(found),policy,parseOptions,...(actionMode?{actionMode}:{})});
+async function describeSource(env:WebEnv,found:(typeof SOURCES)[number],policy:any,actionMode?:string,injected?:Record<string,string>,excludedReferences?:string[]) {
+  return cmd(env,'describe-source',{source:found.file,metadataRoot:found.root,metadata:injected??sourceMetadata(found),policy,parseOptions:{...parseOptions,...(excludedReferences?.length?{excludedReferences}:{})},...(actionMode?{actionMode}:{})});
 }
 function linkedContext(variables:Record<string,any>,supplied:unknown) {
   assert(supplied===undefined||supplied!==null&&typeof supplied==='object'&&!Array.isArray(supplied),'LINKED_CONTEXT_INVALID');
@@ -164,6 +164,7 @@ async function createSession(env: WebEnv, input: any) {
   let found:(typeof SOURCES)[number];
   let metadata:Record<string,string>;
   let snapshotFiles:string[]|undefined;
+  let excludedReferences:string[]|undefined;
   let contentHash:string;
   if (input?.sfAuth != null) {
     if (sourceId) throw new Error('SF_AUTH_SOURCE_INVALID');
@@ -172,7 +173,7 @@ async function createSession(env: WebEnv, input: any) {
       if (!agent) throw new Error('SF_AGENT_REQUIRED');
       const snapshot = await sfApi(env).getAgentSnapshot({ teamId: tenant, orgId: org }, agent);
       const built = sfSnapshotSource(snapshot, org);
-      found = built.source; metadata = built.metadata; contentHash = snapshot.sha;
+      found = built.source; metadata = built.metadata; excludedReferences = built.excludedReferences; contentHash = snapshot.sha;
       snapshotFiles = Object.keys(metadata).sort();
       console.log('[web] ' + id + ' sf-snapshot ' + agent + '@' + org + ' files=' + snapshotFiles.length + ' sha=' + snapshot.sha.slice(0, 12) + ' entry=' + found.file);
     } catch (error) { sfWebError(error); }
@@ -198,14 +199,14 @@ async function createSession(env: WebEnv, input: any) {
       bundle = cached.bundle; agentDescription = cached.description; policy = cached.policy;
       console.log('[web] ' + id + ' bundle-cache hit ' + (Date.now() - t0) + 'ms');
     } else {
-      const description = await describeSource(env,found,policy,actionMode,metadata);
+      const description = await describeSource(env,found,policy,actionMode,metadata,excludedReferences);
       if (!description.description) throw detailed('SOURCE_PARSE_REJECTED', { requestId: id, source: found.file, diagnostics: description.diagnostics ?? [], ...(snapshotFiles ? { snapshotFiles } : {}) });
       console.log('[web] ' + id + ' describe-source ok ' + (Date.now() - t0) + 'ms');
       policy ??= description.policy;
       if (!policy) throw new Error((description.policyError ?? 'EXPLICIT_POLICY_REQUIRED') + ': source has no bundled policy');
       policy.budgets = { ...policy.budgets, phaseTimeoutMs: policy.budgets?.phaseTimeoutMs ?? 180000 };
       policy.provider = { ...policy.provider, kind: 'google', model: GEMINI_3_5_FLASH_LITE_MODEL };
-      const compiled = await cmd(env, 'compile', { source: found.file, metadataRoot: found.root, metadata, policy, parseOptions: { sourcePreference: 'auto', decodeBase64: true, warningsAsErrors: false } });
+      const compiled = await cmd(env, 'compile', { source: found.file, metadataRoot: found.root, metadata, policy, parseOptions: { sourcePreference: 'auto', decodeBase64: true, warningsAsErrors: false, ...(excludedReferences?.length ? { excludedReferences } : {}) } });
       if (!compiled.bundle) throw detailed('COMPILATION_REJECTED: ' + JSON.stringify(compiled.diagnostics?.filter((d: any) => d.severity === 'error') ?? []), { requestId: id, source: found.file, diagnostics: compiled.diagnostics?.filter((d: any) => d.severity === 'error') ?? [], ...(snapshotFiles ? { snapshotFiles } : {}) });
       console.log('[web] ' + id + ' compile ok ' + (Date.now() - t0) + 'ms');
       bundle = compiled.bundle; agentDescription = description.description;
@@ -284,7 +285,7 @@ export default {
         const actionMode=url.searchParams.get('actionMode')??'auto';
         assert(['auto','console','live','real'].includes(actionMode),'ACTION_MODE_INVALID');
         let id:string,found:(typeof SOURCES)[number],injected:Record<string,string>|undefined,policy:any;
-        let setupSnapshotFiles:string[]|undefined;
+        let setupSnapshotFiles:string[]|undefined,setupExcluded:string[]|undefined;
         if(sfOrg||sfAgent) {
           if(!team)throw new Error('TENANT_REQUIRED');
           try {
@@ -292,7 +293,7 @@ export default {
             if(!selector.agent)throw new Error('SF_AGENT_REQUIRED');
             const snapshot=await sfApi(env).getAgentSnapshot({teamId:team,orgId:selector.org},selector.agent);
             const built=sfSnapshotSource(snapshot,selector.org);
-            found=built.source;injected=built.metadata;id=built.source.id;policy=null;
+            found=built.source;injected=built.metadata;id=built.source.id;policy=null;setupExcluded=built.excludedReferences;
             setupSnapshotFiles=Object.keys(injected).sort();
             console.log('[web] source-setup sf-snapshot '+selector.agent+'@'+selector.org+' files='+setupSnapshotFiles.length+' sha='+snapshot.sha.slice(0,12)+' entry='+found.file);
           } catch(error) { sfWebError(error); }
@@ -301,7 +302,7 @@ export default {
           if(!local)return failure(new Error('SOURCE_NOT_BUNDLED:'+id),404);
           found=local;injected=undefined;policy=found.policy?structuredClone(found.policy):undefined;
         }
-        const result=await describeSource(env,found,policy,actionMode,injected);
+        const result=await describeSource(env,found,policy,actionMode,injected,setupExcluded);
         if(!result.description)throw detailed('SOURCE_PARSE_REJECTED', { source: found.file, diagnostics: result.diagnostics ?? [], ...(setupSnapshotFiles ? { snapshotFiles: setupSnapshotFiles } : {}) });
         const linkedVariables=Object.entries<any>(result.description.variables).filter(([,variable])=>variable.kind==='linked').map(([name,variable])=>({name,linkedTo:variable.linkedTo||name,type:variable.type,description:variable.description??'',hasDefault:variable.default!==undefined}));
         return json({source:id,routingRules:result.description.routingRules??'',format:result.description.format,policyError:result.policyError,hasBundledPolicy:!!found.policy,preferredActionMode:found.policy?.actionMode??(result.description.format==='legacyxml'?'console':'auto'),linkedVariables,actionNames:Object.keys(result.description.actions)});

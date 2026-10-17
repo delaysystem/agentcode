@@ -52,6 +52,17 @@ test('sfSnapshotSource falls back through planner, agent, xml, first file', () =
   expect(only(['b.txt', 'a.txt'])).toBe(root + '/a.txt');
 });
 
+test('sfSnapshotSource surfaces manifest excludedStandardReferences', () => {
+  const base = snapshot([{ path: 'a.xml' }]);
+  expect(sfSnapshotSource(base, ORG).excludedReferences).toEqual([]);
+  const withManifest = sfSnapshotSource(
+    { ...base, manifest: { excludedStandardReferences: ['GenAiFunction:EmployeeCopilot__QueryRecords', 42, ''] } },
+    ORG,
+  );
+  expect(withManifest.excludedReferences).toEqual(['GenAiFunction:EmployeeCopilot__QueryRecords']);
+  expect(sfSnapshotSource({ ...base, manifest: { excludedStandardReferences: 'nope' } }, ORG).excludedReferences).toEqual([]);
+});
+
 test('sfSnapshotSource rejects hostile or broken payloads', () => {
   expect(() => sfSnapshotSource(snapshot([]), ORG)).toThrow('sf_snapshot_empty');
   expect(() => sfSnapshotSource({ ...snapshot([{ path: 'a.xml' }]), sha: 'zz' }, ORG)).toThrow('sf_snapshot_sha_invalid');

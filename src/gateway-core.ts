@@ -192,7 +192,7 @@ function sourceMetadata(found: CorpusSource) {
 
 export type ActionMode = 'auto' | 'console' | 'live' | 'real';
 
-export async function compileFor(env: GatewayEnv, found: CorpusSource, requestedMode?: string, opts?: { metadata?: Record<string, string>; contentHash?: string }) {
+export async function compileFor(env: GatewayEnv, found: CorpusSource, requestedMode?: string, opts?: { metadata?: Record<string, string>; contentHash?: string; excludedReferences?: string[] }) {
   const providerKind: string = env.GATEWAY_PROVIDER ?? 'google';
   if (providerKind !== 'google' && providerKind !== 'groq' && providerKind !== 'workers-ai') throw httpError(500, 'GATEWAY_PROVIDER_INVALID');
   const bundled = found.policy ? structuredClone(found.policy) : undefined;
@@ -204,10 +204,11 @@ export async function compileFor(env: GatewayEnv, found: CorpusSource, requested
   if (cached) return { bundle: JSON.parse(cached.bundle), description: JSON.parse(cached.description), actionMode };
   // Synthetic sources (Salesforce snapshots) inject their file map; corpus sources read the build-time bundle.
   const metadata = opts?.metadata ?? sourceMetadata(found);
+  const effectiveParseOptions = opts?.excludedReferences?.length ? { ...parseOptions, excludedReferences: opts.excludedReferences } : parseOptions;
   let policy = bundled;
   const description0 = await cmd(env, 'describe-source', {
     source: found.file, metadataRoot: found.root, metadata,
-    policy, parseOptions, actionMode,
+    policy, parseOptions: effectiveParseOptions, actionMode,
   });
   if (!description0.description) throw httpError(400, 'SOURCE_PARSE_REJECTED');
   policy ??= description0.policy;
@@ -225,7 +226,7 @@ export async function compileFor(env: GatewayEnv, found: CorpusSource, requested
     : providerKind === 'groq'
       ? { ...policy.provider, kind: 'groq', model: GROQ_QWEN_27B_MODEL }
       : { ...policy.provider, kind: 'workers-ai' };
-  const compiled = await cmd(env, 'compile', { source: found.file, metadataRoot: found.root, metadata, policy, parseOptions });
+  const compiled = await cmd(env, 'compile', { source: found.file, metadataRoot: found.root, metadata, policy, parseOptions: effectiveParseOptions });
   if (!compiled.bundle) {
     throw httpError(400, 'COMPILATION_REJECTED: ' + JSON.stringify(compiled.diagnostics?.filter((d: { severity: string }) => d.severity === 'error') ?? []));
   }
@@ -323,7 +324,7 @@ export async function createSession(env: GatewayEnv, identity: PanelIdentity, in
   const scriptRef = input.agentScript ?? scriptFromHeader ?? undefined;
   if (input.sfAuth != null && scriptRef !== undefined) throw httpError(400, 'SF_AUTH_SOURCE_CONFLICT');
   let found: CorpusSource;
-  let sfSource: { metadata: Record<string, string>; sha: string } | undefined;
+  let sfSource: { metadata: Record<string, string>; sha: string; excludedReferences: string[] } | undefined;
   if (input.sfAuth != null) {
     const resolved = await resolveSfScript(env, identity.teamId, input.sfAuth);
     found = resolved.source;
@@ -334,7 +335,7 @@ export async function createSession(env: GatewayEnv, identity: PanelIdentity, in
   const subject = typeof input.subject === 'string' && input.subject.trim() ? input.subject.trim().slice(0, 256) : identity.userId;
   const channel = typeof input.channel === 'string' && input.channel.trim() ? input.channel.trim().slice(0, 128) : 'curl';
   const { bundle, description } = await compileFor(env, found, input.actionMode,
-    sfSource ? { metadata: sfSource.metadata, contentHash: sfSource.sha } : undefined);
+    sfSource ? { metadata: sfSource.metadata, contentHash: sfSource.sha, excludedReferences: sfSource.excludedReferences } : undefined);
   const context = {
     mode: 'local-live', /* Salesforce adapter disabled: actorId:identity.userId, */ subject, channel,
     timeZone: validateTimeZone(typeof input.timeZone === 'string' ? input.timeZone : 'UTC'),
