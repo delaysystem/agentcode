@@ -13,6 +13,8 @@ import { LiveServices, mergePromptContext, missingPromptContext, promptBodyMerge
 import { turnClock, validateTimeZone, relativeDate } from './time-context.ts';
 import { TraceRecorder } from './trace.ts';
 import { parseToolProxyScope, type SignedSearcherBinding } from './searcher.ts';
+import { wrapModerateWithCache } from './moderation-cache.ts';
+import type { SignedWarmupBinding } from './sf-warmup.ts';
 
 type VerbatimMergeRequirement={value:string;fallback:'repair'|'append';visibility:'natural'|'internal'};
 function mergeRequirements(results:any[]):VerbatimMergeRequirement[] {
@@ -115,6 +117,26 @@ export class Runtime {
   private async save(s:Session,owner:string,extra?:Parameters<Store['save']>[2]) {
     if(!this.execution?.replaying)await this.store.save(s,owner,extra);
   }
+  /** Turn-start SF token pre-warm: one tiny authenticated call fired
+   * concurrently with the turn's first model call, so the first real
+   * dispatch usually finds a warm token. Fire-and-forget by construction:
+   * the promise is never awaited and every outcome (including synchronous
+   * factory errors) is contained here, so a slow warmup can never delay
+   * or fail the turn. A trace span records the outcome for observability. */
+  private prewarmSfToken(s:Session) {
+    try {
+      if(this.bundle.policy.actionMode!=='real'||!s.sfOrg||!this.sfWarmup)return;
+      const warm=this.sfWarmup();
+      const span=this.trace.start('integration','SF token pre-warm',{org:s.sfOrg},this.execution?.replaying);
+      const fired=s.sfChannelId
+        ? warm.warmToken({teamId:s.tenant,orgId:s.sfOrg,channelId:s.sfChannelId})
+        : warm.warmTokenForOrg({teamId:s.tenant,orgId:s.sfOrg});
+      void fired.then(
+        ()=>this.trace.end(span,{warmed:true}),
+        error=>this.trace.end(span,{warmed:false},error),
+      );
+    } catch { /* pre-warm never delays or fails the turn */ }
+  }
   private async pause(s:Session,owner:string,error:AwaitingStub) {
     const turn=s.working.turn;
     s.working.awaiting=error.pending;s.working.execution.elapsed=Date.now()-this.started;
@@ -151,6 +173,7 @@ export class Runtime {
       s.dependencyOutputs={...(s.dependencyOutputs??{}),[outputKey]:clone(value)};
       (s.working.resumedIds??=[]).push(pendingId);
       this.activeState=s;this.begin(s,s.working.execution.message,s.working.turn,pending);
+      this.prewarmSfToken(s);
       const turn=s.working.turn,message=s.working.execution.message;
       delete s.working.awaiting;
       if(pending.fanout)s.working.fanout=clone(pending.fanout);
@@ -160,7 +183,7 @@ export class Runtime {
   }
   private get modelLimit(){const maximum=this.bundle.nativeProgram?.orchestrator?24:8;return Math.min(maximum,this.bundle.policy.budgets?.maxLlmCalls??maximum,this.externalLimits?.maxCalls??24);}
   private get timeLimit(){const maximum=180000;return Math.min(maximum,this.bundle.policy.budgets?.phaseTimeoutMs??(this.bundle.nativeProgram?.orchestrator?maximum:60000));}
-  constructor(private bundle:Bundle,private cel:Cel,private store:Store,private provider:ReasoningProvider,private fixtures:any,private services?:LiveServices,private externalLimits?:{maxCalls:number;depth:number},private integrations?:IntegrationPipeline,private toolProxy?:()=>SignedSearcherBinding) {
+  constructor(private bundle:Bundle,private cel:Cel,private store:Store,private provider:ReasoningProvider,private fixtures:any,private services?:LiveServices,private externalLimits?:{maxCalls:number;depth:number},private integrations?:IntegrationPipeline,private toolProxy?:()=>SignedSearcherBinding,private sfWarmup?:()=>SignedWarmupBinding) {
     assert(bundle.engine==='agentforce','EINSTEIN_ENGINE_NOT_IMPLEMENTED');
     assert(bundle.policy.simulationOnly===true,'LIVE_EXECUTION_FORBIDDEN');
     assert(bundle.irVersion==='2','BUNDLE_RECOMPILE_REQUIRED');
@@ -169,6 +192,7 @@ export class Runtime {
     assert((bundle.policy.actionMode==='real')===(fixtures?.actionMode==='real'),'ACTION_MODE_MISMATCH');
     const {bundleHash,...content}=bundle; assert(hash(content)===bundleHash,'BUNDLE_INTEGRITY_FAILED');
     assert(bundle.celEngine===cel.version,'CEL_ENGINE_VERSION_MISMATCH');
+    if(this.integrations)wrapModerateWithCache(this.integrations);
     this.traceMethods();
   }
   /** One instrumentation boundary for both source interpreters and all execution paths. */
@@ -537,14 +561,17 @@ export class Runtime {
   private async prepareFormats() {
     // A receiver may load a bundle compiled by another CEL Worker. Prepare
     // those expressions locally before enforcing measured execution limits.
-    for(const expression of this.bundle.nativeProgram?.expressions??[])assert((await this.cel.compile(expression.cel)).valid,'SOURCE_EXPRESSION_COMPILE_FAILED');
+    // Independent warmups issue together; asserts still run in bundle order.
+    const nativeExpressions=this.bundle.nativeProgram?.expressions??[];
+    const nativeCompiled=await Promise.all(nativeExpressions.map(expression=>this.cel.compile(expression.cel)));
+    for(const compiled of nativeCompiled)assert(compiled.valid,'SOURCE_EXPRESSION_COMPILE_FAILED');
     // n-cel's timing includes cold WASM/regex initialization. Prepare format
     // programs before the measured lifecycle, including after a local restart.
-    for(const v of Object.values(this.bundle.policy.variables))if(v.pattern) {
-      const expression='variables.formatValue.matches('+JSON.stringify(v.pattern)+')';
-      const compiled=await this.cel.compile(expression);assert(compiled.valid,'FORMAT_PROGRAM_INVALID');
-      await this.cel.evaluate(expression,{formatValue:''});
-    }
+    const patterned=Object.values(this.bundle.policy.variables).filter(v=>v.pattern)
+      .map(v=>'variables.formatValue.matches('+JSON.stringify(v.pattern)+')');
+    const patternedCompiled=await Promise.all(patterned.map(expression=>this.cel.compile(expression)));
+    for(const compiled of patternedCompiled)assert(compiled.valid,'FORMAT_PROGRAM_INVALID');
+    await Promise.all(patterned.map(expression=>this.cel.evaluate(expression,{formatValue:''})));
     // Warm the evaluate path itself: the first measured call (usually session
     // routing) must not pay WASM cold-start against its 5ms budget.
     await this.cel.evaluate('true',{});
@@ -559,8 +586,8 @@ export class Runtime {
     const patterns=new Set<string>();
     const collect=(node:any):void=>{if(!node||typeof node!=='object')return;if(typeof node.pattern==='string')patterns.add(node.pattern);for(const v of Object.values(node))collect(v);};
     for(const [id,a] of Object.entries(this.bundle.policy.actions)){collect(actionFunction(this.bundle,id).parameters);collect(a.inputs);collect(a.outputs);collect((a as any).outputSchema);}
-    for(const source of programs)await this.cel.evaluate(source,{});
-    for(const pattern of patterns)await this.cel.evaluate('variables.formatValue.matches('+JSON.stringify(pattern)+')',{formatValue:''});
+    await Promise.all([...programs].map(source=>this.cel.evaluate(source,{})));
+    await Promise.all([...patterns].map(pattern=>this.cel.evaluate('variables.formatValue.matches('+JSON.stringify(pattern)+')',{formatValue:''})));
   }
   private async route(s:Session) {
     const agents=this.bundle.policy.subagents;
@@ -777,13 +804,17 @@ export class Runtime {
     // Needle disabled: ||s.integrations?.needle==='activate'
     const consoleMode=this.bundle.policy.actionMode==='console';
     if(!consoleMode) {
+      // The two idempotency reads are independent: issue them together so
+      // one D1 round trip covers both. Resolution order and every assert
+      // below are unchanged, so recovery semantics are identical.
+      const pendingP=this.store.pendingActions(s.tenant,s.id);pendingP.catch(()=>{});
       const existing=await this.store.intent(s.tenant,s.id,key);
       if(existing?.status==='complete')return existing.invocation;
       if(existing) {
         const failed=this.retryTurnId===null?null:s.trace.find(turn=>turn.turnId===this.retryTurnId);
         assert(existing.status==='pending'&&a.target.startsWith('prompt://')&&failed?.failure==='PROMPT_MERGE_VALUES_MISSING','ACTION_INTENT_RECOVERY_REQUIRED');
       }
-      assert(!(await this.store.pendingActions(s.tenant,s.id)).includes(a.id),'ACTION_INTENT_RECOVERY_REQUIRED');
+      assert(!(await pendingP).includes(a.id),'ACTION_INTENT_RECOVERY_REQUIRED');
     }
     assert(++this.dispatched<=(this.bundle.nativeProgram?.orchestrator?12:8),'ACTION_BUDGET_EXHAUSTED');
     if(a.class==='A')assert(++this.financialDispatches<=1,'CLASS_A_BUDGET_EXHAUSTED');
@@ -1048,11 +1079,15 @@ export class Runtime {
     const owner=await this.store.acquire(tenant,id);
     let s:Session;
     try {
+      // The duplicate-message read is independent of the session load:
+      // issue it first so one D1 round trip covers both. Every assert
+      // still resolves in the same order as before.
+      const messageP=this.store.message(tenant,id,message.id);messageP.catch(()=>{});
       s=await this.store.load(tenant,id);assert(s.bundleHash===this.bundle.bundleHash,'SESSION_BUNDLE_PIN_MISMATCH');
       assert(!s.activationOutputsProvided,'ACTIVATION_OUTPUTS_REQUIRE_NEW_LIVE_SESSION');
       assert(!s.integrations||this.integrations,'INTEGRATION_PIPELINE_REQUIRED');
       this.activeState=s;
-      const previous=await this.store.message(tenant,id,message.id);if(previous){assert(!previous.messageHash || previous.messageHash===hash(message),'MESSAGE_CONTENT_MISMATCH');return {...previous,duplicate:true};}assert(!s.ended,'SESSION_ENDED');
+      const previous=await messageP;if(previous){assert(!previous.messageHash || previous.messageHash===hash(message),'MESSAGE_CONTENT_MISMATCH');return {...previous,duplicate:true};}assert(!s.ended,'SESSION_ENDED');
       if(s.handoff){
         assert(message.text.trim().toUpperCase()==='RESUME' && !message.entry,'HANDOFF_PAUSED');
         delete s.handoff;resumingHandoff=true;
@@ -1070,7 +1105,7 @@ export class Runtime {
       // enforce the five-millisecond limit and never reuse these results.
       const expressions=this.bundle.nativeProgram?.expressions??[];
       assert(expressions.length<=200,'SOURCE_EXPRESSION_BUDGET');
-      for(const expression of expressions)await this.cel.value(expression.cel,clone(s.variables),{__inputs:message.entry?.inputs??{},__event:message.entry?.event??{}});
+      await Promise.all(expressions.map(expression=>this.cel.value(expression.cel,clone(s.variables),{__inputs:message.entry?.inputs??{},__event:message.entry?.event??{}})));
       this.reset();
       this.retryTurnId=retryOfTurnId;
       const now=Date.now(),ret=this.bundle.policy.retention;
@@ -1099,6 +1134,7 @@ export class Runtime {
         if(this.bundle.policy.variables.refund_confirmed)this.write(s,'refund_confirmed',false,'worker',counter);
       }
       turn.phases.phase1_intercept.workerMutations=counter.map(m=>({target:m.variable,newValue:m.newValue,logicUsed:'worker-phase1'}));
+      this.prewarmSfToken(s);
       await this.save(s,owner);
       this.begin(s,message,turn);
       return await this.executeUser(s,owner,message,turn);

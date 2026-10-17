@@ -13,8 +13,10 @@ import {
   readBounded, requireAuth, runMessage, verifyWebhook,
 } from './gateway-core.ts';
 import { SessionRoom } from './session-room.ts';
+import { purgeOldWebhookEvents } from './gateway-retention.ts';
 
 export { SessionRoom };
+export { AgentTurnBroker } from './proxy-turn.ts';
 
 const withSecurity = (response: Response) => {
   const headers = new Headers(response.headers);
@@ -245,5 +247,15 @@ export default {
     ctx.waitUntil(enqueueCronChannels(env).then((count) => {
       if (count) console.log(JSON.stringify({ level: 'info', event: 'gateway_cron_enqueued', channels: count }));
     }));
+    // F15 retention: best-effort batch purge piggybacked on the cron tick.
+    // Isolated so a purge failure never breaks channel enqueue.
+    try {
+      const purged = await purgeOldWebhookEvents(env.STATE);
+      if (purged.events > 0) {
+        console.log(JSON.stringify({ level: 'info', event: 'gateway_retention_purged', rows: purged.events }));
+      }
+    } catch (e) {
+      console.log(JSON.stringify({ level: 'error', event: 'gateway_retention_failed', error: (e as Error).message }));
+    }
   },
 } satisfies ExportedHandler<Env, GatewayQueueMessage>;

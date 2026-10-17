@@ -38,6 +38,16 @@ test('fuseInference defaults off (legacy) and accepts an explicit boolean',()=>{
   const persistedWithoutFlag={laya:false,routingRules:'',inputPii:true,inputToxicity:true,outputPii:true,outputToxicity:true};
   expect(integrationSettings({},persistedWithoutFlag as any).fuseInference).toBe(false);
 });
+test('trustFastNer defaults on and accepts an explicit boolean',()=>{
+  expect(defaultIntegrations.trustFastNer).toBe(true);
+  expect(integrationSettings({trustFastNer:true}).trustFastNer).toBe(true);
+  expect(integrationSettings({trustFastNer:false}).trustFastNer).toBe(false);
+  for(const input of [{trustFastNer:'true'},{trustFastNer:1},{trustFastNer:null}]) {
+    expect(()=>integrationSettings(input)).toThrow('INTEGRATIONS_INVALID');
+  }
+  const persistedWithoutFlag={laya:false,routingRules:'',inputPii:true,inputToxicity:true,outputPii:true,outputToxicity:true,fuseInference:false,trustAllowDegraded:false};
+  expect(integrationSettings({},persistedWithoutFlag as any).trustFastNer).toBe(true);
+});
 test('trustAllowDegraded defaults off (fail closed) and accepts an explicit boolean',()=>{
   expect(defaultIntegrations.trustAllowDegraded).toBe(false);
   expect(legacyIntegrations.trustAllowDegraded).toBe(false);

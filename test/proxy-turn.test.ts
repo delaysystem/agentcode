@@ -1,0 +1,473 @@
+import { Database } from 'bun:sqlite';
+import { beforeEach, describe, expect, test } from 'bun:test';
+import { readFileSync } from 'node:fs';
+import { join } from 'node:path';
+// Envelopes are signed with the REAL proxy signer: every guard accept proves
+// byte-compatibility with what tubot-sf-proxy sends in production.
+import { signAgentRpcArgs } from '../../tubot-sf-proxy/src/agent-sign.ts';
+import { HttpError, httpError } from '../src/gateway-env.ts';
+import type { GatewayEnv, PanelIdentity } from '../src/gateway-env.ts';
+import {
+  AGENT_RPC_CALLER_ID, AgentTurnBroker, PROXY_CONVERSATION_CHANNEL_PREFIX,
+  PROXY_TURN_IDEMPOTENCY_ENDPOINT, PROXY_TURN_SERVICE_USER, PROXY_TURN_TEXT_MAX,
+  agentRpcKeys, agentTurnHandler, parseProxyTurnInput, proxyTurn,
+  shapeProxyTurnResult, verifyAgentEnvelope, wireToProxyInput,
+  type ProxyTurnDeps,
+} from '../src/proxy-turn.ts';
+
+const KEY = 'test-proxy-agent-key-0123456789abcdef';
+const NEXT_KEY = 'test-proxy-agent-next-0123456789abcdef';
+const ORG_A = '00Dxx0000000001EAE';
+const ORG_B = '00Dxx0000000002EAE';
+const CHANNEL = '0Mjxx0000000001EAE';
+const TEAM = 'team-test';
+const AGENT = 'Coral Cloud Employee Agent';
+
+const scopeOf = (over: Record<string, unknown> = {}) => ({
+  teamId: TEAM, orgId: ORG_A, channelId: CHANNEL, agentName: AGENT, ...over,
+});
+const turnOf = (over: Record<string, unknown> = {}) => ({
+  conversationId: 'conv-1', text: 'hello there', requestKey: 'rk-1', messageId: 'm-1', ...over,
+});
+
+// Real SQLite (bun:sqlite) behind a minimal D1-compatible shim, with the real
+// gateway DDL applied: pin + idempotency SQL runs verbatim.
+function makeD1() {
+  const sqlite = new Database(':memory:');
+  sqlite.exec(readFileSync(join(import.meta.dir, '../migrations/0009_gateway.sql'), 'utf8'));
+  const db = {
+    prepare(sql: string) {
+      return {
+        bind(...params: unknown[]) {
+          const stmt = sqlite.prepare(sql);
+          return {
+            all: async <T,>() => ({ results: (stmt.all(...params) as T[]) ?? [] }),
+            first: async <T,>() => ((stmt.get(...params) as T | undefined) ?? null),
+            run: async () => {
+              const info = stmt.run(...params);
+              return { success: true, meta: { changes: Number(info.changes) } };
+            },
+          };
+        },
+      };
+    },
+  } as unknown as D1Database;
+  return { db, sqlite };
+}
+
+const makeEnv = (over: Record<string, unknown> = {}) => ({
+  STATE: makeD1().db, PROXY_AGENT_CALLER_KEY: KEY, ...over,
+} as unknown as GatewayEnv);
+
+const IDENTITY: PanelIdentity = { userId: 'u1', email: '', name: '', teamId: TEAM, teamName: '' };
+
+const okView = (text: string) => ({
+  sessionStatus: 'ACTIVE', turn: { turnOutput: { conversationalText: text } },
+});
+
+/** Fake session machinery: records calls, backs sessions in-memory. */
+function makeDeps(runImpl?: (session: any, message: any) => unknown) {
+  const calls: Array<[string, ...unknown[]]> = [];
+  const sessions = new Map<string, { id: string; workerSession: string }>();
+  const deps: ProxyTurnDeps = {
+    createSession: async (_env, _id, input) => {
+      calls.push(['create', input]);
+      const id = crypto.randomUUID();
+      const workerSession = 'worker-' + id;
+      sessions.set(id, { id, workerSession });
+      return { id, sessionId: workerSession };
+    },
+    getGatewaySession: async (_env, _id, id: string) => {
+      calls.push(['get', id]);
+      const found = sessions.get(id);
+      if (!found) throw httpError(404, 'SESSION_NOT_FOUND');
+      return found;
+    },
+    runMessage: async (_env, _id, session, message) => {
+      calls.push(['run', session.id, message]);
+      return runImpl ? runImpl(session, message) : okView('reply:' + message.text);
+    },
+  };
+  return { calls, sessions, deps };
+}
+
+const errorOf = async (run: () => Promise<unknown>) => {
+  try {
+    await run();
+  } catch (e) {
+    if (e instanceof HttpError) return { status: e.status, code: e.message };
+    if (e instanceof Error) return { status: -1, code: e.message };
+    throw e;
+  }
+  throw new Error('expected throw, got success');
+};
+
+const nowSec = () => Math.floor(Date.now() / 1000);
+
+describe('agent RPC guard (verifyAgentEnvelope)', () => {
+  test('accepts an envelope from the real proxy signer', async () => {
+    const scope = scopeOf();
+    const turn = turnOf();
+    const signed = await signAgentRpcArgs(KEY, ORG_A, 'agentTurn', [scope, turn]);
+    expect(signed.caller).toBe(AGENT_RPC_CALLER_ID);
+    await expect(verifyAgentEnvelope([KEY], 'agentTurn', [scope, turn], signed)).resolves.toEqual({ org: ORG_A });
+  });
+
+  test('accepts via the _NEXT rotation key', async () => {
+    const scope = scopeOf();
+    const turn = turnOf();
+    const signed = await signAgentRpcArgs(NEXT_KEY, ORG_A, 'agentTurn', [scope, turn]);
+    await expect(verifyAgentEnvelope([KEY, NEXT_KEY], 'agentTurn', [scope, turn], signed)).resolves.toEqual({ org: ORG_A });
+  });
+
+  test('rejects a wrong caller id', async () => {
+    const scope = scopeOf();
+    const turn = turnOf();
+    const signed = { ...(await signAgentRpcArgs(KEY, ORG_A, 'agentTurn', [scope, turn])), caller: 'proxy' };
+    expect(await errorOf(() => verifyAgentEnvelope([KEY], 'agentTurn', [scope, turn], signed)))
+      .toEqual({ status: 401, code: 'rpc_unauthorized' });
+  });
+
+  test('rejects when envelope.org is not bound to the scope arg', async () => {
+    // Signature is valid over these exact args; only the org binding is off.
+    const scope = scopeOf({ orgId: ORG_B });
+    const turn = turnOf();
+    const signed = await signAgentRpcArgs(KEY, ORG_A, 'agentTurn', [scope, turn]);
+    expect(await errorOf(() => verifyAgentEnvelope([KEY], 'agentTurn', [scope, turn], signed)))
+      .toEqual({ status: 401, code: 'rpc_unauthorized' });
+  });
+
+  test('rejects a stale timestamp and a malformed org', async () => {
+    const scope = scopeOf();
+    const turn = turnOf();
+    const stale = await signAgentRpcArgs(KEY, ORG_A, 'agentTurn', [scope, turn], {
+      timestamp: String(nowSec() - 61), nonce: 'abcdefghijklmnopqrstuvwx',
+    });
+    expect(await errorOf(() => verifyAgentEnvelope([KEY], 'agentTurn', [scope, turn], stale)))
+      .toEqual({ status: 401, code: 'rpc_unauthorized' });
+    const badOrg = await signAgentRpcArgs(KEY, ORG_A, 'agentTurn', [scope, turn]);
+    (badOrg as { org: string }).org = 'not-an-org';
+    expect(await errorOf(() => verifyAgentEnvelope([KEY], 'agentTurn', [scope, turn], badOrg)))
+      .toEqual({ status: 401, code: 'rpc_unauthorized' });
+  });
+
+  test('rejects a malformed nonce, signature, method and envelope shape', async () => {
+    const scope = scopeOf();
+    const turn = turnOf();
+    const good = await signAgentRpcArgs(KEY, ORG_A, 'agentTurn', [scope, turn]);
+    const badNonce = { ...good, nonce: 'too-short' };
+    expect(await errorOf(() => verifyAgentEnvelope([KEY], 'agentTurn', [scope, turn], badNonce)))
+      .toEqual({ status: 401, code: 'rpc_unauthorized' });
+    const badSig = { ...good, signature: good.signature.slice(0, -2) + (good.signature.endsWith('AA') ? 'BB' : 'AA') };
+    expect(await errorOf(() => verifyAgentEnvelope([KEY], 'agentTurn', [scope, turn], badSig)))
+      .toEqual({ status: 401, code: 'rpc_unauthorized' });
+    // Same envelope verified under another method name must fail.
+    expect(await errorOf(() => verifyAgentEnvelope([KEY], 'other', [scope, turn], good)))
+      .toEqual({ status: 401, code: 'rpc_unauthorized' });
+    for (const envelope of [null, undefined, 'x', 42, {}]) {
+      expect(await errorOf(() => verifyAgentEnvelope([KEY], 'agentTurn', [scope, turn], envelope)))
+        .toEqual({ status: 401, code: 'rpc_unauthorized' });
+    }
+  });
+
+  test('skips short keys; agentRpcKeys throws 503 when unconfigured', async () => {
+    const scope = scopeOf();
+    const turn = turnOf();
+    const signed = await signAgentRpcArgs(KEY, ORG_A, 'agentTurn', [scope, turn]);
+    expect(await errorOf(() => verifyAgentEnvelope(['short'], 'agentTurn', [scope, turn], signed)))
+      .toEqual({ status: 401, code: 'rpc_unauthorized' });
+    expect(() => agentRpcKeys({} as GatewayEnv)).toThrow('PROXY_AGENT_NOT_CONFIGURED');
+    try {
+      agentRpcKeys({} as GatewayEnv);
+      throw new Error('expected throw');
+    } catch (e) {
+      expect(e).toBeInstanceOf(HttpError);
+      expect((e as HttpError).status).toBe(503);
+    }
+    expect(agentRpcKeys({ PROXY_AGENT_CALLER_KEY: 'short', PROXY_AGENT_CALLER_KEY_NEXT: NEXT_KEY } as unknown as GatewayEnv))
+      .toEqual([NEXT_KEY]);
+  });
+});
+
+describe('wire mapping and input validation', () => {
+  test('maps scope+turn onto a normalized input (agent rides the scope)', () => {
+    const input = wireToProxyInput(scopeOf(), turnOf());
+    expect(input).toEqual({
+      teamId: TEAM, org: ORG_A, agent: AGENT, channel: CHANNEL,
+      conversationId: 'conv-1', message: 'hello there', messageId: 'm-1', requestKey: 'rk-1',
+    });
+  });
+
+  test('accepts turn echoes that match the scope, rejects ones that do not', () => {
+    const matched = wireToProxyInput(scopeOf(), turnOf({ orgId: ORG_A, channelId: CHANNEL }));
+    expect(matched.org).toBe(ORG_A);
+    expect(matched.channel).toBe(CHANNEL);
+    expect(() => wireToProxyInput(scopeOf(), turnOf({ orgId: ORG_B }))).toThrow('PROXY_CHANNEL_INVALID');
+    expect(() => wireToProxyInput(scopeOf(), turnOf({ channelId: '0Mjxx0000000002EAE' }))).toThrow('PROXY_CHANNEL_INVALID');
+    expect(() => wireToProxyInput(null, turnOf())).toThrow('PROXY_TURN_INVALID');
+  });
+
+  test('missing agent name fails closed (sfAuth path needs a selector)', () => {
+    expect(() => wireToProxyInput(scopeOf({ agentName: undefined }), turnOf())).toThrow('SF_AGENT_REQUIRED');
+    expect(() => wireToProxyInput(scopeOf({ agentName: '  ' }), turnOf())).toThrow('SF_AGENT_REQUIRED');
+  });
+
+  test('sfAuth-vs-script conflict is rejected before either resolves', () => {
+    const both = {
+      teamId: TEAM, org: ORG_A, agent: AGENT, agentScript: 'some/script',
+      channel: CHANNEL, conversationId: 'c', message: 'hi', requestKey: 'r',
+    };
+    expect(() => parseProxyTurnInput(both)).toThrow('SF_AUTH_SOURCE_CONFLICT');
+  });
+
+  test('local script ref passes through as the alternate selector', () => {
+    const input = parseProxyTurnInput({
+      teamId: TEAM, org: ORG_A, agentScript: 'some/script',
+      channel: CHANNEL, conversationId: 'c', message: 'hi', requestKey: 'r',
+    });
+    expect(input.agentScript).toBe('some/script');
+    expect(input.agent).toBeUndefined();
+  });
+
+  test('scope, channel, org and text bounds are enforced', () => {
+    const base = {
+      teamId: TEAM, org: ORG_A, agent: AGENT,
+      channel: CHANNEL, conversationId: 'c', message: 'hi', requestKey: 'r',
+    };
+    expect(() => parseProxyTurnInput({ ...base, teamId: 'bad team!' })).toThrow('PROXY_SCOPE_INVALID');
+    expect(() => parseProxyTurnInput({ ...base, channel: 'not-a-channel' })).toThrow('PROXY_CHANNEL_INVALID');
+    expect(() => parseProxyTurnInput({ ...base, org: 'bogus' })).toThrow('SF_AUTH_SELECTOR_INVALID');
+    expect(() => parseProxyTurnInput({ ...base, message: '' })).toThrow('PROXY_TURN_INVALID');
+    expect(() => parseProxyTurnInput({ ...base, message: 'x'.repeat(PROXY_TURN_TEXT_MAX + 1) })).toThrow('PROXY_TURN_INVALID');
+    expect(() => parseProxyTurnInput({ ...base, requestKey: '' })).toThrow('PROXY_TURN_INVALID');
+    expect(() => parseProxyTurnInput({ ...base, conversationId: '' })).toThrow('PROXY_TURN_INVALID');
+    expect(() => parseProxyTurnInput({ ...base, agent: 'x'.repeat(161) })).toThrow('SF_AUTH_SELECTOR_INVALID');
+    expect(() => parseProxyTurnInput('nope')).toThrow('PROXY_TURN_INVALID');
+  });
+});
+
+describe('result shaping (LAYA handoff surfacing)', () => {
+  const meta = { agentMs: 12, sessionId: 'sess-1' };
+  test('plain turn: reply text, no handoff', () => {
+    expect(shapeProxyTurnResult(okView('hi back'), meta)).toEqual({
+      reply: 'hi back', handoff: false, spans: { agentMs: 12 }, sessionId: 'sess-1',
+    });
+  });
+  test('HANDOFF_PAUSED session status escalates', () => {
+    expect(shapeProxyTurnResult({ ...okView('bye'), sessionStatus: 'HANDOFF_PAUSED' }, meta).handoff).toBe(true);
+  });
+  test('handoff record in the turn output escalates', () => {
+    const view = { sessionStatus: 'ACTIVE', turn: { turnOutput: { conversationalText: 'x', handoff: { reason: 'user asked' } } } };
+    expect(shapeProxyTurnResult(view, meta).handoff).toBe(true);
+  });
+  test('laya-generated text escalates', () => {
+    const view = {
+      sessionStatus: 'ACTIVE',
+      turn: { turnOutput: { conversationalText: 'x', conversationalTextGenerator: 'laya' } },
+    };
+    expect(shapeProxyTurnResult(view, meta).handoff).toBe(true);
+  });
+  test('missing text shapes to an empty reply', () => {
+    expect(shapeProxyTurnResult({ sessionStatus: 'ACTIVE', turn: { turnOutput: {} } }, meta).reply).toBe('');
+  });
+});
+
+describe('proxyTurn orchestration (pin + idempotency)', () => {
+  const inputOf = (over: Record<string, unknown> = {}) => ({
+    teamId: TEAM, org: ORG_A, agent: AGENT, channel: CHANNEL,
+    conversationId: 'conv-1', message: 'hello', messageId: 'm-1', requestKey: 'rk-1', ...over,
+  });
+  const pinRow = (env: GatewayEnv, subject: string) =>
+    env.STATE.prepare('SELECT gateway_session_id FROM gateway_conversations WHERE tenant = ? AND channel_id = ? AND subject = ?')
+      .bind(TEAM, PROXY_CONVERSATION_CHANNEL_PREFIX + CHANNEL, subject)
+      .first<{ gateway_session_id: string }>();
+
+  test('first turn creates via the sfAuth selector, pins the conversation, runs the message', async () => {
+    const env = makeEnv();
+    const { calls, deps } = makeDeps();
+    const result = await proxyTurn(env, IDENTITY, inputOf(), deps);
+    expect(result.reply).toBe('reply:hello');
+    expect(result.handoff).toBe(false);
+    expect(result.spans.agentMs).toBeGreaterThanOrEqual(0);
+    expect(result.sessionId).toBeTruthy();
+    const created = calls.filter(([k]) => k === 'create');
+    expect(created).toHaveLength(1);
+    expect(created[0][1]).toEqual({
+      sfAuth: { org: ORG_A, agent: AGENT }, channel: CHANNEL, subject: 'conv-1', layaAuto: true,
+    });
+    // Pin row anchors (team, namespaced channel, conversation) -> session.
+    expect(await pinRow(env, 'conv-1')).toEqual({ gateway_session_id: result.sessionId });
+    const runs = calls.filter(([k]) => k === 'run');
+    expect(runs).toHaveLength(1);
+    expect(runs[0][1]).toBe(result.sessionId);
+    expect(runs[0][2]).toEqual({ id: 'm-1', text: 'hello' });
+    // Idempotency row stored under the RPC endpoint label.
+    const stored = await env.STATE.prepare('SELECT payload_hash, response FROM gateway_idempotency WHERE tenant = ? AND idem_key = ? AND endpoint = ?')
+      .bind(TEAM, 'requestKey:rk-1', PROXY_TURN_IDEMPOTENCY_ENDPOINT)
+      .first<{ payload_hash: string; response: string }>();
+    expect(stored).toBeTruthy();
+    expect(JSON.parse(stored!.response)).toEqual(result);
+  });
+
+  test('second turn on the same conversation resumes the pinned session', async () => {
+    const env = makeEnv();
+    const { calls, deps } = makeDeps();
+    const first = await proxyTurn(env, IDENTITY, inputOf(), deps);
+    const second = await proxyTurn(env, IDENTITY, inputOf({ message: 'again', messageId: 'm-2', requestKey: 'rk-2' }), deps);
+    expect(second.sessionId).toBe(first.sessionId);
+    expect(second.reply).toBe('reply:again');
+    expect(calls.filter(([k]) => k === 'create')).toHaveLength(1);
+    // One get per turn: create+get on the first, pin-resume get on the second.
+    expect(calls.filter(([k]) => k === 'get')).toHaveLength(2);
+    expect(calls.filter(([k]) => k === 'run')).toHaveLength(2);
+  });
+
+  test('a different conversation pins a different session', async () => {
+    const env = makeEnv();
+    const { deps } = makeDeps();
+    const a = await proxyTurn(env, IDENTITY, inputOf(), deps);
+    const b = await proxyTurn(env, IDENTITY, inputOf({ conversationId: 'conv-2', requestKey: 'rk-2' }), deps);
+    expect(b.sessionId).not.toBe(a.sessionId);
+    expect(await pinRow(env, 'conv-2')).toEqual({ gateway_session_id: b.sessionId });
+  });
+
+  test('requestKey replay returns the stored response without running again', async () => {
+    const env = makeEnv();
+    const { calls, deps } = makeDeps();
+    const first = await proxyTurn(env, IDENTITY, inputOf(), deps);
+    const replay = await proxyTurn(env, IDENTITY, inputOf(), deps);
+    expect(replay).toEqual(first);
+    expect(calls.filter(([k]) => k === 'run')).toHaveLength(1);
+  });
+
+  test('requestKey reuse with different content is rejected', async () => {
+    const env = makeEnv();
+    const { deps } = makeDeps();
+    await proxyTurn(env, IDENTITY, inputOf(), deps);
+    expect(await errorOf(() => proxyTurn(env, IDENTITY, inputOf({ message: 'changed' }), deps)))
+      .toEqual({ status: 400, code: 'IDEMPOTENCY_CONTENT_MISMATCH' });
+  });
+
+  test('pin pointing at a deleted session creates and re-pins', async () => {
+    const env = makeEnv();
+    const { calls, sessions, deps } = makeDeps();
+    const first = await proxyTurn(env, IDENTITY, inputOf(), deps);
+    sessions.delete(first.sessionId); // session gone server-side; pin row stays
+    const second = await proxyTurn(env, IDENTITY, inputOf({ requestKey: 'rk-2' }), deps);
+    expect(second.sessionId).not.toBe(first.sessionId);
+    expect(calls.filter(([k]) => k === 'create')).toHaveLength(2);
+    expect(await pinRow(env, 'conv-1')).toEqual({ gateway_session_id: second.sessionId });
+  });
+
+  test('recreatable pin failure (SESSION_EXPIRED) recreates once and retries', async () => {
+    const env = makeEnv();
+    let runs = 0;
+    const { calls, deps } = makeDeps(() => {
+      runs++;
+      if (runs === 2) throw new Error('SESSION_EXPIRED');
+      return okView('recovered');
+    });
+    const first = await proxyTurn(env, IDENTITY, inputOf(), deps);
+    const second = await proxyTurn(env, IDENTITY, inputOf({ requestKey: 'rk-2' }), deps);
+    expect(second.reply).toBe('recovered');
+    expect(second.sessionId).not.toBe(first.sessionId);
+    expect(calls.filter(([k]) => k === 'create')).toHaveLength(2);
+    expect(await pinRow(env, 'conv-1')).toEqual({ gateway_session_id: second.sessionId });
+  });
+
+  test('HANDOFF_PAUSED run failure is rethrown, never resurrected', async () => {
+    const env = makeEnv();
+    let runs = 0;
+    const { calls, deps } = makeDeps(() => {
+      runs++;
+      if (runs === 2) throw new Error('HANDOFF_PAUSED');
+      return okView('ok');
+    });
+    const first = await proxyTurn(env, IDENTITY, inputOf(), deps);
+    expect(await errorOf(() => proxyTurn(env, IDENTITY, inputOf({ requestKey: 'rk-2' }), deps)))
+      .toEqual({ status: -1, code: 'HANDOFF_PAUSED' });
+    expect(calls.filter(([k]) => k === 'create')).toHaveLength(1);
+    expect(await pinRow(env, 'conv-1')).toEqual({ gateway_session_id: first.sessionId });
+  });
+
+  test('fresh-session run failure is not retried', async () => {
+    const env = makeEnv();
+    const { calls, deps } = makeDeps(() => { throw new Error('SESSION_EXPIRED'); });
+    expect(await errorOf(() => proxyTurn(env, IDENTITY, inputOf(), deps)))
+      .toEqual({ status: -1, code: 'SESSION_EXPIRED' });
+    expect(calls.filter(([k]) => k === 'create')).toHaveLength(1);
+  });
+
+  test('agentScript input resolves through the local-script selector', async () => {
+    const env = makeEnv();
+    const { calls, deps } = makeDeps();
+    const { agent: _drop, ...rest } = inputOf();
+    await proxyTurn(env, IDENTITY, { ...rest, agentScript: 'some/script' }, deps);
+    expect(calls.filter(([k]) => k === 'create')[0][1]).toEqual({
+      agentScript: 'some/script', channel: CHANNEL, subject: 'conv-1', layaAuto: true,
+    });
+  });
+
+  test('handoff verdict on the run view surfaces on the result', async () => {
+    const env = makeEnv();
+    const { deps } = makeDeps(() => ({ ...okView('escalating'), sessionStatus: 'HANDOFF_PAUSED' }));
+    const result = await proxyTurn(env, IDENTITY, inputOf(), deps);
+    expect(result.handoff).toBe(true);
+    expect(result.reply).toBe('escalating');
+  });
+});
+
+describe('agentTurnHandler (guard-first RPC body)', () => {
+  test('valid signed turn runs through the pinned session as the service user', async () => {
+    const env = makeEnv();
+    const { calls, deps } = makeDeps();
+    const scope = scopeOf();
+    const turn = turnOf();
+    const signed = await signAgentRpcArgs(KEY, ORG_A, 'agentTurn', [scope, turn]);
+    const result = await agentTurnHandler(env, scope, turn, signed, deps);
+    expect(result.reply).toBe('reply:hello there');
+    const created = calls.filter(([k]) => k === 'create');
+    expect(created).toHaveLength(1);
+    expect(created[0][1]).toEqual({
+      sfAuth: { org: ORG_A, agent: AGENT }, channel: CHANNEL, subject: 'conv-1', layaAuto: true,
+    });
+    // Tenant scoping comes from the verified scope teamId.
+    const pin = await env.STATE.prepare('SELECT tenant FROM gateway_conversations WHERE subject = ?')
+      .bind('conv-1').first<{ tenant: string }>();
+    expect(pin).toEqual({ tenant: TEAM });
+    expect(PROXY_TURN_SERVICE_USER).toBe('sf-proxy-rpc');
+  });
+
+  test('guard runs first: a bad envelope never touches session machinery', async () => {
+    const env = makeEnv();
+    const { calls, deps } = makeDeps();
+    const scope = scopeOf();
+    const turn = turnOf();
+    const signed = await signAgentRpcArgs(KEY, ORG_A, 'agentTurn', [scope, turn]);
+    const tampered = { ...signed, signature: 'x' + signed.signature.slice(1) };
+    expect(await errorOf(() => agentTurnHandler(env, scope, turn, tampered, deps)))
+      .toEqual({ status: 401, code: 'rpc_unauthorized' });
+    expect(calls).toHaveLength(0);
+  });
+
+  test('handler rejects scope/turn mismatches after the guard passes', async () => {
+    const env = makeEnv();
+    const { calls, deps } = makeDeps();
+    const scope = scopeOf();
+    const turn = turnOf({ orgId: ORG_B });
+    const signed = await signAgentRpcArgs(KEY, ORG_A, 'agentTurn', [scope, turn]);
+    expect(await errorOf(() => agentTurnHandler(env, scope, turn, signed, deps)))
+      .toEqual({ status: 400, code: 'PROXY_CHANNEL_INVALID' });
+    expect(calls).toHaveLength(0);
+  });
+});
+
+describe('AgentTurnBroker entrypoint', () => {
+  test('exposes the agentTurn RPC method the proxy binding targets', () => {
+    expect(typeof AgentTurnBroker).toBe('function');
+    expect(typeof AgentTurnBroker.prototype.agentTurn).toBe('function');
+    // Instantiable off workerd via the fallback base (bun here).
+    const broker = new AgentTurnBroker({} as never, makeEnv() as never);
+    expect((broker as unknown as { env: unknown }).env).toBeTruthy();
+  });
+});

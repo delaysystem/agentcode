@@ -22,7 +22,7 @@ export interface Session {
   activationOutputsProvided?:boolean;
   integrations?:IntegrationSettings;
   piiMap?:{original:string;synthetic:string;type:string}[];
-  handoff?:{channel:string;pausedAt:number};
+  handoff?:{channel:string;pausedAt:number;reasoning?:string};
   // Needle disabled: activatedTools?:string[];
   timeZone?:string;
   inputForm?:{functionName:string;properties:string[];caption:string};

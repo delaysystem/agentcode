@@ -1,0 +1,361 @@
+// Agentcode LAYA escalate write path: on a handoff turn, resolve the live
+// Salesforce MessagingSession for the turn conversation and PATCH the
+// escalation fields. Credentials never live here: the caller scope resolves a
+// short-lived channel token through the SIGNED tubot-sf-auth RPC
+// (getTokenForChannel, caller 'agentcode'), then talks Salesforce REST
+// directly with that token. Every failure throws an explicit HttpError
+// (auth -> 401/403, missing linkage -> 404, upstream -> 502/503): there is no
+// mock or fallback success anywhere on this path.
+import { assertOrgId, signRpcArgs, type RpcSignedEnvelope } from '../cli/sf-auth-sign.ts';
+import { HttpError, httpError, type GatewayEnv, type PanelIdentity } from './gateway-env.ts';
+import { PROXY_CONVERSATION_CHANNEL_PREFIX } from './proxy-turn.ts';
+
+/** MessagingSession fields the handoff turn writes. Verified updateable in
+ * the connected orgs (see `sf sobject describe`); the tubot__-namespaced
+ * twins are a separate integration surface and are left untouched. */
+export const ESCALATE_FIELD_HUMAN = 'Escalate_To_Human__c';
+export const ESCALATE_FIELD_REASON = 'Escalation_Reason__c';
+export const ESCALATE_FIELD_QUEUE = 'varTargetQueueName__c';
+/** Salesforce string length on both escalation text fields. Queue names must
+ * match exactly (never truncated: a cut queue would misroute); reasons are
+ * prose and truncate. */
+export const ESCALATE_TEXT_MAX = 255;
+export const ESCALATE_RPC_TIMEOUT_MS = 30000;
+export const ESCALATE_SF_TIMEOUT_MS = 15000;
+
+export interface EscalateScope {
+  teamId: string;
+  orgId: string;
+  channelId: string;
+  conversationId: string;
+}
+
+export interface EscalateDecision {
+  /** Target queue, always from the agent (LAYA) decision. Never defaulted. */
+  queueName: string;
+  /** Escalation reason, from the decision reasoning when present. */
+  reason: string;
+}
+
+export interface EscalateResult {
+  sessionId: string;
+  queueName: string;
+}
+
+/** Wire shape of the TubotSfAuthEntrypoint token method (trailing signed
+ * envelope, same v2 per-org scheme as the snapshot methods). */
+export interface SfAuthTokenBinding {
+  getTokenForChannel(
+    channelId: string, options: { teamId: string; orgId: string }, signed: RpcSignedEnvelope,
+  ): Promise<{ accessToken: string; instanceUrl: string; expiresAt: number; orgId: string; teamId: string }>;
+}
+
+/* ------------------------------------------------------- lookup shapes
+ * Mirrors 1action-searcher/src/org-probe-inputs.ts: a proxy conversation id
+ * is the Salesforce ConversationIdentifier (guid); the MessagingSession row
+ * hangs off the resolved Conversation id. Inputs are regex-validated before
+ * interpolation, so the SOQL is injection-proof by construction. */
+
+const GUID_RE = /^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$/;
+const SF_ID_RE = /^[A-Za-z0-9]{15}(?:[A-Za-z0-9]{3})?$/;
+
+export const isConversationGuid = (v: unknown): v is string => typeof v === 'string' && GUID_RE.test(v);
+export const isSalesforceId = (v: unknown): v is string => typeof v === 'string' && SF_ID_RE.test(v);
+
+export function conversationResolveSoql(identifier: string): string {
+  if (!isConversationGuid(identifier)) throw httpError(400, 'ESCALATE_CONVERSATION_INVALID');
+  return `SELECT Id FROM Conversation WHERE ConversationIdentifier = '${identifier}' LIMIT 1`;
+}
+
+export function sessionResolveSoql(conversationId: string): string {
+  if (!isSalesforceId(conversationId)) throw httpError(400, 'ESCALATE_CONVERSATION_INVALID');
+  return `SELECT Id, SessionKey FROM MessagingSession WHERE ConversationId = '${conversationId}' LIMIT 1`;
+}
+
+export function parseResolveConversationId(body: unknown): string | null {
+  if (typeof body !== 'object' || body === null) return null;
+  const records = (body as { records?: unknown }).records;
+  if (!Array.isArray(records)) return null;
+  const id = (records.find((r) => typeof r === 'object' && r !== null) as { Id?: unknown } | undefined)?.Id;
+  return isSalesforceId(id) ? id : null;
+}
+
+export function parseResolveSession(body: unknown): { id: string; sessionKey: string | null } | null {
+  if (typeof body !== 'object' || body === null) return null;
+  const records = (body as { records?: unknown }).records;
+  if (!Array.isArray(records)) return null;
+  const row = records.find((r) => typeof r === 'object' && r !== null) as { Id?: unknown; SessionKey?: unknown } | undefined;
+  if (!row || !isSalesforceId(row.Id)) return null;
+  return { id: row.Id, sessionKey: typeof row.SessionKey === 'string' ? row.SessionKey : null };
+}
+
+/* ------------------------------------------------- decision extraction
+ * The queue comes ONLY from the handoff record the agent decision produced
+ * (LAYA verdict channel, threaded through Session.handoff). A handoff
+ * verdict without a usable record yields null: the caller must skip the
+ * write rather than invent a queue. */
+
+interface TurnView {
+  turn?: { turnOutput?: Record<string, unknown> | null } | null;
+}
+
+export function extractHandoffDecision(view: TurnView | null | undefined): EscalateDecision | null {
+  const handoff = view?.turn?.turnOutput?.handoff;
+  if (!handoff || typeof handoff !== 'object' || Array.isArray(handoff)) return null;
+  const channel = (handoff as { channel?: unknown }).channel;
+  if (typeof channel !== 'string' || !channel.trim() || channel.length > 256) return null;
+  const queueName = channel.trim();
+  const reasoning = (handoff as { reasoning?: unknown }).reasoning;
+  const reason = typeof reasoning === 'string' && reasoning.trim()
+    ? reasoning.trim().slice(0, ESCALATE_TEXT_MAX)
+    : `Escalated to ${queueName}`.slice(0, ESCALATE_TEXT_MAX);
+  return { queueName, reason };
+}
+
+/* ------------------------------------------------------------- sf-auth */
+
+function sfAuthTokenBinding(env: GatewayEnv): { binding: SfAuthTokenBinding; key: string } {
+  const binding = env.SF_AUTH as unknown as SfAuthTokenBinding | undefined;
+  const key = env.SF_AUTH_CALLER_KEY;
+  if (!binding || typeof binding.getTokenForChannel !== 'function'
+    || typeof key !== 'string' || key.length < 32) {
+    throw httpError(503, 'SF_AUTH_NOT_CONFIGURED');
+  }
+  return { binding, key };
+}
+
+/** Maps sf-auth RPC failures onto explicit statuses. Auth failures surface
+ * as 401/403; nothing here ever falls back to a fabricated token. */
+function mapRpcError(error: unknown): HttpError {
+  if (error instanceof HttpError) return error;
+  const message = error instanceof Error ? error.message : String(error);
+  if (message === 'SF_AUTH_RPC_TIMEOUT') return httpError(503, 'SF_AUTH_TIMEOUT');
+  if (message === 'rpc_caller_key_not_configured') return httpError(503, 'SF_AUTH_MISCONFIGURED');
+  if (message === 'rpc_org_not_configured') return httpError(400, 'SF_AUTH_SELECTOR_INVALID');
+  if (message.includes('rpc_unauthorized')) return httpError(401, 'ESCALATE_UNAUTHORIZED');
+  if (message.includes('rpc_caller_key')) return httpError(503, 'SF_AUTH_MISCONFIGURED');
+  if (message.includes('channel_not_found')) return httpError(403, 'ESCALATE_FORBIDDEN');
+  if (message.includes('invalid_request') || message.includes('invalid_channel_id')) return httpError(400, 'ESCALATE_SCOPE_INVALID');
+  return httpError(502, 'SF_AUTH_UPSTREAM_FAILED');
+}
+
+async function withTimeout<T>(operation: () => Promise<T>, timeoutMs: number): Promise<T> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  try {
+    return await Promise.race([operation(), new Promise<never>((_, reject) => {
+      timer = setTimeout(() => reject(new Error('SF_AUTH_RPC_TIMEOUT')), timeoutMs);
+    })]);
+  } finally { clearTimeout(timer); }
+}
+
+interface ResolvedConnection {
+  accessToken: string;
+  instanceUrl: string;
+}
+
+async function resolveConnection(env: GatewayEnv, scope: EscalateScope): Promise<ResolvedConnection> {
+  const { binding, key } = sfAuthTokenBinding(env);
+  let signed: RpcSignedEnvelope;
+  try {
+    signed = await signRpcArgs(key, scope.orgId, 'getTokenForChannel',
+      [scope.channelId, { teamId: scope.teamId, orgId: scope.orgId }]);
+  } catch (error) {
+    throw mapRpcError(error);
+  }
+  let token: { accessToken: string; instanceUrl: string; orgId: string; teamId: string };
+  try {
+    token = await withTimeout(
+      () => binding.getTokenForChannel(scope.channelId, { teamId: scope.teamId, orgId: scope.orgId }, signed),
+      ESCALATE_RPC_TIMEOUT_MS);
+  } catch (error) {
+    throw mapRpcError(error);
+  }
+  // Per-org scoping, enforced locally: the minted token must authorize
+  // exactly the requested tenant. A mismatch fails closed (403).
+  if (!token || typeof token.accessToken !== 'string' || !token.accessToken
+    || token.orgId !== scope.orgId || token.teamId !== scope.teamId) {
+    throw httpError(403, 'ESCALATE_FORBIDDEN');
+  }
+  const instanceUrl = typeof token.instanceUrl === 'string' ? token.instanceUrl.replace(/\/+$/, '') : '';
+  let host = '';
+  try {
+    const parsed = new URL(instanceUrl);
+    if (parsed.protocol !== 'https:' || parsed.username || parsed.password) throw new Error('bad');
+    host = parsed.hostname;
+  } catch {
+    throw httpError(502, 'SF_AUTH_UPSTREAM_FAILED');
+  }
+  if (!['salesforce.com', 'force.com', 'salesforce.mil'].some((d) => host === d || host.endsWith(`.${d}`))) {
+    throw httpError(502, 'SF_AUTH_UPSTREAM_FAILED');
+  }
+  return { accessToken: token.accessToken, instanceUrl };
+}
+
+/* -------------------------------------------------------- salesforce rest */
+
+async function sfFetch(connection: ResolvedConnection, path: string, init?: RequestInit): Promise<Response> {
+  let response: Response;
+  try {
+    response = await fetch(connection.instanceUrl + path, {
+      ...init,
+      headers: {
+        Authorization: 'Bearer ' + connection.accessToken,
+        Accept: 'application/json',
+        ...(init?.headers ?? {}),
+      },
+      signal: AbortSignal.timeout(ESCALATE_SF_TIMEOUT_MS),
+    });
+  } catch {
+    throw httpError(503, 'SF_SALESFORCE_UNAVAILABLE');
+  }
+  return response;
+}
+
+/** API version is resolved live from the instance (newest advertised), never
+ * baked in. */
+async function discoverApiVersion(connection: ResolvedConnection): Promise<string> {
+  const response = await sfFetch(connection, '/services/data/');
+  if (!response.ok) throw httpError(502, 'SF_VERSION_DISCOVERY_FAILED');
+  const body = await response.json().catch(() => null);
+  if (!Array.isArray(body)) throw httpError(502, 'SF_VERSION_DISCOVERY_FAILED');
+  let best: [number, number] | null = null;
+  for (const entry of body) {
+    const version = (entry as { version?: unknown })?.version;
+    const match = typeof version === 'string' ? version.match(/^(\d+)\.(\d+)$/) : null;
+    if (!match) continue;
+    const pair: [number, number] = [Number(match[1]), Number(match[2])];
+    if (!best || pair[0] > best[0] || (pair[0] === best[0] && pair[1] > best[1])) best = pair;
+  }
+  if (!best) throw httpError(502, 'SF_VERSION_DISCOVERY_FAILED');
+  return `v${best[0]}.${best[1]}`;
+}
+
+async function sfQuery(connection: ResolvedConnection, version: string, soql: string): Promise<unknown> {
+  const response = await sfFetch(connection, `/services/data/${version}/query?q=${encodeURIComponent(soql)}`);
+  if (response.status === 401) throw httpError(401, 'SF_TOKEN_REJECTED');
+  if (response.status === 403) throw httpError(403, 'SF_ESCALATE_FORBIDDEN');
+  if (!response.ok) throw httpError(502, 'SF_QUERY_FAILED');
+  return response.json().catch(() => null);
+}
+
+function mapPatchStatus(status: number): never {
+  if (status === 401) throw httpError(401, 'SF_TOKEN_REJECTED');
+  if (status === 403) throw httpError(403, 'SF_ESCALATE_FORBIDDEN');
+  if (status === 404) throw httpError(404, 'ESCALATE_SESSION_NOT_FOUND');
+  if (status === 400) throw httpError(400, 'SF_ESCALATE_REJECTED');
+  throw httpError(502, 'SF_ESCALATE_FAILED');
+}
+
+/* -------------------------------------------------------------- write path */
+
+function validateScope(scope: EscalateScope): void {
+  try {
+    assertOrgId(scope.orgId);
+  } catch {
+    throw httpError(400, 'SF_AUTH_SELECTOR_INVALID');
+  }
+  if (typeof scope.teamId !== 'string' || !scope.teamId || scope.teamId.length > 128) {
+    throw httpError(400, 'ESCALATE_SCOPE_INVALID');
+  }
+  if (typeof scope.channelId !== 'string' || !scope.channelId || scope.channelId.length > 32) {
+    throw httpError(400, 'ESCALATE_SCOPE_INVALID');
+  }
+  if (!isConversationGuid(scope.conversationId) && !isSalesforceId(scope.conversationId)) {
+    throw httpError(400, 'ESCALATE_CONVERSATION_INVALID');
+  }
+}
+
+function validateDecision(decision: EscalateDecision): void {
+  if (typeof decision.queueName !== 'string' || !decision.queueName.trim()
+    || decision.queueName.length > ESCALATE_TEXT_MAX) {
+    // Queue names route work: over-length rejects rather than truncates.
+    throw httpError(400, 'HANDOFF_QUEUE_INVALID');
+  }
+  if (typeof decision.reason !== 'string' || !decision.reason.trim()
+    || decision.reason.length > ESCALATE_TEXT_MAX) {
+    throw httpError(400, 'HANDOFF_REASON_INVALID');
+  }
+}
+
+/** Resolves the live MessagingSession for the turn conversation and PATCHes
+ * the escalation fields. Single attempt, explicit errors, no fallback. */
+export async function escalateToHuman(env: GatewayEnv, scope: EscalateScope, decision: EscalateDecision): Promise<EscalateResult> {
+  validateScope(scope);
+  validateDecision(decision);
+  const connection = await resolveConnection(env, scope);
+  const version = await discoverApiVersion(connection);
+  const conversationId = isSalesforceId(scope.conversationId)
+    ? scope.conversationId
+    : parseResolveConversationId(await sfQuery(connection, version, conversationResolveSoql(scope.conversationId)));
+  if (!conversationId) throw httpError(404, 'ESCALATE_CONVERSATION_NOT_FOUND');
+  const resolved = parseResolveSession(await sfQuery(connection, version, sessionResolveSoql(conversationId)));
+  if (!resolved) throw httpError(404, 'ESCALATE_SESSION_NOT_FOUND');
+  const response = await sfFetch(connection, `/services/data/${version}/sobjects/MessagingSession/${resolved.id}`, {
+    method: 'PATCH',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      [ESCALATE_FIELD_HUMAN]: true,
+      [ESCALATE_FIELD_REASON]: decision.reason,
+      [ESCALATE_FIELD_QUEUE]: decision.queueName,
+    }),
+  });
+  if (response.status !== 200 && response.status !== 201 && response.status !== 204) {
+    await response.body?.cancel().catch(() => {});
+    console.log(JSON.stringify({ level: 'error', event: 'escalate_patch_failed', status: response.status, sessionId: resolved.id }));
+    mapPatchStatus(response.status);
+  }
+  await response.body?.cancel().catch(() => {});
+  return { sessionId: resolved.id, queueName: decision.queueName };
+}
+
+/* ------------------------------------------------- post-turn hook gating
+ * Sessions created by proxyTurn pin (team, namespaced channel, conversation)
+ * in gateway_conversations; that pin is the verified SF linkage. The hook
+ * fires only for pinned sessions whose script is sfAuth-sourced (the org
+ * rides the snapshot source id), so plain HTTP/curl sessions keep byte-
+ * identical behavior. */
+
+/** Parses the org from an sfAuth snapshot source id
+ * (`sf-auth/{org}/{agent}@{sha}`). Null for local corpus scripts. */
+export function parseSfAuthSourceOrg(agentScript: unknown): string | null {
+  if (typeof agentScript !== 'string') return null;
+  const org = agentScript.match(/^sf-auth\/([A-Za-z0-9]{15,18})\//)?.[1] ?? null;
+  if (!org) return null;
+  try {
+    return assertOrgId(org);
+  } catch {
+    return null;
+  }
+}
+
+export interface HookSession {
+  id: string;
+  agentScript: string;
+  context: { channel?: unknown; subject?: unknown };
+}
+
+/** Post-turn hook: when a proxy-linked session hands off with an agent
+ * queue decision, write the escalation fields. No-ops (no throw, no write)
+ * for non-handoff turns, unpinned sessions, and non-sfAuth scripts. A
+ * decision WITH a pin always attempts the write: write failures propagate
+ * so the turn fails closed instead of reporting a handoff Salesforce never
+ * recorded. */
+export async function maybeEscalateHandoffTurn(
+  env: GatewayEnv, identity: PanelIdentity, session: HookSession, view: TurnView | null | undefined,
+): Promise<void> {
+  const decision = extractHandoffDecision(view);
+  if (!decision) return;
+  const channel = session?.context?.channel;
+  const subject = session?.context?.subject;
+  if (typeof channel !== 'string' || !channel || typeof subject !== 'string' || !subject) return;
+  const pin = await env.STATE.prepare(
+    'SELECT gateway_session_id, subject FROM gateway_conversations WHERE tenant = ? AND channel_id = ? AND subject = ?',
+  ).bind(identity.teamId, PROXY_CONVERSATION_CHANNEL_PREFIX + channel, subject)
+    .first<{ gateway_session_id: string; subject: string }>();
+  if (!pin || pin.gateway_session_id !== session.id) return;
+  const org = parseSfAuthSourceOrg(session.agentScript);
+  if (!org) return;
+  await escalateToHuman(env, {
+    teamId: identity.teamId, orgId: org, channelId: channel, conversationId: pin.subject,
+  }, decision);
+}

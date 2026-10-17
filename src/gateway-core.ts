@@ -1,4 +1,4 @@
-import { defaultIntegrations, integrationSettings, type IntegrationSettings } from '../cli/integrations.ts';
+import { defaultIntegrations, integrationSettings, resolveCreateIntegrations, type IntegrationSettings } from '../cli/integrations.ts';
 // Shared gateway logic: panel auth, script compilation, sessions, stubs,
 // channels and webhook delivery. Transport adapters (HTTP, Queue, PartyKit
 // room) authenticate callers; everything here is tenant-scoped.
@@ -12,6 +12,7 @@ import { validateTimeZone } from '../cli/time-context.ts';
 import { evaluateCel, precompileCel } from '../../n-cel/src/index.ts';
 import { CEL_ENGINE_VERSION, PROMPT_FILES, SOURCES, FILES, type CorpusSource } from '../web/corpora.gen.ts';
 import { HttpError, httpError, type GatewayEnv, type PanelIdentity } from './gateway-env.ts';
+import { maybeEscalateHandoffTurn } from './escalate.ts';
 import { parseSfAuthSelector, sfSnapshotSource, signedAuthBinding, type SfAgentSummary, type SfAuthBinding } from '../cli/sf-auth.ts';
 import { assertOrgId } from '../cli/sf-auth-sign.ts';
 
@@ -318,6 +319,11 @@ export interface CreateSessionInput {
   sfAuth?: unknown;
   /** Explicit org for real-mode local-script sessions (sfAuth sessions use the selector org). */
   sfOrg?: unknown;
+  /** Auto-enable LAYA handoff when the compiled bundle carries routing rules.
+   * Proxy turns set this: Salesforce-linked sessions must be able to hand
+   * off (which PATCHes the MessagingSession row), while rule-less bundles
+   * keep legacy behavior. An explicit `integrations.laya` always wins. */
+  layaAuto?: boolean;
 }
 
 export async function createSession(env: GatewayEnv, identity: PanelIdentity, input: CreateSessionInput, scriptFromHeader?: string | null) {
@@ -355,7 +361,7 @@ export async function createSession(env: GatewayEnv, identity: PanelIdentity, in
     await cmd(env, 'prompt-preview', { bundle, timeZone: context.timeZone, variables });
   }
   const request = {
-    bundle, tenant: identity.teamId, context, integrations:integrationSettings(input.integrations??{},{...defaultIntegrations,routingRules:bundle.policy.handoffRoutingRules??''}),responseMode: 'turn',
+    bundle, tenant: identity.teamId, context, integrations:resolveCreateIntegrations(input.integrations, bundle.policy.handoffRoutingRules ?? '', input.layaAuto === true),responseMode: 'turn',
     actions: { mode: 'local-live', ...(bundle.policy.actionMode === 'console' ? { actionMode: 'console' } : bundle.policy.actionMode === 'real' ? { actionMode: 'real' } : {}) },
   };
   const result = await cmd(env, 'run', { ...request, resume: undefined, messages: [], ...(input.mockWait === true ? { mockWait: true } : {}) });
@@ -384,7 +390,12 @@ export async function runMessage(env: GatewayEnv, identity: PanelIdentity, sessi
     ...session.request, resume: session.workerSession,
     messages: [{ id, text: input.text, ...(entry ? { entry } : {}), ...(input.retryOf ? { retryOf: input.retryOf } : {}), ...(typeof input.callSaving === 'boolean' ? { callSaving: input.callSaving } : {}) }],
   });
-  return updateView(session, result);
+  const view = updateView(session, result);
+  // LAYA escalate write path: proxy-linked handoff turns PATCH the live
+  // MessagingSession row. No-op for non-handoff turns and unpinned sessions;
+  // write failures propagate so the turn fails closed.
+  await maybeEscalateHandoffTurn(env, identity, session, view);
+  return view;
 }
 
 export async function continueStub(env: GatewayEnv, identity: PanelIdentity, session: GatewaySession, input: { pendingId: unknown; output?: unknown }) {

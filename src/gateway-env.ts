@@ -7,6 +7,10 @@ export interface GatewaySecrets {
   STATE_ENCRYPTION_KEY?: string;
   /** tubot-sf-auth per-caller master key for the agentcode RPC identity (secret). */
   SF_AUTH_CALLER_KEY?: string;
+  /** Proxy->agentcode RPC master key: must equal the proxy worker's SF_AUTH_CALLER_KEY (secret). */
+  PROXY_AGENT_CALLER_KEY?: string;
+  /** Overlap key during proxy key rotation (secret). */
+  PROXY_AGENT_CALLER_KEY_NEXT?: string;
   /** 1action-searcher per-caller master key for the agentcode dispatch RPC identity (secret). */
   SEARCHER_CALLER_KEY?: string;
   /** Google AI Studio key used through the AI Gateway binding (secret). */

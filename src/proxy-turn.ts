@@ -1,0 +1,381 @@
+// Proxy turn entrypoint (wiring step 3): service-binding RPC handler for
+// tubot-sf-proxy agent turns. Script resolution goes through the EXISTING
+// sfAuth describe-source/snapshot path (createSession), turns run through the
+// EXISTING runMessage machinery, and the result reuses the EXISTING LAYA
+// handoff verdict. This module holds no turn semantics of its own: no new
+// resolution logic, no model path, no trust wrapper changes.
+//
+// Wire contract (frozen on the proxy side, see
+// tubot-sf-proxy/src/contracts.ts + agent-sign.ts):
+//   agentTurn(scope, turn, signed) -> { reply, handoff, spans: { agentMs } }
+// Scope carries { teamId, orgId, channelId, agentName? } (the registration
+// config, signed), turn carries { conversationId, text, requestKey,
+// messageId?, channelId?, orgId? }. The trailing envelope is a per-org v2
+// signature under caller id 'proxy-agent', verified FIRST like every other
+// cross-worker RPC guard.
+import { hash } from '../cli/common.ts';
+import { assertOrgId, stableJson } from '../cli/sf-auth-sign.ts';
+import { HttpError, httpError, type GatewayEnv, type PanelIdentity } from './gateway-env.ts';
+import type { CreateSessionInput, GatewaySession } from './gateway-core.ts';
+
+/** Caller id the proxy signs proxy->agentcode RPC with. Distinct from the
+ * SF_BROKER caller id so per-org keys and envelopes never cross services. */
+export const AGENT_RPC_CALLER_ID = 'proxy-agent' as const;
+/** Idempotency endpoint label for proxy turns (existing table, RPC namespace). */
+export const PROXY_TURN_IDEMPOTENCY_ENDPOINT = 'RPC agentTurn';
+/** gateway_conversations.channel_id namespace for proxy pins. Webhook channels
+ * store UUIDs there; this prefix can never collide with one. The subject
+ * column holds the Salesforce conversation id (the stable pin anchor). */
+export const PROXY_CONVERSATION_CHANNEL_PREFIX = 'sf-proxy:';
+/** Visitor text bound, mirrored from the proxy contract (AGENT_TEXT_MAX). */
+export const PROXY_TURN_TEXT_MAX = 4096;
+
+const TIMESTAMP_RE = /^\d{10}$/;
+const NONCE_RE = /^[A-Za-z0-9_-]{24}$/;
+const CHANNEL_RE = /^0Mj[A-Za-z0-9]{12}(?:[A-Za-z0-9]{3})?$/;
+const TEAM_RE = /^[A-Za-z0-9_-]{1,128}$/;
+const TIMESTAMP_SKEW_SECONDS = 60;
+const MIN_KEY_LENGTH = 32;
+const ORG_KDF_SALT = 'tubot-rpc-org-v1';
+/** /run failures that mean "the pin is unusable": recreate once with a new
+ * session instead of wedging the conversation forever. HANDOFF_PAUSED is
+ * deliberately absent: a handed-off conversation must keep rejecting turns
+ * so humans keep it, never silently resurrect agent replies. */
+const RECREATABLE_PIN_FAILURES = new Set(['SESSION_NOT_FOUND', 'SESSION_EXPIRED', 'SESSION_BUNDLE_PIN_MISMATCH']);
+
+export interface AgentRpcSignedEnvelope {
+  caller: string;
+  org?: string;
+  timestamp: string;
+  nonce: string;
+  signature: string;
+}
+
+export interface ProxyAgentScope {
+  teamId: string;
+  orgId: string;
+  channelId: string;
+  agentName?: unknown;
+}
+
+export interface ProxyAgentTurn {
+  conversationId: string;
+  text: string;
+  requestKey: string;
+  messageId?: string;
+  channelId?: string;
+  orgId?: string;
+}
+
+export interface ProxyTurnResult {
+  reply: string;
+  handoff: boolean;
+  spans: { agentMs: number };
+  /** Gateway session id backing this conversation (created on first turn).
+   * The proxy drops unknown fields; this is for step-4/tests/operators. */
+  sessionId: string;
+}
+
+export interface ProxyTurnInput {
+  teamId: string;
+  org: string;
+  /** Snapshot agent name (sfAuth path). Exactly one of agent/agentScript. */
+  agent?: string;
+  /** Local corpus script ref (same path as gateway createSession). */
+  agentScript?: string;
+  channel: string;
+  conversationId: string;
+  message: string;
+  messageId?: string;
+  requestKey: string;
+}
+
+/** Gateway-core session machinery, injected so unit tests can prove the
+ * pinning branches without D1/compile/model. Production passes the real
+ * createSession/getGatewaySession/runMessage. */
+export interface ProxyTurnDeps {
+  createSession(env: GatewayEnv, identity: PanelIdentity, input: CreateSessionInput): Promise<any>;
+  getGatewaySession(env: GatewayEnv, identity: PanelIdentity, id: string): Promise<any>;
+  runMessage(env: GatewayEnv, identity: PanelIdentity, session: any, input: any): Promise<any>;
+}
+
+/* ------------------------------------------------- envelope verification */
+
+function equalHash(a: string, b: string): boolean {
+  if (a.length !== b.length) return false;
+  let difference = 0;
+  for (let i = 0; i < a.length; i++) difference |= a.charCodeAt(i) ^ b.charCodeAt(i);
+  return difference === 0;
+}
+
+async function sha256Hex(data: string): Promise<string> {
+  const digest = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(data));
+  return [...new Uint8Array(digest)].map((b) => b.toString(16).padStart(2, '0')).join('');
+}
+
+async function hmacBase64url(keyBytes: Uint8Array, data: string): Promise<string> {
+  const key = await crypto.subtle.importKey('raw', new Uint8Array(keyBytes), { name: 'HMAC', hash: 'SHA-256' }, false, ['sign']);
+  const raw = new Uint8Array(await crypto.subtle.sign('HMAC', key, new TextEncoder().encode(data)));
+  let text = '';
+  for (const b of raw) text += String.fromCharCode(b);
+  return btoa(text).replaceAll('+', '-').replaceAll('/', '_').replaceAll('=', '');
+}
+
+/** Per-org HMAC key: HKDF-SHA256(masterKey, "tubot-rpc-org-v1",
+ * "proxy-agent\\n" + orgId). Frozen scheme; do not drift. */
+async function deriveAgentOrgKey(masterKey: string, orgId: string): Promise<Uint8Array> {
+  const ikm = await crypto.subtle.importKey('raw', new TextEncoder().encode(masterKey), 'HKDF', false, ['deriveBits']);
+  const bits = await crypto.subtle.deriveBits(
+    {
+      name: 'HKDF', hash: 'SHA-256', salt: new TextEncoder().encode(ORG_KDF_SALT),
+      info: new TextEncoder().encode(`${AGENT_RPC_CALLER_ID}\n${orgId}`),
+    },
+    ikm, 256);
+  return new Uint8Array(bits);
+}
+
+/** Usable master keys for the proxy-agent caller: current plus _NEXT rotation
+ * overlap. The value MUST equal the proxy worker's SF_AUTH_CALLER_KEY (the
+ * proxy signs this RPC with that key); the distinct caller id keeps derived
+ * org keys from crossing services. */
+export function agentRpcKeys(env: GatewayEnv): string[] {
+  const keys = [env.PROXY_AGENT_CALLER_KEY, env.PROXY_AGENT_CALLER_KEY_NEXT]
+    .filter((k): k is string => typeof k === 'string' && k.length >= MIN_KEY_LENGTH);
+  if (!keys.length) throw httpError(503, 'PROXY_AGENT_NOT_CONFIGURED');
+  return keys;
+}
+
+/** Guard entrypoint: runs FIRST in the RPC method. Verifies the per-org v2
+ * envelope (caller, org, ±60s timestamp, nonce format, HMAC over
+ * stableJson(businessArgs)) and binds envelope.org to the scope-first arg.
+ * No nonce table: the envelope signs the proxy requestKey, and turns are
+ * idempotent on it (see proxyTurn), so a replayed envelope can only replay
+ * the identical stored response, never a second turn. */
+export async function verifyAgentEnvelope(
+  masterKeys: string[], method: string, businessArgs: unknown[], envelope: unknown, nowSec = Math.floor(Date.now() / 1000),
+): Promise<{ org: string }> {
+  // Direct throws (not a never-closure): tsc narrows `env` nullability and
+  // definite assignment off explicit throw sites only.
+  const env = envelope as AgentRpcSignedEnvelope | null;
+  if (!env || typeof env !== 'object') throw httpError(401, 'rpc_unauthorized');
+  if (env.caller !== AGENT_RPC_CALLER_ID) throw httpError(401, 'rpc_unauthorized');
+  let org: string;
+  try {
+    org = assertOrgId(env.org);
+  } catch {
+    throw httpError(401, 'rpc_unauthorized');
+  }
+  if (typeof env.timestamp !== 'string' || !TIMESTAMP_RE.test(env.timestamp)
+    || Math.abs(nowSec - Number(env.timestamp)) > TIMESTAMP_SKEW_SECONDS) throw httpError(401, 'rpc_unauthorized');
+  if (typeof env.nonce !== 'string' || !NONCE_RE.test(env.nonce)) throw httpError(401, 'rpc_unauthorized');
+  if (typeof env.signature !== 'string' || !env.signature) throw httpError(401, 'rpc_unauthorized');
+  const canonical = `${AGENT_RPC_CALLER_ID}\n${org}\n${method}\n${env.timestamp}\n${env.nonce}\n${await sha256Hex(stableJson(businessArgs))}`;
+  for (const master of masterKeys) {
+    if (typeof master !== 'string' || master.length < MIN_KEY_LENGTH) continue;
+    const signature = await hmacBase64url(await deriveAgentOrgKey(master, org), canonical);
+    if (equalHash(signature, env.signature)) {
+      const scope = businessArgs[0] as Record<string, unknown> | null;
+      if (!scope || typeof scope !== 'object' || scope.orgId !== org) throw httpError(401, 'rpc_unauthorized');
+      return { org };
+    }
+  }
+  throw httpError(401, 'rpc_unauthorized');
+}
+
+/* ------------------------------------------------------------- validation */
+
+const isRecord = (v: unknown): v is Record<string, unknown> => !!v && typeof v === 'object' && !Array.isArray(v);
+
+/** Validates a normalized proxy-turn input, including the sfAuth-vs-script
+ * conflict rule (mirrors createSession: exactly one source selector). */
+export function parseProxyTurnInput(raw: unknown): ProxyTurnInput {
+  if (!isRecord(raw)) throw httpError(400, 'PROXY_TURN_INVALID');
+  if (typeof raw.teamId !== 'string' || !TEAM_RE.test(raw.teamId)) throw httpError(400, 'PROXY_SCOPE_INVALID');
+  let org: string;
+  try {
+    org = assertOrgId(raw.org);
+  } catch {
+    throw httpError(400, 'SF_AUTH_SELECTOR_INVALID');
+  }
+  if (typeof raw.channel !== 'string' || !CHANNEL_RE.test(raw.channel)) throw httpError(400, 'PROXY_CHANNEL_INVALID');
+  // Conflict rule first, exactly like createSession: both selectors present
+  // (non-nullish) is rejected before either is resolved.
+  if (raw.agent != null && raw.agentScript != null) throw httpError(400, 'SF_AUTH_SOURCE_CONFLICT');
+  let agent: string | undefined;
+  let agentScript: string | undefined;
+  if (raw.agentScript != null) {
+    if (typeof raw.agentScript !== 'string' || !raw.agentScript) throw httpError(400, 'AGENT_SCRIPT_INVALID');
+    agentScript = raw.agentScript;
+  } else {
+    if (raw.agent == null || (typeof raw.agent === 'string' && !raw.agent.trim())) throw httpError(400, 'SF_AGENT_REQUIRED');
+    if (typeof raw.agent !== 'string' || raw.agent.length > 160) throw httpError(400, 'SF_AUTH_SELECTOR_INVALID');
+    agent = raw.agent;
+  }
+  if (typeof raw.conversationId !== 'string' || !raw.conversationId.trim() || raw.conversationId.length > 256) {
+    throw httpError(400, 'PROXY_TURN_INVALID');
+  }
+  if (typeof raw.message !== 'string' || !raw.message.trim() || raw.message.length > PROXY_TURN_TEXT_MAX) {
+    throw httpError(400, 'PROXY_TURN_INVALID');
+  }
+  if (raw.messageId !== undefined && (typeof raw.messageId !== 'string' || !raw.messageId.trim() || raw.messageId.length > 256)) {
+    throw httpError(400, 'PROXY_TURN_INVALID');
+  }
+  if (typeof raw.requestKey !== 'string' || !raw.requestKey.trim() || raw.requestKey.length > 256) {
+    throw httpError(400, 'PROXY_TURN_INVALID');
+  }
+  return {
+    teamId: raw.teamId, org, ...(agent !== undefined ? { agent } : {}), ...(agentScript !== undefined ? { agentScript } : {}),
+    channel: raw.channel, conversationId: raw.conversationId, message: raw.message,
+    ...(typeof raw.messageId === 'string' ? { messageId: raw.messageId } : {}), requestKey: raw.requestKey,
+  };
+}
+
+/** Maps the signed proxy wire shape onto a normalized input. The agent name
+ * rides the scope (registration-bound on the proxy); a turn's echoed
+ * org/channel must be absent or exactly match the scope. */
+export function wireToProxyInput(scope: unknown, turn: unknown): ProxyTurnInput {
+  if (!isRecord(scope) || !isRecord(turn)) throw httpError(400, 'PROXY_TURN_INVALID');
+  if ((turn.orgId !== undefined && turn.orgId !== scope.orgId)
+    || (turn.channelId !== undefined && turn.channelId !== scope.channelId)) {
+    throw httpError(400, 'PROXY_CHANNEL_INVALID');
+  }
+  return parseProxyTurnInput({
+    teamId: scope.teamId, org: scope.orgId, agent: scope.agentName ?? undefined, channel: scope.channelId,
+    conversationId: turn.conversationId, message: turn.text, messageId: turn.messageId, requestKey: turn.requestKey,
+  });
+}
+
+/* ----------------------------------------------------------------- result */
+
+/** Shapes the runMessage view into the proxy result. handoff is the LAYA
+ * escalate_to_human verdict as materialized by the runtime: the turn output
+ * carries conversationalTextGenerator 'laya' plus the handoff record, and the
+ * session view flips to HANDOFF_PAUSED. A paused session rejects new turns,
+ * so a successful turn that reports a handoff escalated on THIS turn. */
+export function shapeProxyTurnResult(
+  view: { sessionStatus?: unknown; turn?: { turnOutput?: Record<string, unknown> | null } | null },
+  meta: { agentMs: number; sessionId: string },
+): ProxyTurnResult {
+  const output = view?.turn?.turnOutput ?? {};
+  const reply = typeof output.conversationalText === 'string' ? output.conversationalText : '';
+  const handoff = view?.sessionStatus === 'HANDOFF_PAUSED'
+    || output.handoff != null
+    || output.conversationalTextGenerator === 'laya';
+  return { reply, handoff, spans: { agentMs: meta.agentMs }, sessionId: meta.sessionId };
+}
+
+/* ---------------------------------------------------------- orchestration */
+
+const pinChannelKey = (channel: string) => PROXY_CONVERSATION_CHANNEL_PREFIX + channel;
+const idemKey = (requestKey: string) => 'requestKey:' + requestKey;
+const idemPayload = (input: ProxyTurnInput) => hash({ conversation: input.conversationId, text: input.message });
+
+/** Runs one proxy turn: resume the pinned session for the conversation (or
+ * create + pin a new one) and run the message through it. Sessions are
+ * created with the proxy channel label and the conversation id as subject,
+ * so identity binding stays stable across turns. */
+export async function proxyTurn(
+  env: GatewayEnv, identity: PanelIdentity, raw: unknown, deps: ProxyTurnDeps,
+): Promise<ProxyTurnResult> {
+  const input = parseProxyTurnInput(raw);
+  const started = Date.now();
+  const prior = await env.STATE.prepare(
+    'SELECT payload_hash, response FROM gateway_idempotency WHERE tenant = ? AND idem_key = ? AND endpoint = ?',
+  ).bind(identity.teamId, idemKey(input.requestKey), PROXY_TURN_IDEMPOTENCY_ENDPOINT)
+    .first<{ payload_hash: string; response: string }>();
+  if (prior) {
+    if (prior.payload_hash !== idemPayload(input)) throw httpError(400, 'IDEMPOTENCY_CONTENT_MISMATCH');
+    return JSON.parse(prior.response) as ProxyTurnResult;
+  }
+  const channelKey = pinChannelKey(input.channel);
+  const pin = await env.STATE.prepare(
+    'SELECT gateway_session_id FROM gateway_conversations WHERE tenant = ? AND channel_id = ? AND subject = ?',
+  ).bind(identity.teamId, channelKey, input.conversationId).first<{ gateway_session_id: string }>();
+  const createInput: CreateSessionInput = input.agentScript != null
+    ? { agentScript: input.agentScript, channel: input.channel, subject: input.conversationId, layaAuto: true }
+    : { sfAuth: { org: input.org, agent: input.agent as string }, channel: input.channel, subject: input.conversationId, layaAuto: true };
+  const createPinned = async (): Promise<GatewaySession> => {
+    const created = await deps.createSession(env, identity, createInput);
+    await env.STATE.prepare(
+      'INSERT OR REPLACE INTO gateway_conversations(tenant, channel_id, subject, gateway_session_id, worker_session, created, updated) VALUES(?,?,?,?,?,?,?)',
+    ).bind(identity.teamId, channelKey, input.conversationId, created.id, created.sessionId, Date.now(), Date.now()).run();
+    return deps.getGatewaySession(env, identity, created.id) as Promise<GatewaySession>;
+  };
+  let session: GatewaySession | null = null;
+  let pinned = false;
+  if (pin) {
+    pinned = true;
+    try {
+      session = await deps.getGatewaySession(env, identity, pin.gateway_session_id) as GatewaySession;
+    } catch (e) {
+      if (!(e instanceof HttpError) || e.status !== 404) throw e;
+    }
+  }
+  if (!session) {
+    session = await createPinned();
+    pinned = false;
+  }
+  const message = { ...(input.messageId ? { id: input.messageId } : {}), text: input.message };
+  let view;
+  try {
+    view = await deps.runMessage(env, identity, session, message);
+  } catch (e) {
+    const gone = !(e instanceof HttpError) && e instanceof Error && RECREATABLE_PIN_FAILURES.has(e.message);
+    if (!pinned || !gone) throw e;
+    session = await createPinned();
+    view = await deps.runMessage(env, identity, session, message);
+  }
+  const result = shapeProxyTurnResult(view, { agentMs: Date.now() - started, sessionId: session.id });
+  await env.STATE.prepare(
+    'INSERT OR IGNORE INTO gateway_idempotency(tenant, idem_key, endpoint, payload_hash, status, response, created) VALUES(?,?,?,?,?,?,?)',
+  ).bind(identity.teamId, idemKey(input.requestKey), PROXY_TURN_IDEMPOTENCY_ENDPOINT, idemPayload(input), 200, JSON.stringify(result), Date.now()).run();
+  return result;
+}
+
+/* ------------------------------------------------------- RPC service method */
+
+/** Stable service user recorded on proxy-created sessions. Tenant isolation
+ * is by teamId (from the verified scope) and the pin subject is the SF
+ * conversation id, so this user id never routes anything. */
+export const PROXY_TURN_SERVICE_USER = 'sf-proxy-rpc';
+
+/** The agentTurn RPC body minus transport: guard FIRST, then wire mapping,
+ * then the pinned turn. The WorkerEntrypoint method below is a thin shell
+ * over this so unit tests can inject fake session deps. */
+export async function agentTurnHandler(
+  env: GatewayEnv, scope: unknown, turn: unknown, signed: unknown, deps: ProxyTurnDeps,
+): Promise<ProxyTurnResult> {
+  await verifyAgentEnvelope(agentRpcKeys(env), 'agentTurn', [scope, turn], signed);
+  const input = wireToProxyInput(scope, turn);
+  const identity: PanelIdentity = {
+    userId: PROXY_TURN_SERVICE_USER, email: '', name: 'SF Proxy RPC', teamId: input.teamId, teamName: '',
+  };
+  return proxyTurn(env, identity, input, deps);
+}
+
+type EntrypointBase = new (...args: any[]) => { ctx: unknown; env: unknown };
+let WorkerEntrypointBase: EntrypointBase = class {
+  constructor(public ctx: unknown, public env: unknown) {}
+};
+try {
+  // @ts-ignore - cloudflare:workers resolves only under workerd/wrangler
+  const cf = await import('cloudflare:workers');
+  if (cf?.WorkerEntrypoint) WorkerEntrypointBase = cf.WorkerEntrypoint as unknown as EntrypointBase;
+} catch {
+  // Non-workerd runtimes (bun/vitest): plain base keeps module import light.
+}
+
+/** Service-binding entrypoint the proxy's AGENTCODE binding targets
+ * (entrypoint 'AgentTurnBroker'; see tubot-sf-proxy/wrangler.jsonc). Step 4
+ * re-exports this from the worker entry module (src/index.ts) so the running
+ * worker serves it. */
+export class AgentTurnBroker extends WorkerEntrypointBase {
+  async agentTurn(scope: unknown, turn: unknown, signed: unknown): Promise<ProxyTurnResult> {
+    // Lazy: gateway-core drags the compiler/corpora graph; unit tests import
+    // this module without it. Production always resolves the real machinery.
+    const core = await import('./gateway-core.ts');
+    return agentTurnHandler(this.env as GatewayEnv, scope, turn, signed, {
+      createSession: core.createSession, getGatewaySession: core.getGatewaySession, runMessage: core.runMessage,
+    });
+  }
+}
