@@ -38,6 +38,53 @@ export interface Session {
   traceCount?:number; ended?:boolean;
   traceOffset?:number;
 }
+/** Minimum gap between retention-cleanup attempts per isolate. The D1
+ * maintenance claim inside cleanup() already arbitrates globally (at most
+ * one GC batch per minute), but without this guard every command — every
+ * turn — still pays the claim UPSERT. Warm isolates skip it within the
+ * window; GC still runs at least once per minute per active isolate. Same
+ * pattern as the RPC nonce purge throttle in
+ * tubot-sf-auth/src/rpc-signing.ts. */
+const CLEANUP_ATTEMPT_INTERVAL_MS = 60_000;
+let lastCleanupAttemptMs = Number.NEGATIVE_INFINITY;
+
+/** Test isolation for the cleanup throttle. */
+export function __resetStoreCleanupThrottleForTests(): void {
+  lastCleanupAttemptMs = Number.NEGATIVE_INFINITY;
+}
+
+/** Owner -> acquire timestamp for the lease-refresh throttle in save().
+ * Module-level (per isolate): owners never leave the execution chain that
+ * acquired them, so a hit always means "this isolate acquired this lease
+ * recently". Unknown owners (unit-test fixtures, foreign holders) always
+ * refresh: when in doubt, extend. */
+const leaseAcquiredAt = new Map<string, number>();
+/** Minimum lease age before save() rewrites its expiry. Acquire grants 240s;
+ * refreshing only past 60s keeps >=180s headroom while skipping the UPDATE
+ * row on the clustered saves of a normal turn (pending+complete+steps+final).
+ * D1 bills rows written, so this is the cheapest per-turn cut available. */
+const LEASE_REFRESH_AFTER_MS = 60_000;
+/** Bound for the throttle map: crashed turns never release, so sweep stale
+ * entries once the map grows past this. */
+const LEASE_THROTTLE_MAP_MAX = 2000;
+
+/** (token(tenant),session) -> pending action names. The lease serializes
+ * intent writers, so the holder's own writes (applied on successful save
+ * below) keep this exact; foreign isolates scan on first use. Saves a full
+ * intent-table scan + per-row decrypt on every dispatch after the first. */
+const pendingIntentCache = new Map<string, Set<string>>();
+/** (token(tenant),subject) -> wrapped content-key ciphertext. Ciphertext is
+ * D1-equivalent (no plaintext widens isolate-wide); decryption stays
+ * per-request. Saves one SELECT per Store instance per subject (several per
+ * turn: registration, load, seal paths each build their own Store). */
+const wrappedKeyCache = new Map<string, string>();
+/** Test isolation for the module caches above (same precedent as the cleanup
+ * throttle reset). */
+export function __resetStoreCachesForTests(): void {
+  pendingIntentCache.clear();
+  wrappedKeyCache.clear();
+  leaseAcquiredAt.clear();
+}
 export function sessionView(s:Session,bundle?:Bundle) {
   const sessionStatus=s.handoff?'HANDOFF_PAUSED' as const:s.working?.awaiting?'AWAITING_STUB' as const:s.ended?'ENDED' as const:'OPEN' as const;
   const last=s.trace.at(-1);
@@ -56,13 +103,17 @@ export class Store {
   private async cryptoKey() { return this.key ??= await crypto.subtle.importKey('raw',Buffer.from(this.secret,'hex'),'AES-GCM',false,['encrypt','decrypt']); }
   private async subjectKey(tenant:string,subject:string,create=false):Promise<CryptoKey> {
     const reference=tenant+':'+subject;if(this.contentKeys.has(reference))return this.contentKeys.get(reference)!;
-    let row=await this.db.prepare('SELECT wrapped FROM content_keys WHERE tenant=? AND subject=?').bind(this.token(tenant),subject).first<any>();
+    const cacheKey=this.token(tenant)+':'+subject;
+    const cachedWrapped=wrappedKeyCache.get(cacheKey);
+    let row=cachedWrapped?{wrapped:cachedWrapped}:await this.db.prepare('SELECT wrapped FROM content_keys WHERE tenant=? AND subject=?').bind(this.token(tenant),subject).first<any>();
     if(!row && create) {
       const wrapped=await this.encrypt(tenant,'key:'+subject,Buffer.from(randomBytes(32)).toString('base64'),await this.cryptoKey());
       await this.db.prepare('INSERT INTO content_keys(tenant,subject,wrapped) VALUES(?,?,?) ON CONFLICT(tenant,subject) DO NOTHING').bind(this.token(tenant),subject,wrapped).run();
       row=await this.db.prepare('SELECT wrapped FROM content_keys WHERE tenant=? AND subject=?').bind(this.token(tenant),subject).first<any>();
     }
     assert(row,'SUBJECT_CONTENT_KEY_ERASED');
+    if(wrappedKeyCache.size>2000)wrappedKeyCache.clear();
+    wrappedKeyCache.set(cacheKey,row.wrapped);
     const raw=await this.decrypt(tenant,'key:'+subject,row.wrapped,await this.cryptoKey());
     const key=await crypto.subtle.importKey('raw',Buffer.from(raw,'base64'),'AES-GCM',false,['encrypt','decrypt']);this.contentKeys.set(reference,key);return key;
   }
@@ -102,6 +153,8 @@ export class Store {
     }
     statements.push(this.db.prepare('DELETE FROM subject_sessions WHERE tenant=? AND subject=?').bind(tenantRef,subjectRef));
     await this.db.batch(statements);this.contentKeys.delete(tenant+':'+subjectRef);
+    for(const row of sessions.results)pendingIntentCache.delete(tenantRef+':'+row.session);
+    wrappedKeyCache.delete(tenantRef+':'+subjectRef);
     return {erasedSessions:sessions.results.length,decisionTraceRetained:true};
     } finally {for(const lease of held)await this.release(tenant,lease.id,lease.owner);await this.release(tenant,scope,scopeOwner);}
   }
@@ -154,6 +207,8 @@ export class Store {
   async unregister(id:string) {await this.db.prepare('DELETE FROM session_registrations WHERE id=?').bind(id).run();}
   async cleanup() {
     const now=Date.now();
+    if(now>=lastCleanupAttemptMs && now-lastCleanupAttemptMs<CLEANUP_ATTEMPT_INTERVAL_MS)return;
+    lastCleanupAttemptMs=now;
     const claimed=await this.db.prepare('INSERT INTO maintenance(key,next) VALUES(?,?) ON CONFLICT(key) DO UPDATE SET next=excluded.next WHERE maintenance.next<=?').bind('retention',now+60000,now).run();
     if(!claimed.meta.changes)return;
     // Content-bearing state, dedup responses and intent arguments share the
@@ -187,9 +242,13 @@ export class Store {
     const owner=crypto.randomUUID(),now=Date.now();
     const result=await this.db.prepare('INSERT INTO leases(tenant,session,owner,expires) VALUES(?,?,?,?) ON CONFLICT(tenant,session) DO UPDATE SET owner=excluded.owner,expires=excluded.expires WHERE leases.expires<?')
       .bind(this.token(tenant),id,owner,now+240000,now).run();
-    assert(result.meta.changes===1,'SESSION_BUSY'); return owner;
+    assert(result.meta.changes===1,'SESSION_BUSY');
+    if(leaseAcquiredAt.size>=LEASE_THROTTLE_MAP_MAX)for(const [key,at] of leaseAcquiredAt)if(now-at>600000)leaseAcquiredAt.delete(key);
+    leaseAcquiredAt.set(owner,now);
+    return owner;
   }
   async release(tenant: string,id: string,owner: string) {
+    leaseAcquiredAt.delete(owner);
     await this.db.prepare('DELETE FROM leases WHERE tenant=? AND session=? AND owner=?').bind(this.token(tenant),id,owner).run();
   }
   async save(session: Session, owner: string, extra?: {intent?:{key:string;payload:any}; message?:{id:string;result:any}; decision?:any}) {
@@ -222,9 +281,29 @@ export class Store {
       commands.push(this.db.prepare(`INSERT INTO decisions(tenant,session,sequence,payload,hash) SELECT ?,?,?,?,? WHERE EXISTS(${guard})`)
         .bind(tenant,session.id,sequence,canonical(decision),digest,...params));
     }
-    commands.push(this.db.prepare('UPDATE leases SET expires=? WHERE tenant=? AND session=? AND owner=?').bind(Date.now()+240000,tenant,session.id,owner));
+    // Lease-refresh throttle: the acquire grant covers 240s, so a clustered
+    // turn's saves (pending+complete+steps+final, seconds apart) skip the
+    // expiry rewrite and save one D1 row each. Refresh only when the lease
+    // is actually aging (>60s) or the owner is unknown (fixtures, foreign
+    // holders): lock semantics unchanged, worst case is today's behavior.
+    const acquiredAt=leaseAcquiredAt.get(owner);
+    if(acquiredAt===undefined || Date.now()-acquiredAt>LEASE_REFRESH_AFTER_MS) {
+      commands.push(this.db.prepare('UPDATE leases SET expires=? WHERE tenant=? AND session=? AND owner=?').bind(Date.now()+240000,tenant,session.id,owner));
+      if(acquiredAt!==undefined)leaseAcquiredAt.set(owner,Date.now());
+    }
     const result=await this.db.batch(commands);
     assert(result[0].meta.changes===1,'STATE_VERSION_CONFLICT');
+    // Batch is atomic: success proves the intent row landed, so mirror it
+    // into the pending cache (present entries only; misses re-scan). Failed
+    // saves throw above and leave the cache untouched: no phantom pendings.
+    if(extra?.intent) {
+      const set=pendingIntentCache.get(tenant+':'+session.id);
+      if(set) {
+        const payload=extra.intent.payload as {status?:unknown;action?:unknown;invocation?:{action?:unknown}};
+        const name=typeof payload.action==='string'?payload.action:typeof payload.invocation?.action==='string'?payload.invocation.action:undefined;
+        if(name) { if(payload.status==='pending')set.add(name); else set.delete(name); }
+      }
+    }
     session.version=next;session.updated=updated;
     session.traceCount=compact.traceCount;
   }
@@ -238,12 +317,17 @@ export class Store {
     return row ? this.open(tenant,id+':'+key,row.payload) : null;
   }
   async pendingActions(tenant:string,id:string) {
+    const cacheKey=this.token(tenant)+':'+id;
+    const hit=pendingIntentCache.get(cacheKey);
+    if(hit)return [...hit];
     const rows=await this.db.prepare('SELECT key,payload FROM intents WHERE tenant=? AND session=?').bind(this.token(tenant),id).all<any>();
     const actions=[];
     for(const row of rows.results) {
       const value=await this.open(tenant,id+':'+row.key,row.payload);
       if(value.status==='pending')actions.push(value.action);
     }
+    if(pendingIntentCache.size>2000)pendingIntentCache.clear();
+    pendingIntentCache.set(cacheKey,new Set(actions));
     return actions;
   }
   async verify(tenant: string,id: string) {

@@ -160,6 +160,26 @@ describe('decision extraction (queue from the agent decision only)', () => {
     const decision = extractHandoffDecision(viewOf({ channel: 'Q1', reasoning: 'r'.repeat(400) }));
     expect(decision!.reason).toBe('r'.repeat(255));
   });
+  test('visitor-named queue wins over the generic LAYA channel', () => {
+    const view = {
+      sessionStatus: 'HANDOFF_PAUSED',
+      turn: {
+        clientInput: 'talk to a human; send me to the Chat_Queue queue',
+        turnOutput: { conversationalText: 'x', handoff: { channel: 'agent', pausedAt: 1 } },
+      },
+    };
+    expect(extractHandoffDecision(view)).toEqual({ queueName: 'Chat_Queue', reason: 'Escalated to Chat_Queue' });
+  });
+  test('naming contract is tight: no match, no spaces, non-string input', () => {
+    const viewOf = (clientInput: unknown) => ({
+      sessionStatus: 'HANDOFF_PAUSED',
+      turn: { clientInput, turnOutput: { conversationalText: 'x', handoff: { channel: 'agent', pausedAt: 1 } } },
+    });
+    expect(extractHandoffDecision(viewOf('I want to speak to a human'))!.queueName).toBe('agent');
+    expect(extractHandoffDecision(viewOf('send me to the My Queue queue'))!.queueName).toBe('agent');
+    expect(extractHandoffDecision(viewOf(42))!.queueName).toBe('agent');
+    expect(extractHandoffDecision(viewOf(undefined))!.queueName).toBe('agent');
+  });
   test('verdicts without a usable record yield null (never invent a queue)', () => {
     expect(extractHandoffDecision(viewOf(undefined))).toBeNull();
     expect(extractHandoffDecision(viewOf(null))).toBeNull();
@@ -392,6 +412,24 @@ describe('maybeEscalateHandoffTurn (pin-gated hook)', () => {
     await pinSession(env, 'gateway-session-1');
     expect(await errorOf(() => maybeEscalateHandoffTurn(env, IDENTITY, sessionOf(), handoffView())))
       .toEqual({ status: 404, code: 'ESCALATE_CONVERSATION_NOT_FOUND' });
+  });
+  test('local-script handoffs skip the pin read; pinned sfAuth handoffs read once', async () => {
+    stubFetch();
+    fetchQueue.push(
+      jsonOk([{ version: '68.0' }]), jsonOk({ records: [{ Id: CONV_ID }] }),
+      jsonOk({ records: [{ Id: SESSION_ROW }] }), noContent());
+    const env = makeEnv();
+    await pinSession(env, 'gateway-session-1');
+    let prepares = 0;
+    const rawPrepare = env.STATE.prepare.bind(env.STATE);
+    env.STATE.prepare = ((sql: string) => { prepares++; return rawPrepare(sql); }) as D1Database['prepare'];
+    // Local-corpus handoff: the free org gate rejects before any D1 read.
+    await maybeEscalateHandoffTurn(env, IDENTITY, sessionOf({ agentScript: 'some/local-script' }), handoffView());
+    expect(prepares).toBe(0);
+    // Pinned sfAuth handoff: exactly one pin read, then the live PATCH.
+    await maybeEscalateHandoffTurn(env, IDENTITY, sessionOf(), handoffView());
+    expect(prepares).toBe(1);
+    expect(fetchCalls).toHaveLength(4);
   });
 });
 

@@ -1,4 +1,4 @@
-import { defaultIntegrations, integrationSettings, resolveCreateIntegrations, type IntegrationSettings } from '../cli/integrations.ts';
+import { defaultIntegrations, integrationSettings, resolveCreateIntegrations, DEFAULT_SNAPSHOT_HANDOFF_RULES, trustWarmupAllowed, warmTrustPath, type IntegrationSettings } from '../cli/integrations.ts';
 // Shared gateway logic: panel auth, script compilation, sessions, stubs,
 // channels and webhook delivery. Transport adapters (HTTP, Queue, PartyKit
 // room) authenticate callers; everything here is tenant-scoped.
@@ -10,7 +10,12 @@ import { assert, hash } from '../cli/common.ts';
 import { GEMINI_3_5_FLASH_LITE_MODEL, GROQ_QWEN_27B_MODEL, WORKERS_AI_MODELS } from '../cli/providers.ts';
 import { validateTimeZone } from '../cli/time-context.ts';
 import { evaluateCel, precompileCel } from '../../n-cel/src/index.ts';
-import { CEL_ENGINE_VERSION, PROMPT_FILES, SOURCES, FILES, type CorpusSource } from '../web/corpora.gen.ts';
+import { CEL_ENGINE_VERSION } from '../web/cel-version.gen.ts';
+import type { CorpusSource } from '../web/corpora.gen.ts';
+// The 6MB corpus bundle lazy-loads: Salesforce-snapshot turns (the proxy
+// path) never touch it, so cold isolates skip its evaluation. Local-script
+// callers pay the import on first use only. Version stays static (tiny).
+const loadCorpus = () => import('../web/corpora.gen.ts');
 import { HttpError, httpError, type GatewayEnv, type PanelIdentity } from './gateway-env.ts';
 import { maybeEscalateHandoffTurn } from './escalate.ts';
 import { parseSfAuthSelector, sfSnapshotSource, signedAuthBinding, type SfAgentSummary, type SfAuthBinding } from '../cli/sf-auth.ts';
@@ -120,17 +125,18 @@ export async function checkRateLimit(env: GatewayEnv, key: string, limit: number
 
 /* -------------------------------------------------------------- scripts */
 
-export function resolveScript(raw: unknown): CorpusSource {
+export async function resolveScript(raw: unknown): Promise<CorpusSource> {
   const id = typeof raw === 'string' ? raw.trim() : '';
   if (!id || id.length > 512 || id.includes('\\') || id.startsWith('/') || id.split('/').some((p) => p === '..' || p === '')) {
     throw httpError(400, 'AGENT_SCRIPT_INVALID');
   }
+  const { SOURCES } = await loadCorpus();
   const found = SOURCES.find((s) => s.id === id);
   if (!found) throw httpError(404, 'AGENT_SCRIPT_NOT_FOUND');
   return found;
 }
 
-export const listScripts = () => SOURCES.map((s) => s.id);
+export const listScripts = async () => (await loadCorpus()).SOURCES.map((s) => s.id);
 
 /* -------------------------------------------- Salesforce saved agents (D1) */
 
@@ -182,7 +188,8 @@ export async function resolveSfScript(env: GatewayEnv, teamId: string, selector:
   }
 }
 
-function sourceMetadata(found: CorpusSource) {
+async function sourceMetadata(found: CorpusSource) {
+  const { FILES, PROMPT_FILES } = await loadCorpus();
   const metadata = Object.fromEntries(Object.entries(FILES).filter(([path]) => path === found.file || path.startsWith(found.root + '/')));
   const localNames = new Set(Object.keys(metadata).map((path) => path.split('/').at(-1)));
   for (const [path, content] of Object.entries(PROMPT_FILES[found.id.split('/')[0]] ?? {})) {
@@ -199,12 +206,15 @@ export async function compileFor(env: GatewayEnv, found: CorpusSource, requested
   const bundled = found.policy ? structuredClone(found.policy) : undefined;
   const actionMode = (requestedMode ?? (bundled ? (bundled.actionMode === 'console' ? 'console' : bundled.actionMode === 'real' ? 'real' : 'live') : 'auto')) as ActionMode;
   if (!['auto', 'console', 'live', 'real'].includes(actionMode)) throw httpError(400, 'ACTION_MODE_INVALID');
-  const cacheKey = hash({ source: found.id, content: opts?.contentHash ?? hash(FILES[found.file] ?? ''), actionMode, provider: providerKind });
+  // Snapshot turns skip the corpus import entirely (contentHash + metadata
+  // injected); local-script turns load it for the cache key + file map.
+  const contentHash = opts?.contentHash ?? hash((await loadCorpus()).FILES[found.file] ?? '');
+  const cacheKey = hash({ source: found.id, content: contentHash, actionMode, provider: providerKind });
   const cached = await env.STATE.prepare('SELECT bundle, description FROM gateway_bundles WHERE cache_key = ?').bind(cacheKey)
     .first<{ bundle: string; description: string }>().catch(() => null);
   if (cached) return { bundle: JSON.parse(cached.bundle), description: JSON.parse(cached.description), actionMode };
   // Synthetic sources (Salesforce snapshots) inject their file map; corpus sources read the build-time bundle.
-  const metadata = opts?.metadata ?? sourceMetadata(found);
+  const metadata = opts?.metadata ?? await sourceMetadata(found);
   const effectiveParseOptions = opts?.excludedReferences?.length ? { ...parseOptions, excludedReferences: opts.excludedReferences } : parseOptions;
   let policy = bundled;
   const description0 = await cmd(env, 'describe-source', {
@@ -336,7 +346,7 @@ export async function createSession(env: GatewayEnv, identity: PanelIdentity, in
     found = resolved.source;
     sfSource = resolved;
   } else {
-    found = resolveScript(scriptRef);
+    found = await resolveScript(scriptRef);
   }
   const subject = typeof input.subject === 'string' && input.subject.trim() ? input.subject.trim().slice(0, 256) : identity.userId;
   const channel = typeof input.channel === 'string' && input.channel.trim() ? input.channel.trim().slice(0, 128) : 'curl';
@@ -360,11 +370,25 @@ export async function createSession(env: GatewayEnv, identity: PanelIdentity, in
     const variables = Object.fromEntries(Object.entries<any>(bundle.policy.variables).map(([n, v]) => [n, v.kind === 'linked' ? context.linked[v.linkedTo ?? n] : context.initialVariables[n] ?? v.default]));
     await cmd(env, 'prompt-preview', { bundle, timeZone: context.timeZone, variables });
   }
+  // Snapshot agents ship no routing rules: without the default, LAYA stays
+  // off on every linked session and human-requests never hand off. Bundle
+  // rules win when present; local-script sessions keep legacy behavior.
+  const bundleRules = bundle.policy.handoffRoutingRules ?? '';
+  const effectiveRules = bundleRules.trim() ? bundleRules : (input.sfAuth != null ? DEFAULT_SNAPSHOT_HANDOFF_RULES : '');
   const request = {
-    bundle, tenant: identity.teamId, context, integrations:resolveCreateIntegrations(input.integrations, bundle.policy.handoffRoutingRules ?? '', input.layaAuto === true),responseMode: 'turn',
+    bundle, tenant: identity.teamId, context, integrations:resolveCreateIntegrations(input.integrations, effectiveRules, input.layaAuto === true),responseMode: 'turn',
     actions: { mode: 'local-live', ...(bundle.policy.actionMode === 'console' ? { actionMode: 'console' } : bundle.policy.actionMode === 'real' ? { actionMode: 'real' } : {}) },
   };
-  const result = await cmd(env, 'run', { ...request, resume: undefined, messages: [], ...(input.mockWait === true ? { mockWait: true } : {}) });
+  // Trust warmup rides in parallel with session init: first turns otherwise
+  // pay full cold-start (~7s) on the trust/NER isolates. Fail-open (the
+  // warmer never throws) and gated on trust lanes + bindings + kill switch.
+  const warming = trustWarmupAllowed(env as unknown as Parameters<typeof warmTrustPath>[0], request.integrations)
+    ? warmTrustPath(env as unknown as Parameters<typeof warmTrustPath>[0])
+    : null;
+  const [result] = await Promise.all([
+    cmd(env, 'run', { ...request, resume: undefined, messages: [], ...(input.mockWait === true ? { mockWait: true } : {}) }),
+    warming,
+  ]);
   if (result.summary?.outcome === 'FAILED') throw httpError(500, 'SESSION_INIT_FAILED');
   const id = crypto.randomUUID();
   const session: GatewaySession = { id, workerSession: result.sessionId, bundle, tenant: identity.teamId, context, request, agentScript: found.id };
@@ -433,7 +457,7 @@ export async function eraseSubject(env: GatewayEnv, identity: PanelIdentity, sub
 }
 
 export async function deliverEvent(env: GatewayEnv, identity: PanelIdentity, input: { agentScript?: unknown; subject?: string; channel?: string; event: unknown; trigger?: string; linked?: unknown }) {
-  const found = resolveScript(input.agentScript);
+  const found = await resolveScript(input.agentScript);
   const { bundle, description } = await compileFor(env, found);
   const context = {
     mode: 'local-live',
@@ -491,7 +515,7 @@ export async function createChannel(env: GatewayEnv, identity: PanelIdentity, in
 }) {
   const name = typeof input.channel === 'string' ? input.channel.trim() : '';
   if (!/^[A-Za-z0-9_-]{1,64}$/.test(name)) throw httpError(400, 'CHANNEL_NAME_INVALID');
-  const found = resolveScript(input.agentScript);
+  const found = await resolveScript(input.agentScript);
   let callbackUrl: string | null = null;
   if (input.callbackUrl !== undefined && input.callbackUrl !== null && input.callbackUrl !== '') {
     if (typeof input.callbackUrl !== 'string') throw httpError(400, 'CALLBACK_URL_INVALID');
@@ -642,7 +666,7 @@ export async function processWebhook(env: GatewayEnv, message: { tenant: string;
       view = await runMessage(env, identity, session, { id: message.event.id, text: payload.text });
       status = view.sessionStatus;
     } else {
-      const { bundle } = await compileFor(env, resolveScript(channel.agent_script), channel.action_mode);
+      const { bundle } = await compileFor(env, await resolveScript(channel.agent_script), channel.action_mode);
       const result = await cmd(env, 'event', {
         bundle, tenant: channel.tenant,
         context: session.context,

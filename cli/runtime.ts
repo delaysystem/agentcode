@@ -1,5 +1,6 @@
 import { IntegrationPipeline, integrationSettings, type IntegrationSettings } from './integrations.ts';
 import { TurnAiMeter, maybeLogTurnAiUsage } from './ai-meter.ts';
+import { L4_UNAVAILABLE_REPLY, isAvailabilityFailure, maybeLogLadderTurn, recordLadderTurn, type LadderAttempt, type LadderReasoningProvider } from './fallback-ladder.ts';
 import Ajv from 'ajv';
 import { AwaitingStub, dependencyOutputKey, Execution, executionState, type PendingAction } from './execution.ts';
 import { autosplitMergedArgs, composeEchoReply, fanoutArguments, fanoutItems, fanoutRemaining, resolveRouterBypass, splitListValue } from './call-saving.ts';
@@ -147,8 +148,10 @@ export class Runtime {
     turn.llmCallsThisTurn=this.calls;turn.modelCalls=clone(this.modelRecords);turn.stateAfter=this.snapshot(s);
     turn.turnOutput={conversationalText:'The agent is waiting for an action result.',conversationalTextGenerator:'action-result'};
     this.trace.finish(turn,'WAITING');
+    this.stampLadderTurn(turn);
     await this.store.save(s,owner);
     this.reportAiUsage(turn);
+    this.reportLadder(turn);
     return turn;
   }
   async resume(tenant:string,id:string,pendingId:string,output?:unknown) {
@@ -283,7 +286,14 @@ export class Runtime {
   }
   private snapshot(s:Session) { return {activeSubagent:s.activeSubagent,activeTopic:s.activeTopic,...clone(s.variables)}; }
   private aiMeter=new TurnAiMeter();
-  private reset() { this.trace=new TraceRecorder();this.execution=undefined;this.clock=0;this.started=Date.now();this.evaluations=0;this.calls=0;this.modelRecords=[];this.dispatched=0;this.financialDispatches=0;this.retryTurnId=null;this.warnings=[];this.aiMeter=new TurnAiMeter();if(this.provider)this.provider.aiMeter=this.aiMeter;if(this.integrations)this.integrations.aiMeter=this.aiMeter; }
+  private ladderTraces:LadderAttempt[]=[];
+  private reset() { this.trace=new TraceRecorder();this.execution=undefined;this.clock=0;this.started=Date.now();this.evaluations=0;this.calls=0;this.modelRecords=[];this.dispatched=0;this.financialDispatches=0;this.retryTurnId=null;this.warnings=[];this.aiMeter=new TurnAiMeter();this.ladderTraces=[];if(this.provider)this.provider.aiMeter=this.aiMeter;if(this.integrations)this.integrations.aiMeter=this.aiMeter;this.ladderProvider()?.setLadderContext({deadline:()=>this.started+this.timeLimit,onPass:(trace)=>{this.ladderTraces.push(...trace);}}); }
+  /** The ladder provider when commands wired one (duck-typed so unit-built
+   * runtimes with scripted providers keep legacy behavior untouched). */
+  private ladderProvider():LadderReasoningProvider|null {
+    const shaped=this.provider as unknown as Partial<LadderReasoningProvider>|null;
+    return shaped && typeof shaped.setLadderContext==='function' ? shaped as LadderReasoningProvider : null;
+  }
   /** Attaches the turn AI figures to the returned turn object. Callers must
    * invoke this strictly AFTER the final save: the figures are response-only
    * (plus a sampled log line) and must never reach D1. */
@@ -291,6 +301,42 @@ export class Runtime {
     const usage=this.aiMeter.snapshot();
     turn.aiUsage=usage;
     maybeLogTurnAiUsage(turn.turnId,usage);
+  }
+  /** L4 failure reply: provider-side availability failures surface an
+   * explicit temporarily-unavailable message (never faked content) while the
+   * underlying code stays on turn.failure for ops. Only when the ladder is
+   * wired; every other failure keeps the legacy retry reply. */
+  private failureReply(code:string):{turnOutput:any;unavailable:boolean} {
+    if(this.ladderProvider() && isAvailabilityFailure(code))return {turnOutput:{conversationalText:L4_UNAVAILABLE_REPLY,conversationalTextGenerator:'ladder:L4'},unavailable:true};
+    return {turnOutput:{conversationalText:retryReply},unavailable:false};
+  }
+  private failTurn(turn:any,code:string):void {
+    turn.failure=code;
+    const reply=this.failureReply(code);
+    turn.turnOutput=reply.turnOutput;
+    if(reply.unavailable)turn.unavailable=true;
+  }
+  /** Stamps durable ladder evidence on the turn BEFORE its save: the rung
+   * attempt log plus the L3 DEGRADED flag with its explicit recall-gate
+   * exemption. Metrics and logs stay in reportLadder (post-save, D1-free). */
+  private stampLadderTurn(turn:any):void {
+    if(this.ladderProvider())turn.ladderAttempts=[...this.ladderTraces];
+    const degraded=(this.integrations as unknown as {degradedThisTurn?:{reason:string;lanes:string[]}|null}|undefined)?.degradedThisTurn??null;
+    if(degraded && !turn.trustRecallExemption) {
+      turn.degradedTrust={degraded:true,reason:degraded.reason,lanes:[...degraded.lanes]};
+      turn.trustRecallExemption={exempt:true,reason:'DEGRADED_DETERMINISTIC_ONLY',detail:'Detection ran deterministic-only (trust deterministic layers + local fast nets) with no model NER; recall below the 100% full-fidelity bar is expected and explicitly exempted, never a silent pass.',lanes:[...degraded.lanes]};
+      turn.warnings=[...new Set([...(turn.warnings??[]),'TRUST_RECALL_EXEMPT:DEGRADED_DETERMINISTIC_ONLY'])];
+    }
+  }
+  /** Post-save ladder accounting: in-memory counters plus the per-turn log
+   * line. Callers invoke this next to reportAiUsage, strictly after the
+   * final save, so metrics never reach D1. */
+  private reportLadder(turn:any):void {
+    if(!this.ladderProvider() && !(this.integrations as unknown as {degradedThisTurn?:unknown}|undefined)?.degradedThisTurn)return;
+    const engaged=this.ladderTraces.some(a=>a.rung!=='primary'||!a.ok||a.skipped);
+    const summary={turnId:turn.turnId,engaged,rungs:this.ladderTraces.map(a=>(a.skipped?a.rung+':skipped:'+a.skipReason:a.rung+':'+(a.ok?'ok':'fail:'+(a.errorCode??'ERROR')))),ok:!turn.failure,unavailable:turn.unavailable===true,degraded:turn.trustRecallExemption?.exempt===true};
+    recordLadderTurn(summary);
+    maybeLogLadderTurn(summary);
   }
   private nativeAgent(s:Session) {return this.bundle.nativeProgram?.agents[s.activeSubagent];}
   private async nativeValue(expression:NativeExpression,s:Session,outputs:any={}) {
@@ -663,6 +709,7 @@ export class Runtime {
       turn.continuationIds=s.working.resumedIds??[];
       turn.stateAfter=this.snapshot(s);this.finishTrace(turn);
       s.trace.push(turn);s.working=null;
+      this.stampLadderTurn(turn);
       await this.save(s,owner,{decision:this.decision(turn,s)});
     } catch(e) {
       if(e instanceof AwaitingStub)return this.pause(s,owner,e);
@@ -671,9 +718,11 @@ export class Runtime {
       turn.phases.init_routing??=skip('session-init-failed');
       turn.stateAfter=this.snapshot(s);this.finishTrace(turn);
       s.trace.push(turn);s.working=null;
+      this.stampLadderTurn(turn);
       await this.save(s,owner,{decision:this.decision(turn,s)});
     }
     this.reportAiUsage(turn);
+    this.reportLadder(turn);
     return turn;
   }
   private arguments(a:Action,s:Session,model:Record<string,any>) {
@@ -898,8 +947,19 @@ export class Runtime {
         request={...modelInput,...(this.activeState?.integrations?.inputPii?{privacyProtection:true}:{}),datetime:clock,...(agentforce?{agentforce,input_form:this.activeState?.inputForm??null}:{}),repair:error?.message??null};
         if(this.integrations && this.activeState){
           const moderationText=JSON.stringify({utterance:request.utterance,latestRequest:request.latestRequest,history:request.history,facts:request.facts,results:request.results});
-          const [,guarded]=await Promise.all([this.integrations.moderate(this.activeState,moderationText,'input'),this.integrations.protect(this.activeState,request,'input')]);
+          // The runtime clock is authoritative metadata, never user PII: it is
+          // detached before PII substitution (an NER misfire on its dates
+          // would make the model answer from synthetic substitutes;
+          // full-date echoes self-heal through restore, but partial echoes
+          // such as a bare year leak verbatim) and reattached afterwards, so
+          // clock dates never enter the PII map either.
+          const runtimeClock=request.datetime,agentforceClock=request.agentforce?{datetime:request.agentforce.datetime,time_context:request.agentforce.time_context}:null;
+          const protectable={...request};delete protectable.datetime;
+          if(protectable.agentforce){protectable.agentforce={...protectable.agentforce};delete protectable.agentforce.datetime;delete protectable.agentforce.time_context;}
+          const [,guarded]=await Promise.all([this.integrations.moderate(this.activeState,moderationText,'input'),this.integrations.protect(this.activeState,protectable,'input')]);
           request=guarded;
+          request.datetime=runtimeClock;
+          if(request.agentforce&&agentforceClock){request.agentforce.datetime=agentforceClock.datetime;request.agentforce.time_context=agentforceClock.time_context;}
           // Needle disabled: request=await this.integrations.tools(this.activeState,request);
           // Needle-specific Agentforce tool-list rebuild disabled: if(request.agentforce){request.agentforce=buildAgentforceInput(this.bundle,{...activeState!,history:request.history??activeState!.history},clock,this.integrations.restore(this.activeState,request.tools??[]).map((tool:any)=>tool.id).filter((id:string)=>id!=='userInput'));request.agentforce=await this.integrations.protect(this.activeState,request.agentforce,'input');}
         }
@@ -917,12 +977,14 @@ export class Runtime {
 //           if(Array.isArray(value.tasks))assert(value.tasks.every((task:any)=>selected.includes(task.tool)),'NEEDLE_SELECTION_DENIED');
 //         }
         const valid:boolean=(operation==='plan'?planValid:operation==='infer'?inferValid:operation==='fuse'?fusedValid:synthesisValid)(value);assert(valid,'REASONING_SCHEMA_INVALID');
-        this.modelRecords.push({operation,provider:this.provider.provider,model:this.provider.model,promptTemplateVersion:operation+'-v1',datetime:clock,request:clone(request),response:clone(response),projected,requestHash:hash(request),responseHash:hash(response),status:'SUCCESS',durationMs:Date.now()-callStarted,usage:this.provider.lastUsage??null,...(this.provider.lastExchange?{exchange:this.modelExchange(response)}:{})});
+        const rung=this.ladderProvider()?.lastRung;
+        this.modelRecords.push({operation,provider:rung?.provider??this.provider.provider,model:rung?.model??this.provider.model,promptTemplateVersion:operation+'-v1',datetime:clock,request:clone(request),response:clone(response),projected,requestHash:hash(request),responseHash:hash(response),status:'SUCCESS',durationMs:Date.now()-callStarted,usage:this.provider.lastUsage??null,...(this.provider.lastExchange?{exchange:this.modelExchange(response)}:{})});
         this.trace.exchange(span,this.modelExchange(response));this.trace.end(span,response);
         return value;
       } catch(e) {
         error=e as Error;this.trace.exchange(span!,this.modelExchange());this.trace.end(span!,response,error);
-        this.modelRecords.push({operation,provider:this.provider.provider,model:this.provider.model,status:'FAILURE',errorCode:error.message,durationMs:Date.now()-callStarted,...(response!==undefined?{response:clone(response)}:{}),...(request && (requestProtected||!this.activeState?.integrations?.inputPii)?{request:clone(request),projected}:{}),...(this.provider.lastExchange?{exchange:this.modelExchange()}:{})});
+        const failedRung=this.ladderProvider()?.lastRung;
+        this.modelRecords.push({operation,provider:failedRung?.provider??this.provider.provider,model:failedRung?.model??this.provider.model,status:'FAILURE',errorCode:error.message,durationMs:Date.now()-callStarted,...(response!==undefined?{response:clone(response)}:{}),...(request && (requestProtected||!this.activeState?.integrations?.inputPii)?{request:clone(request),projected}:{}),...(this.provider.lastExchange?{exchange:this.modelExchange()}:{})});
         // Identical model-output failures repeat deterministically on identical input; transport errors keep full retries.
         if(error.message===previousModelError && /^(GOOGLE_GENERATION_INCOMPLETE_|REASONING_JSON_INVALID|REASONING_SCHEMA_INVALID)/.test(error.message))throw error;
         previousModelError=error.message;
@@ -1083,7 +1145,12 @@ export class Runtime {
         finally {s.activeSubagent=parent.subagent;s.activeTopic=parent.topic;}
       }
       else if(step.kind==='text')evidence.promptFragment=String(step.text).slice(0,8000);
-      await this.save(s,owner);
+      // D1 write cut: action steps already persisted twice inside dispatch
+      // (pending + complete, effects included), and text steps mutate no
+      // session state at all (evidence-only, flushed at turn end). The
+      // trailing checkpoint here would rewrite identical rows, so skip it;
+      // every other kind still checkpoints (set/delegate/transition/if).
+      if(step.kind!=='action'&&step.kind!=='text')await this.save(s,owner);
       } catch(error){fault=error;throw error;} finally {this.trace.end(span,evidence,fault,evidence?.executed===false?'SKIPPED':undefined);}
     }
   }
@@ -1160,8 +1227,12 @@ export class Runtime {
         assert(s.turn<=(this.bundle.policy.budgets?.maxTurns??200),'TURN_COUNT_BUDGET_EXHAUSTED');
         const consent=this.bundle.policy.consent;
         const noSend=consent && (s.variables[consent.optOut] || (consent.regulated && s.variables[consent.granted]!==true));
-        if(!noSend && !turn.handoffResumed)await this.integrations?.moderate(s,message.text,'input');
-        const handedOff=!noSend && !turn.handoffResumed && !this.execution?.replaying && await this.integrations?.handoff(s,message.text);
+        // Trust gates run together: moderate() only touches the verdict cache
+        // and metrics, while handoff() re-scans its own payload internally
+        // (input()) before the LAYA call, so neither reads the other's result.
+        const trustGates=!noSend && !turn.handoffResumed;
+        const [,handedOffResult]=trustGates?await Promise.all([this.integrations?.moderate(s,message.text,'input'),!this.execution?.replaying && this.integrations?.handoff(s,message.text)]):[];
+        const handedOff=handedOffResult||false;
         if(noSend) {
           const mutations=turn.phases.phase1_intercept.workerMutations;
           for(const p of phases)turn.phases[p]=skip('consent-no-send');turn.phases.phase1_intercept={executed:false,reason:'consent-no-send',workerMutations:mutations};
@@ -1228,10 +1299,9 @@ export class Runtime {
         }
       } catch(e) {
         if(e instanceof AwaitingStub)return this.pause(s,owner,e);
-        const code=(e as Error).message;turn.failure=code;
-        turn.turnOutput=this.template(code.includes('BUDGET')?'budget':'failure');
+        this.failTurn(turn,(e as Error).message);
       }
-      if(turn.failure)turn.turnOutput={conversationalText:retryReply};
+      if(turn.failure && !turn.unavailable)turn.turnOutput={conversationalText:retryReply};
       if(this.warnings.length){turn.warnings=[...new Set(this.warnings)];if(!turn.failure)turn.turnOutput.conversationalText=(turn.turnOutput.conversationalText??'')+'\nI could not complete one part of this request.';}
       turn.llmCallsThisTurn=this.calls;turn.modelCalls=this.modelRecords;turn.provider=this.provider.provider;turn.modelId=this.calls?this.provider.model:null;
       if(this.calls) {
@@ -1247,7 +1317,7 @@ export class Runtime {
       // burns two RPCs for identical verdicts. Template, workflow, form and
       // connection replies never passed a modelCall and are scanned here.
       // Laya and resume notices are fixed strings.
-      if(!turn.failure && turn.turnOutput.conversationalText && !['laya','handoff-resume'].includes(turn.turnOutput.conversationalTextGenerator) && !turn.turnOutput.conversationalTextGenerator?.startsWith('model:')){try{turn.turnOutput.conversationalText=await this.integrations?.output(s,turn.turnOutput.conversationalText)??turn.turnOutput.conversationalText;}catch(error){turn.failure=(error as Error).message;turn.turnOutput={conversationalText:retryReply};}}
+      if(!turn.failure && turn.turnOutput.conversationalText && !['laya','handoff-resume'].includes(turn.turnOutput.conversationalTextGenerator) && !turn.turnOutput.conversationalTextGenerator?.startsWith('model:')){try{turn.turnOutput.conversationalText=await this.integrations?.output(s,turn.turnOutput.conversationalText)??turn.turnOutput.conversationalText;}catch(error){this.failTurn(turn,(error as Error).message);}}
       turn.integrationMetrics=clone(s.integrationMetrics??[]);
       turn.stateAfter=this.snapshot(s);turn.durationMs=Date.now()-this.started;
       // Rejected input never entered the conversation: keep it in the audit
@@ -1257,8 +1327,10 @@ export class Runtime {
       turn.messageId=message.id;turn.messageHash=hash(message);turn.continuationIds=s.working.resumedIds??[];turn.status='COMPLETED';turn.sessionEnded=s.ended===true;
       this.finishTrace(turn);
       s.trace.push(turn);s.working=null;
+      this.stampLadderTurn(turn);
       await this.save(s,owner,{message:{id:message.id,result:turn},decision:this.decision(turn,s)});
       this.reportAiUsage(turn);
+      this.reportLadder(turn);
       return turn;
   }
   private finishTrace(turn:any) {
@@ -1389,7 +1461,7 @@ export class Runtime {
           inference=await this.call('infer',{...input,pendingIntents:s.pendingIntents,pendingIntentOpener:s.pendingIntents[0]??null},s.turn,0);
         }
       }
-      catch(e){turn.phases.phase2_joint_inference.degraded=true;turn.failure=(e as Error).message;turn.phases.phase2_joint_inference.failure=turn.failure;for(const p of phases.slice(2))turn.phases[p]=skip('inference-failure');turn.turnOutput={conversationalText:retryReply};await this.save(s,owner);return;}
+      catch(e){turn.phases.phase2_joint_inference.degraded=true;this.failTurn(turn,(e as Error).message);turn.phases.phase2_joint_inference.failure=turn.failure;for(const p of phases.slice(2))turn.phases[p]=skip('inference-failure');this.stampLadderTurn(turn);await this.save(s,owner);return;}
       turn.phases.phase2_joint_inference={executed:true,modelId:this.provider.model,promptTemplateVersion:fuseEligible?'fuse-v1':'infer-v1',escapeHatchCandidatesAvailable:['__other__','__ambiguous__'],...(fuseEligible?{fuseAttempted:true}:{}),...inference};
     }
     const phase3:any={executed:true,stagedValidation:[],workerMutations:[]};turn.phases.phase3_state_transition=phase3;

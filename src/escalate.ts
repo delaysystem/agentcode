@@ -31,7 +31,8 @@ export interface EscalateScope {
 }
 
 export interface EscalateDecision {
-  /** Target queue, always from the agent (LAYA) decision. Never defaulted. */
+  /** Target queue: visitor-named ("send me to the <name> queue") on an
+   * agent-confirmed escalation, else the LAYA verdict channel. Never invented. */
   queueName: string;
   /** Escalation reason, from the decision reasoning when present. */
   reason: string;
@@ -90,13 +91,22 @@ export function parseResolveSession(body: unknown): { id: string; sessionKey: st
 }
 
 /* ------------------------------------------------- decision extraction
- * The queue comes ONLY from the handoff record the agent decision produced
- * (LAYA verdict channel, threaded through Session.handoff). A handoff
- * verdict without a usable record yields null: the caller must skip the
- * write rather than invent a queue. */
+ * The queue comes from the escalated turn: LAYA's verdict channel is a fixed
+ * routing choice, so it cannot carry arbitrary queue names — the visitor
+ * names the queue in the turn input instead ("send me to the <name> queue",
+ * matched below) and the agent's escalate=true decision confirms it. No
+ * match → the LAYA channel stands (generic handoff). A handoff verdict
+ * without a usable record yields null: the caller must skip the write
+ * rather than invent a queue. */
+
+/** Queue-naming contract: tight match on the documented phrasing, queue
+ * developer-name charset only (no spaces), bounded length. The phrasing is
+ * case-insensitive but the trailing "queue" is lowercase-only, so a
+ * multi-word span ("the My Queue queue") cannot partial-match. */
+export const QUEUE_NAMING_RE = /(?i:send me to the )([A-Za-z0-9_\-]{1,64}) queue/;
 
 interface TurnView {
-  turn?: { turnOutput?: Record<string, unknown> | null } | null;
+  turn?: { turnOutput?: Record<string, unknown> | null; clientInput?: unknown } | null;
 }
 
 export function extractHandoffDecision(view: TurnView | null | undefined): EscalateDecision | null {
@@ -104,7 +114,9 @@ export function extractHandoffDecision(view: TurnView | null | undefined): Escal
   if (!handoff || typeof handoff !== 'object' || Array.isArray(handoff)) return null;
   const channel = (handoff as { channel?: unknown }).channel;
   if (typeof channel !== 'string' || !channel.trim() || channel.length > 256) return null;
-  const queueName = channel.trim();
+  const input = view?.turn?.clientInput;
+  const named = typeof input === 'string' ? input.match(QUEUE_NAMING_RE)?.[1] : undefined;
+  const queueName = named ?? channel.trim();
   const reasoning = (handoff as { reasoning?: unknown }).reasoning;
   const reason = typeof reasoning === 'string' && reasoning.trim()
     ? reasoning.trim().slice(0, ESCALATE_TEXT_MAX)
@@ -348,14 +360,18 @@ export async function maybeEscalateHandoffTurn(
   const channel = session?.context?.channel;
   const subject = session?.context?.subject;
   if (typeof channel !== 'string' || !channel || typeof subject !== 'string' || !subject) return;
-  const pin = await env.STATE.prepare(
-    'SELECT gateway_session_id, subject FROM gateway_conversations WHERE tenant = ? AND channel_id = ? AND subject = ?',
-  ).bind(identity.teamId, PROXY_CONVERSATION_CHANNEL_PREFIX + channel, subject)
-    .first<{ gateway_session_id: string; subject: string }>();
-  if (!pin || pin.gateway_session_id !== session.id) return;
+  // Free gate before the D1 read: local-corpus scripts never carry a proxy
+  // pin, so they skip the lookup entirely. The subject column is the WHERE
+  // anchor itself, so selecting it back is redundant: narrow to the pin id
+  // and reuse the already-known subject below. Same verdicts, fewer reads.
   const org = parseSfAuthSourceOrg(session.agentScript);
   if (!org) return;
+  const pin = await env.STATE.prepare(
+    'SELECT gateway_session_id FROM gateway_conversations WHERE tenant = ? AND channel_id = ? AND subject = ?',
+  ).bind(identity.teamId, PROXY_CONVERSATION_CHANNEL_PREFIX + channel, subject)
+    .first<{ gateway_session_id: string }>();
+  if (!pin || pin.gateway_session_id !== session.id) return;
   await escalateToHuman(env, {
-    teamId: identity.teamId, orgId: org, channelId: channel, conversationId: pin.subject,
+    teamId: identity.teamId, orgId: org, channelId: channel, conversationId: subject,
   }, decision);
 }

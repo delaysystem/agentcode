@@ -18,6 +18,13 @@ export const defaultIntegrations: IntegrationSettings = {
   // Needle disabled: needle:'off',
   laya:false,routingRules:'',inputPii:true,inputToxicity:true,outputPii:true,outputToxicity:true,fuseInference:false,trustAllowDegraded:false,trustFastNer:true};
 export const legacyIntegrations: IntegrationSettings = {...defaultIntegrations,inputPii:false,inputToxicity:false,outputPii:false,outputToxicity:false};
+/** Default handoff routing rules for Salesforce-snapshot sessions. Snapshot
+ * sources carry no @laya-routing marker and no policy rules, so without this
+ * LAYA never engages on linked agents and "talk to a human" gets a normal
+ * reply instead of a handoff. Bundle-declared rules always win; this only
+ * fills the gap for rule-less snapshots (createSession, sfAuth path). */
+export const DEFAULT_SNAPSHOT_HANDOFF_RULES =
+  'When the visitor asks to speak to a human, escalate to agent. Otherwise continue.';
 /** Merges session integrations: explicit caller settings win; layaAuto fills
  * `laya: true` only when the caller left it unspecified AND the bundle
  * carries non-empty routing rules (so rule-less bundles never trip

@@ -279,21 +279,31 @@ export async function proxyTurn(
 ): Promise<ProxyTurnResult> {
   const input = parseProxyTurnInput(raw);
   const started = Date.now();
-  const prior = await env.STATE.prepare(
-    'SELECT payload_hash, response FROM gateway_idempotency WHERE tenant = ? AND idem_key = ? AND endpoint = ?',
-  ).bind(identity.teamId, idemKey(input.requestKey), PROXY_TURN_IDEMPOTENCY_ENDPOINT)
-    .first<{ payload_hash: string; response: string }>();
+  const channelKey = pinChannelKey(input.channel);
+  // One D1 round trip for both independent per-turn reads (idempotency +
+  // session pin) instead of two sequential queries; same rows either way.
+  const [priorRes, pinRes] = await env.STATE.batch([
+    env.STATE.prepare(
+      'SELECT payload_hash, response FROM gateway_idempotency WHERE tenant = ? AND idem_key = ? AND endpoint = ?',
+    ).bind(identity.teamId, idemKey(input.requestKey), PROXY_TURN_IDEMPOTENCY_ENDPOINT),
+    env.STATE.prepare(
+      'SELECT gateway_session_id FROM gateway_conversations WHERE tenant = ? AND channel_id = ? AND subject = ?',
+    ).bind(identity.teamId, channelKey, input.conversationId),
+  ]);
+  const prior = (priorRes.results[0] ?? null) as { payload_hash: string; response: string } | null;
   if (prior) {
     if (prior.payload_hash !== idemPayload(input)) throw httpError(400, 'IDEMPOTENCY_CONTENT_MISMATCH');
     return JSON.parse(prior.response) as ProxyTurnResult;
   }
-  const channelKey = pinChannelKey(input.channel);
-  const pin = await env.STATE.prepare(
-    'SELECT gateway_session_id FROM gateway_conversations WHERE tenant = ? AND channel_id = ? AND subject = ?',
-  ).bind(identity.teamId, channelKey, input.conversationId).first<{ gateway_session_id: string }>();
+  const pin = (pinRes.results[0] ?? null) as { gateway_session_id: string } | null;
+  // Live product path: proxy turns must execute tools through the searcher
+  // (real mode). Without an explicit mode, sfAuth snapshots compile to
+  // console (auto + legacyxml) and every tool turn returns LOGGED dry-run
+  // text ("calling action://... No action output was generated") instead of
+  // live outputs. Local-script sessions keep the legacy default.
   const createInput: CreateSessionInput = input.agentScript != null
     ? { agentScript: input.agentScript, channel: input.channel, subject: input.conversationId, layaAuto: true }
-    : { sfAuth: { org: input.org, agent: input.agent as string }, channel: input.channel, subject: input.conversationId, layaAuto: true };
+    : { sfAuth: { org: input.org, agent: input.agent as string }, actionMode: 'real', channel: input.channel, subject: input.conversationId, layaAuto: true };
   const createPinned = async (): Promise<GatewaySession> => {
     const created = await deps.createSession(env, identity, createInput);
     await env.STATE.prepare(
@@ -326,6 +336,17 @@ export async function proxyTurn(
     view = await deps.runMessage(env, identity, session, message);
   }
   const result = shapeProxyTurnResult(view, { agentMs: Date.now() - started, sessionId: session.id });
+  // One compact span line per turn (ops + durations only, no PII): attributes
+  // agent latency (model vs session overhead) for the 15s-reply budget.
+  try {
+    const calls = ((view as { turn?: { modelCalls?: unknown } })?.turn?.modelCalls ?? []) as Array<{ operation?: unknown; durationMs?: unknown; status?: unknown }>;
+    console.log(JSON.stringify({
+      event: 'agent_turn_spans', agentMs: Date.now() - started, turnMs: (view as { turn?: { durationMs?: unknown } })?.turn?.durationMs ?? null,
+      modelMs: calls.reduce((n, c) => n + (typeof c?.durationMs === 'number' ? c.durationMs : 0), 0),
+      calls: calls.map((c) => `${String(c?.operation)}:${typeof c?.durationMs === 'number' ? Math.round(c.durationMs) : '?'}${c?.status === 'FAILURE' ? '!' : ''}`).join(','),
+      handoff: result.handoff,
+    }));
+  } catch { /* span logging never fails the turn */ }
   await env.STATE.prepare(
     'INSERT OR IGNORE INTO gateway_idempotency(tenant, idem_key, endpoint, payload_hash, status, response, created) VALUES(?,?,?,?,?,?,?)',
   ).bind(identity.teamId, idemKey(input.requestKey), PROXY_TURN_IDEMPOTENCY_ENDPOINT, idemPayload(input), 200, JSON.stringify(result), Date.now()).run();
