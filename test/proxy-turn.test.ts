@@ -250,8 +250,27 @@ describe('result shaping (LAYA handoff surfacing)', () => {
   const meta = { agentMs: 12, sessionId: 'sess-1' };
   test('plain turn: reply text, no handoff', () => {
     expect(shapeProxyTurnResult(okView('hi back'), meta)).toEqual({
-      reply: 'hi back', handoff: false, spans: { agentMs: 12 }, sessionId: 'sess-1',
+      reply: 'hi back', handoff: false, spans: { agentMs: 12 }, sessionId: 'sess-1', failure: null, action: null, target: null,
     });
+  });
+  test('last tool round attributes action and target', () => {
+    const view = {
+      sessionStatus: 'ACTIVE',
+      turn: {
+        failure: 'tool_target_not_described: describe 404',
+        turnOutput: { conversationalText: "I couldn't complete that request." },
+        phases: { phase5_execution_synthesis: { toolRounds: [
+          { selectedAction: 'GetRecordDetails', invocation: { function: 'flow://ghost' } },
+        ] } },
+      },
+    };
+    expect(shapeProxyTurnResult(view, meta)).toMatchObject({ action: 'GetRecordDetails', target: 'flow://ghost' });
+  });
+  test('turn failure code surfaces, non-strings stay null', () => {
+    const failed = { sessionStatus: 'ACTIVE', turn: { failure: 'TOOL_BUDGET_EXHAUSTED', turnOutput: { conversationalText: "I couldn't complete that request." } } };
+    expect(shapeProxyTurnResult(failed, meta).failure).toBe('TOOL_BUDGET_EXHAUSTED');
+    const odd = { sessionStatus: 'ACTIVE', turn: { failure: { code: 1 }, turnOutput: { conversationalText: 'x' } } };
+    expect(shapeProxyTurnResult(odd, meta).failure).toBeNull();
   });
   test('HANDOFF_PAUSED session status escalates', () => {
     expect(shapeProxyTurnResult({ ...okView('bye'), sessionStatus: 'HANDOFF_PAUSED' }, meta).handoff).toBe(true);

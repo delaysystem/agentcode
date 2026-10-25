@@ -74,6 +74,13 @@ export interface ProxyTurnResult {
   /** Gateway session id backing this conversation (created on first turn).
    * The proxy drops unknown fields; this is for step-4/tests/operators. */
   sessionId: string;
+  /** Turn failure code when the turn failed (else null). Error codes only,
+   * never values; the proxy drops it, but idempotency rows keep it for ops. */
+  failure: string | null;
+  /** Last attempted action id + target (else nulls). Action identifiers
+   * only, never arguments; for ops attribution of turn failures. */
+  action: string | null;
+  target: string | null;
 }
 
 export interface ProxyTurnInput {
@@ -253,7 +260,7 @@ export function wireToProxyInput(scope: unknown, turn: unknown): ProxyTurnInput 
  * session view flips to HANDOFF_PAUSED. A paused session rejects new turns,
  * so a successful turn that reports a handoff escalated on THIS turn. */
 export function shapeProxyTurnResult(
-  view: { sessionStatus?: unknown; turn?: { turnOutput?: Record<string, unknown> | null } | null },
+  view: { sessionStatus?: unknown; turn?: { turnOutput?: Record<string, unknown> | null; failure?: unknown; phases?: Record<string, any> } | null },
   meta: { agentMs: number; sessionId: string },
 ): ProxyTurnResult {
   const output = view?.turn?.turnOutput ?? {};
@@ -261,7 +268,12 @@ export function shapeProxyTurnResult(
   const handoff = view?.sessionStatus === 'HANDOFF_PAUSED'
     || output.handoff != null
     || output.conversationalTextGenerator === 'laya';
-  return { reply, handoff, spans: { agentMs: meta.agentMs }, sessionId: meta.sessionId };
+  const failure = typeof view?.turn?.failure === 'string' ? view.turn.failure : null;
+  const rounds = view?.turn?.phases?.phase5_execution_synthesis?.toolRounds;
+  const lastRound = Array.isArray(rounds) ? rounds[rounds.length - 1] : undefined;
+  const action = typeof lastRound?.selectedAction === 'string' ? lastRound.selectedAction : null;
+  const target = typeof lastRound?.invocation?.function === 'string' ? lastRound.invocation.function : null;
+  return { reply, handoff, spans: { agentMs: meta.agentMs }, sessionId: meta.sessionId, failure, action, target };
 }
 
 /* ---------------------------------------------------------- orchestration */

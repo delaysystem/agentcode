@@ -45,10 +45,61 @@ export function normalizedLightningType(name:unknown,definitions:Record<string,a
   const type=normalizeActionSchema({'lightning:type':name},definitions).type;
   return typeof type==='string'?type:undefined;
 }
+const RECORD_ID_PATTERN='\\b[a-zA-Z0-9]{15}\\b|\\b[a-zA-Z0-9]{18}\\b';
+// Model-boundary rewrite (parameters only, never outputs): planners
+// cannot construct nested {sObjectInfo,id} recordInfo objects from chat
+// (proven declines even with exact JSON uttered), but copy record IDs
+// reliably. recordInfo-typed nodes become plain ID strings; the static
+// apiName rides as x-recordInfo so dispatch expands back pre-invoke.
+export function recordInfoBoundary(schema:any):any {
+  const out=clone(schema);
+  const walk=(node:any):void=>{
+    if(!node||typeof node!=='object')return;
+    if(Array.isArray(node)){node.forEach(walk);return;}
+    const t=node['lightning:type'],ref=node.$ref;
+    if(t==='lightning__recordInfoType'||(typeof ref==='string'&&ref.endsWith('lightning__recordInfoType'))){
+      const api=(node['lightning:sObjectInfo'] as any)?.apiName;
+      for(const k of Object.keys(node))delete node[k];
+      // Prefer bare IDs, but accept full record references too: models
+      // handed record JSON in the utterance copy objects verbatim instead
+      // of extracting IDs (09 bulk declines). Expansion passes objects
+      // through and the dispatch hook translates them for Salesforce.
+      node.description='Record ID (15- or 18-character Salesforce ID) or full {sObjectInfo, id} record reference.';
+      node.anyOf=[
+        {type:'string',pattern:RECORD_ID_PATTERN},
+        {type:'object',properties:{sObjectInfo:{type:'object'},id:{type:'string'}},required:['sObjectInfo','id']},
+      ];
+      if(typeof api==='string'&&api)node['x-recordInfo']={apiName:api};
+      return;
+    }
+    for(const v of Object.values(node))walk(v);
+  };
+  walk(out);return out;
+}
+// Pre-invoke expansion: ID strings at x-recordInfo-marked paths become
+// record references. Non-string values pass through untouched, so a
+// model that emits full objects anyway keeps working.
+export function expandRecordInfos(parameters:any,args:any):any {
+  const walk=(schema:any,value:any):any=>{
+    if(value===null||value===undefined)return value;
+    const api=schema?.['x-recordInfo']?.apiName;
+    if(typeof api==='string'&&api&&typeof value==='string')
+      return {sObjectInfo:{apiName:api},id:value};
+    if(schema?.type==='array'&&Array.isArray(value))
+      return value.map(v=>walk(schema.items,v));
+    if(value&&typeof value==='object'&&!Array.isArray(value)&&schema?.properties&&typeof schema.properties==='object'){
+      const out:any={...value};
+      for(const [k,v] of Object.entries(value))out[k]=walk(schema.properties[k],v);
+      return out;
+    }
+    return value;
+  };
+  return walk(parameters,args);
+}
 export function actionFunction(bundle:Bundle,id:string) {
   const a:any=bundle.policy.actions[id];assert(a,'ACTION_NOT_FOUND');
   const schema=(fields:any)=>({type:'object',additionalProperties:false,properties:Object.fromEntries(Object.entries<any>(fields).map(([n,{required,visible,...f}])=>[n,f])),required:Object.entries<any>(fields).filter(([,f])=>f.required).map(([n])=>n)});
-  return {name:id,description:a.sourceContract?.source?.description??a.description??'',parameters:normalizeActionSchema(a.inputSchema??schema(a.inputs),bundle.policy.schemaDefinitions),outputs:normalizeActionSchema(a.outputSchema??schema(a.outputs),bundle.policy.schemaDefinitions)};
+  return {name:id,description:a.sourceContract?.source?.description??a.description??'',parameters:normalizeActionSchema(recordInfoBoundary(a.inputSchema??schema(a.inputs)),bundle.policy.schemaDefinitions),outputs:normalizeActionSchema(a.outputSchema??schema(a.outputs),bundle.policy.schemaDefinitions)};
 }
 export const userInputFunction={name:'userInput',description:'Displays an input form for the user to pass inputs for a given function. Always use this to ask for function input rather than only asking a question',parameters:{type:'object',properties:{caption:{type:'string'},functionName:{type:'string',description:"target function that the inputs will be used for. The function name should not include any namespaces (e.g., avoid using periods '.')"},properties:{type:'array',items:{type:'string'},minItems:1,uniqueItems:true,description:'top-level input property names of the target function to collect user inputs for. Never add input parameter child properties in this array'}},required:['caption','functionName','properties'],additionalProperties:false}};
 const array=(v:any)=>v==null?[]:Array.isArray(v)?v:[v];

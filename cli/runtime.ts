@@ -28,9 +28,14 @@ function mergeRequirements(results:any[]):VerbatimMergeRequirement[] {
   return [...byValue.values()];
 }
 function missingVerbatimValues(text:string,requirements:VerbatimMergeRequirement[]) {return requirements.filter(requirement=>requirement.visibility==='natural'&&!text.includes(requirement.value));}
+// Max action-dispatch rounds per turn. Confirm-after-act flows need lookup
+// chains (customer -> record -> related record); 2 starves them into
+// TOOL_BUDGET_EXHAUSTED. Policy may lower (never raise past 3); the model
+// budget stays the runaway backstop.
+export function maxToolRounds(policy:any):number {const v=policy?.budgets?.maxToolRounds;return Math.min(3,Number.isInteger(v)?v:3);}
 function appendVerbatimValues(text:string,requirements:VerbatimMergeRequirement[]) {return text.trimEnd()+'\n'+requirements.filter(requirement=>requirement.visibility==='natural').map(requirement=>requirement.value).join('\n');}
 const internalMergeDisclosure=/\b(?:raw|database|observations?|serialized|json|variables?|merge fields?|templates?|providers?|queries?)\b/i;
-import { buildAgentforceInput, actionFunction, userInputFunction, suppliedAgentforceProfile } from './agentforce-input.ts';
+import { buildAgentforceInput, actionFunction, expandRecordInfos, userInputFunction, suppliedAgentforceProfile } from './agentforce-input.ts';
 
 const ajv=new Ajv({strict:false,allErrors:true});
 const inferValid=ajv.compile(inferenceSchema),synthesisValid=ajv.compile(synthesisSchema),planValid=ajv.compile(planSchema),fusedValid=ajv.compile(fusedSchema);
@@ -547,7 +552,7 @@ export class Runtime {
       const control=before??await this.nativeSteps(native.instructions,s,owner,record,frame,depth);
       if(control?.kind==='transition')continue;
       if(control){frame.control=control;await this.nativeSteps(native.after,s,owner,record,frame,depth);return;}
-      for(let round=0;round<=Math.min(2,this.bundle.policy.budgets?.maxToolRounds??2);round++) {
+      for(let round=0;round<=maxToolRounds(this.bundle.policy);round++) {
         if(round>0)for(const tool of native.tools)if(tool.kind==='action' && (!tool.condition || (await this.eval(tool.condition.cel,s)).celOutcome==='TRUE')) {
           const confirmation=await this.presentConfirmation(s,owner,record,tool.action!);if(confirmation){frame.control={kind:'confirmation',reply:confirmation};return;}
         }
@@ -858,10 +863,21 @@ export class Runtime {
   private async dispatchAction(s:Session,owner:string,a:Action,model:any,init:boolean,input:any) {
     assert(await this.store.version(s.tenant,s.id)===s.version,'STATE_VERSION_CONFLICT');
     const gate=await this.gate(a,s,init);assert(gate.allowed,'PRE_DISPATCH_GATE_DENIED');
-    const args=this.arguments(a,s,model),key=hash([s.id,this.retryTurnId??s.turn,a.id,args]);
+    // Model args arrive PII-masked (synthetic substitutes); Salesforce tools
+    // cannot resolve synthetics, so restore to real values exactly like
+    // validateArguments before binding (restore is non-mutating, so the
+    // validator's copy never reaches dispatch without this).
+    if(this.integrations)model=this.integrations.restore(s,model);
+    let args=this.arguments(a,s,model);
+    const key=hash([s.id,this.retryTurnId??s.turn,a.id,args]);
     const dateEvidence=this.dateEvidence(a,args,s);
     const schema=actionFunction(this.bundle,a.id).parameters;
     assert(await schemaMatches(schema,args,async(pattern,value)=>(await this.eval('variables.formatValue.matches('+JSON.stringify(pattern)+')',{...s,variables:{formatValue:value}})).celOutcome==='TRUE'),'ACTION_ARGUMENT_SCHEMA_INVALID');
+    // ID strings at recordInfo-marked paths expand to record references
+    // AFTER validation (which runs on the model-shape schema) so the
+    // intent hash, the invoked payload, and the recorded invocation all
+    // carry sent truth. Non-string values pass through untouched.
+    args=expandRecordInfos(schema,args);
     const operation='dispatch:'+hash(input);
     if(this.bundle.policy.actionMode==='console' && s.mockWait && !a.target.startsWith('prompt://'))await this.dependencyOutput(s,'action',a.id,a.target,args,outputSchema(a),operation);
     // Needle disabled: ||s.integrations?.needle==='activate'
@@ -1597,7 +1613,7 @@ export class Runtime {
     const priorRequirements=[...this.retryMergeRequirements(s),...[...(turn.phases.phase1_intercept.directives??[]),...(p5.directives??[])].flatMap((directive:any)=>directive.invocation?.verbatimMergeRequirements??[])];
     if(priorRequirements.length)groundedResults.push({verbatimMergeRequirements:priorRequirements});
     const seen=new Set<string>();let classA=0;
-    for(let round=0;round<=Math.min(2,this.bundle.policy.budgets?.maxToolRounds??2);round++) {
+    for(let round=0;round<=maxToolRounds(this.bundle.policy);round++) {
       const activeTopic=this.bundle.policy.topics.find(t=>t.id===s.activeTopic)!;
       const facts=Object.fromEntries(activeTopic.visible.filter(name=>this.bundle.policy.variables[name]?.tier>0).map(name=>[name,{value:s.variables[name],source:s.provenance[name]}]));
       const tools=gating.availableActions.map((id:string)=>{const a=this.action(id),f=actionFunction(this.bundle,id);return {id,description:f.description,parameters:f.parameters,outputs:f.outputs,inputs:a.inputs,bindings:a.bindings};});
@@ -1620,7 +1636,7 @@ export class Runtime {
         const form=await this.inputForm(reply.arguments,gating.availableActions);s.inputForm={functionName:form.functionName,properties:form.properties,caption:form.caption};
         turn.userInput=form;turn.turnOutput={conversationalText:form.caption,conversationalTextGenerator:'form:userInput',conversationalTextProvenance:'source'};break;
       }
-      assert(round<Math.min(2,this.bundle.policy.budgets?.maxToolRounds??2),'TOOL_BUDGET_EXHAUSTED');
+      assert(round<maxToolRounds(this.bundle.policy),'TOOL_BUDGET_EXHAUSTED');
       assert(gating.availableActions.includes(reply.action),'ACTION_NOT_EXPOSED');
       const a=this.action(reply.action),args=this.arguments(a,s,reply.arguments??{}),key=hash([a.id,args]);
       assert(!seen.has(key),'REPEATED_ACTION_BUDGET_EXHAUSTED');seen.add(key);if(a.class==='A')assert(++classA<=1,'CLASS_A_BUDGET_EXHAUSTED');
@@ -1660,6 +1676,42 @@ export class Runtime {
     const prose=(v:any):any=>Array.isArray(v)?v.map(prose):v && typeof v==='object'?Object.fromEntries(Object.entries(v).filter(([key])=>/instruction|description|scope|label|policy/i.test(key)).map(([key,value])=>[key,prose(value)])):v;
     return {planner:prose(source.planner??{}),topics:(source.topics??[]).map(prose)};
   }
+  // Prior-turn SUCCESS results from this session's trace (bounded,
+  // output-compacted): follow-up turns ("is the $37 credit on the
+  // record?") must be answerable grounded. Prior results were evidenced
+  // when produced and already disclosed to this user in-session, so
+  // referencing them is sound; the tier-0 rule in grounded() stays
+  // absolute regardless. Reads turn records generically (any phase key
+  // carrying toolRounds), so supervisor and normal paths both work when
+  // their records carry invocation results.
+  private priorResults():Array<{action:string;actionClass:string|null;status:string;outputs:any}> {
+    const trace=this.activeState?.trace;
+    if(!Array.isArray(trace)||!trace.length)return [];
+    const out:Array<{action:string;actionClass:string|null;status:string;outputs:any}>=[];
+    for(const turn of trace.slice(-4)) {
+      const phases=turn?.phases;
+      if(!phases||typeof phases!=='object')continue;
+      for(const ph of Object.values<any>(phases)) {
+        for(const round of ph?.toolRounds??[]) {
+          const res=round?.invocation?.result;
+          if(!res||res.status!=='SUCCESS')continue;
+          let cls:string|null=null;
+          try{cls=this.action(round.selectedAction)?.class??null;}catch{cls=null;}
+          out.push({action:round.selectedAction,status:'SUCCESS',actionClass:cls,outputs:this.compactPriorOutputs(res.outputs)});
+        }
+      }
+    }
+    return out;
+  }
+  private compactPriorOutputs(value:any,depth=0):any {
+    if(value===null||value===undefined)return value;
+    if(typeof value==='number'||typeof value==='boolean')return value;
+    if(typeof value==='string')return value.length>200?value.slice(0,200):value;
+    if(depth>3)return Array.isArray(value)?`[...${value.length}]`:'{...}';
+    if(Array.isArray(value))return value.slice(0,8).map((v)=>this.compactPriorOutputs(v,depth+1));
+    if(typeof value==='object')return Object.fromEntries(Object.entries(value).map(([k,v])=>[k,this.compactPriorOutputs(v,depth+1)]));
+    return null;
+  }
   private grounded(text:string,facts:any,results:any[]) {
     const hasNumber=(value:any,target:number,depth=0):boolean=>{
       if(depth>16)return false;
@@ -1673,16 +1725,18 @@ export class Runtime {
       const value=this.activeState?.variables[name];
       if(typeof value==='string' && value.length>=4 && text.includes(value))return false;
     }
-    const evidence=canonical([facts,results]);
+    const prior=this.priorResults();
+    const evidence=canonical([facts,results,prior]);
     const temporalEvidence=canonical([this.activeState?.working?.turn?.clientInput??'',turnClock(this.clock||this.started,this.activeState?.timeZone??'UTC')]);
     const tokens=text.match(/\$\d+(?:\.\d{2})?|\b\d{4}-\d{2}-\d{2}\b|\b[A-Z]{2,}-[\w-]+\b/g)??[];
     for(const token of tokens) {
-      if(token.startsWith('$')) {if(!hasNumber([facts,results],Number(token.slice(1))))return false;}
+      if(token.startsWith('$')) {if(!hasNumber([facts,results,prior],Number(token.slice(1))))return false;}
       else if(!evidence.includes(token) && !(/^\d{4}-\d{2}-\d{2}$/.test(token) && temporalEvidence.includes(token)))return false;
     }
     const stateWrite=Object.values<any>(facts).some(f=>f.source?.writer==='model');
-    if(/\b(refunded|issued|completed|created|updated)\b/i.test(text) && !results.length && !stateWrite)return false;
-    if(/\b(refunded|refund issued)\b/i.test(text) && !results.some(r=>r.actionClass==='A'))return false;
+    const priorSuccess=prior.some(r=>r.status==='SUCCESS');
+    if(/\b(refunded|issued|completed|created|updated)\b/i.test(text) && !results.length && !stateWrite && !priorSuccess)return false;
+    if(/\b(refunded|refund issued)\b/i.test(text) && !results.some(r=>r.actionClass==='A') && !prior.some(r=>r.actionClass==='A'))return false;
     return text.length<=8000;
   }
   // A reply fully contained in one call's output while other calls returned
