@@ -1,5 +1,6 @@
 import { For, Show, createEffect, createSignal } from 'solid-js';
 import { JsonSection } from './Json';
+import { ApiProof } from './ProofView';
 import { TraceView } from './TraceView';
 import type { TurnEntry } from '../contracts';
 
@@ -62,6 +63,7 @@ export function TurnView(props: { entry: TurnEntry; index: number; isLatest: boo
         <span class="who">Agent{!turn().failure&&turn().turnOutput?.generator ? ' · ' + turn().turnOutput.generator : ''}{!turn().failure&&turn().turnOutput?.reasoning ? ' · ' + turn().turnOutput.reasoning : ''}</span>
         <p>{turn().failure ? failureReply() : turn().turnOutput?.conversationalText ?? '[no outbound message]'}</p>
       </div>
+      <ApiProof turn={turn()} />
       <Show when={turn().failure}><div class="alert warn" role="alert">{integrationFailure()?'The turn stopped before continuing.':'The worker retried this request automatically.'} Final error: <code>{String(turn().failure)}</code></div></Show>
       <Show when={props.isLatest && turn().failure}>
         <div class="row">

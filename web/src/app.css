@@ -114,3 +114,8 @@ h1 { font-size: 20px; margin: 0 0 4px; font-weight: 650; }
 .integrations textarea { width: 100%; min-height: 70px; padding: 8px; font: inherit; }
 .trust-lanes { display: flex; flex-wrap: wrap; gap: 24px; }
 .trust-lanes > div { display: grid; gap: 8px; }
+/* action api proof: real outputs as visible text */
+.proofcall { border-top: 1px dashed var(--line); margin-top: 8px; padding-top: 6px; }
+.proofcall:first-child { border-top: none; margin-top: 0; padding-top: 0; }
+.proofhead { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; margin-bottom: 4px; }
+.proofpre { background: var(--bg); border: 1px solid var(--line); border-radius: 4px; padding: 8px 10px; font-size: 12px; max-height: 260px; overflow: auto; white-space: pre-wrap; word-break: break-word; margin: 4px 0; }
