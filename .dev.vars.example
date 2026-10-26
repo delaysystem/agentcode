@@ -18,6 +18,25 @@ GROQ_API_KEY=""
 # Optionally select an existing gateway in the same Wrangler account.
 # CLOUDFLARE_AI_GATEWAY_ID="default"
 
+# Workers AI fallback ladder (all optional; every layer defaults ON).
+# Master switch + per-layer kill switches: 0/off/false/no disables.
+# FALLBACK_LADDER="1"
+# FALLBACK_L1="1"  # alternate Workers AI model (per-model limits only)
+# FALLBACK_L2="1"  # alternate gateway provider where keys are configured
+# FALLBACK_L3="1"  # degraded deterministic-only trust (session must also opt in via trustAllowDegraded)
+# Rung order after primary + tries per rung delegate.
+# FALLBACK_ORDER="L1,L2"
+# FALLBACK_L1_MODELS="@cf/google/gemma-4-26b-a4b-it"
+# FALLBACK_L2_PROVIDERS="groq,google"
+# FALLBACK_L1_ATTEMPTS="1"
+# FALLBACK_L2_ATTEMPTS="1"
+# Same-account circuit-breaker cooldown before a half-open probe (ms).
+# FALLBACK_BREAKER_COOLDOWN_MS="300000"
+# Minimum remaining turn budget to start a rung (ms).
+# FALLBACK_MIN_RUNG_MS="1000"
+# Sample rate for uneventful per-turn ladder logs (fallback/degraded/unavailable always log).
+# FALLBACK_LOG_SAMPLE="0.05"
+
 # Signed RPC: agentcode -> tubot-sf-auth snapshot API (agentcode caller id).
 # Generate with the command at the top; 64 hex chars. Must match
 # AUTH_CALLER_KEY_AGENTCODE in tubot-sf-auth/.dev.vars or snapshot

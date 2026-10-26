@@ -1,6 +1,13 @@
 {
   "$schema": "node_modules/wrangler/config-schema.json",
   "name": "agentcode-web-local",
+  "observability": {
+    "enabled": true,
+    // Billing: automatic invocation logs + traces bill per persisted event
+    // (Oct 2026: ~21M events ≈ $0.72). App console logs still persist.
+    "logs": { "enabled": true, "invocation_logs": false },
+    "traces": { "enabled": false }
+  },
   "main": "web/worker.ts",
   "tsconfig": "web/tsconfig.json",
   "compatibility_date": "2026-10-05",
@@ -29,6 +36,13 @@
     "staging": {
       "name": "agentcode-web-staging",
       "workers_dev": true,
+      "observability": {
+        "enabled": true,
+        // Billing: automatic invocation logs + traces bill per persisted event.
+        // App console logs still persist.
+        "logs": { "enabled": true, "invocation_logs": false },
+        "traces": { "enabled": false }
+      },
       "vars": { "SIMULATION_LOCAL": "true" },
       "ai": { "binding": "AI", "remote": true },
       "services": [

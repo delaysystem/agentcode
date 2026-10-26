@@ -1,5 +1,6 @@
 import { Database } from 'bun:sqlite';
-import { beforeEach, describe, expect, test } from 'bun:test';
+import { afterEach, beforeEach, describe, expect, test } from 'bun:test';
+import { createHash, createHmac } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 // Envelopes are signed with the REAL proxy signer: every guard accept proves
@@ -7,6 +8,7 @@ import { join } from 'node:path';
 import { signAgentRpcArgs } from '../../tubot-sf-proxy/src/agent-sign.ts';
 import { HttpError, httpError } from '../src/gateway-env.ts';
 import type { GatewayEnv, PanelIdentity } from '../src/gateway-env.ts';
+import { decodeSpoofVerdicts } from '../src/turn-context.ts';
 import {
   AGENT_RPC_CALLER_ID, AgentTurnBroker, PROXY_CONVERSATION_CHANNEL_PREFIX,
   PROXY_TURN_IDEMPOTENCY_ENDPOINT, PROXY_TURN_SERVICE_USER, PROXY_TURN_TEXT_MAX,
@@ -35,6 +37,7 @@ const turnOf = (over: Record<string, unknown> = {}) => ({
 function makeD1() {
   const sqlite = new Database(':memory:');
   sqlite.exec(readFileSync(join(import.meta.dir, '../migrations/0009_gateway.sql'), 'utf8'));
+  sqlite.exec(readFileSync(join(import.meta.dir, '../migrations/0013_gateway_spoof_verdicts.sql'), 'utf8'));
   const db = {
     prepare(sql: string) {
       return {
@@ -47,10 +50,18 @@ function makeD1() {
               const info = stmt.run(...params);
               return { success: true, meta: { changes: Number(info.changes) } };
             },
+            __sql: sql,
+            __params: params,
           };
         },
       };
     },
+    batch: async (statements: Array<{ __sql: string; __params: unknown[] }>) =>
+      statements.map((s) => ({
+        success: true,
+        results: sqlite.prepare(s.__sql).all(...s.__params) ?? [],
+        meta: {},
+      })),
   } as unknown as D1Database;
   return { db, sqlite };
 }
@@ -60,6 +71,36 @@ const makeEnv = (over: Record<string, unknown> = {}) => ({
 } as unknown as GatewayEnv);
 
 const IDENTITY: PanelIdentity = { userId: 'u1', email: '', name: '', teamId: TEAM, teamName: '' };
+
+// Queued-fetch stub for the turn-context verifier's live-SF reads (mirrors
+// turn-context.test.ts): versions -> conversation -> session -> end-user.
+const realFetch = globalThis.fetch;
+let fetchQueue: Array<() => Response> = [];
+afterEach(() => {
+  globalThis.fetch = realFetch;
+  fetchQueue = [];
+});
+function stubFetch() {
+  globalThis.fetch = (async () => {
+    const next = fetchQueue.shift();
+    if (!next) throw new Error('fetch double exhausted');
+    return next();
+  }) as typeof fetch;
+}
+const jsonOk = (body: unknown) => () => Response.json(body);
+
+/** Env with the sf-auth token binding the verifier resolves connections through. */
+const makeVerifyEnv = (db: D1Database) => ({
+  STATE: db,
+  PROXY_AGENT_CALLER_KEY: KEY,
+  SF_AUTH_CALLER_KEY: 'k'.repeat(40),
+  SF_AUTH: {
+    getTokenForChannel: async () => ({
+      accessToken: 'tok-live', instanceUrl: 'https://orgfarm-1-dev-ed.develop.my.salesforce.com',
+      expiresAt: Date.now() + 3600_000, orgId: ORG_A, teamId: TEAM,
+    }),
+  },
+} as unknown as GatewayEnv);
 
 const okView = (text: string) => ({
   sessionStatus: 'ACTIVE', turn: { turnOutput: { conversationalText: text } },
@@ -312,7 +353,8 @@ describe('proxyTurn orchestration (pin + idempotency)', () => {
     const created = calls.filter(([k]) => k === 'create');
     expect(created).toHaveLength(1);
     expect(created[0][1]).toEqual({
-      sfAuth: { org: ORG_A, agent: AGENT }, channel: CHANNEL, subject: 'conv-1', layaAuto: true,
+      sfAuth: { org: ORG_A, agent: AGENT }, actionMode: 'real', channel: CHANNEL, subject: 'conv-1', layaAuto: true,
+      linked: {}, linkedDropUnknown: true, linkedVerified: [],
     });
     // Pin row anchors (team, namespaced channel, conversation) -> session.
     expect(await pinRow(env, 'conv-1')).toEqual({ gateway_session_id: result.sessionId });
@@ -326,6 +368,19 @@ describe('proxyTurn orchestration (pin + idempotency)', () => {
       .first<{ payload_hash: string; response: string }>();
     expect(stored).toBeTruthy();
     expect(JSON.parse(stored!.response)).toEqual(result);
+  });
+
+  test('proxy-created sfAuth sessions run tools live, never console dry-run', async () => {
+    // Regression: an omitted actionMode compiled sf snapshots to console
+    // (auto + legacyxml), so tool turns replied LOGGED dry-run text
+    // ("calling action://... No action output was generated") instead of
+    // live outputs. The product path must request real mode explicitly.
+    const env = makeEnv();
+    const { calls, deps } = makeDeps();
+    await proxyTurn(env, IDENTITY, inputOf(), deps);
+    const created = calls.filter(([k]) => k === 'create');
+    expect(created).toHaveLength(1);
+    expect((created[0][1] as Record<string, unknown>).actionMode).toBe('real');
   });
 
   test('second turn on the same conversation resumes the pinned session', async () => {
@@ -424,6 +479,7 @@ describe('proxyTurn orchestration (pin + idempotency)', () => {
     await proxyTurn(env, IDENTITY, { ...rest, agentScript: 'some/script' }, deps);
     expect(calls.filter(([k]) => k === 'create')[0][1]).toEqual({
       agentScript: 'some/script', channel: CHANNEL, subject: 'conv-1', layaAuto: true,
+      linked: {}, linkedDropUnknown: true, linkedVerified: [],
     });
   });
 
@@ -433,6 +489,162 @@ describe('proxyTurn orchestration (pin + idempotency)', () => {
     const result = await proxyTurn(env, IDENTITY, inputOf(), deps);
     expect(result.handoff).toBe(true);
     expect(result.reply).toBe('escalating');
+  });
+
+  test('pin row persists empty spoof verdicts when verification passes through', async () => {
+    const env = makeEnv();
+    const { deps } = makeDeps();
+    // Non-guid subject: the verifier passes through unlabeled.
+    await proxyTurn(env, IDENTITY, inputOf(), deps);
+    const row = await env.STATE.prepare('SELECT spoof_verdicts FROM gateway_conversations WHERE tenant = ? AND channel_id = ? AND subject = ?')
+      .bind(TEAM, PROXY_CONVERSATION_CHANNEL_PREFIX + CHANNEL, 'conv-1')
+      .first<{ spoof_verdicts: string }>();
+    expect(decodeSpoofVerdicts(row!.spoof_verdicts)).toEqual({ verified: [], matched: {} });
+  });
+
+  test('forged linked values persist mismatched verdicts on the pin row (B5)', async () => {
+    stubFetch();
+    fetchQueue = [
+      jsonOk([{ version: '68.0' }]),
+      jsonOk({ records: [{ Id: '0Mw000000000001EAA' }] }),
+      jsonOk({
+        records: [{
+          Id: '0Mw000000000002EAA', MessagingChannelId: CHANNEL,
+          MessagingEndUserId: '0Pa000000000001EAA', EndUserContactId: '003000000000001EAA',
+          EndUserAccountId: '001000000000001EAA', EndUserLanguage: 'en_US',
+          ChannelType: 'Embedded', Status: 'Active',
+        }],
+      }),
+      jsonOk({ records: [{ Id: '0Pa000000000001EAA', ContactId: '003000000000001EAA' }] }),
+    ];
+    const { db } = makeD1();
+    const env = makeVerifyEnv(db);
+    const { deps } = makeDeps();
+    const guid = '11111111-2222-4333-8444-555555555555';
+    await proxyTurn(env, IDENTITY, inputOf({
+      conversationId: guid,
+      linked: { EndUserId: '0Pa000000000009EAA', ContactId: '003000000000009EAA' },
+    }), deps);
+    const row = await env.STATE.prepare('SELECT spoof_verdicts FROM gateway_conversations WHERE tenant = ? AND channel_id = ? AND subject = ?')
+      .bind(TEAM, PROXY_CONVERSATION_CHANNEL_PREFIX + CHANNEL, guid)
+      .first<{ spoof_verdicts: string }>();
+    expect(row).toBeTruthy();
+    const verdicts = decodeSpoofVerdicts(row!.spoof_verdicts);
+    expect(verdicts!.matched['EndUserId']).toBe(false);
+    expect(verdicts!.matched['ContactId']).toBe(false);
+    expect(verdicts!.verified).toContain('EndUserId');
+    expect(verdicts!.verified).toContain('ContactId');
+    // PII rule: the persisted payload carries names + booleans only — the
+    // forged values AND the server-truth values must both be absent.
+    for (const secret of ['0Pa000000000009EAA', '003000000000009EAA', '0Pa000000000001EAA', '003000000000001EAA']) {
+      expect(row!.spoof_verdicts).not.toContain(secret);
+    }
+  });
+
+  test('mismatched pin-create POSTs a signed names-only event to the panel ingest route (S1)', async () => {
+    stubFetch();
+    const inner = globalThis.fetch;
+    const seen: Array<{ url: string; init: RequestInit }> = [];
+    globalThis.fetch = (async (url: unknown, init: unknown) => {
+      if (typeof url === 'string' && url.includes('/internal/security/spoof-mismatch')) {
+        seen.push({ url, init: init as RequestInit });
+        return Response.json({ ok: true });
+      }
+      return (inner as typeof fetch)(url as string, init as RequestInit);
+    }) as typeof fetch;
+    fetchQueue = [
+      jsonOk([{ version: '68.0' }]),
+      jsonOk({ records: [{ Id: '0Mw000000000001EAA' }] }),
+      jsonOk({
+        records: [{
+          Id: '0Mw000000000002EAA', MessagingChannelId: CHANNEL,
+          MessagingEndUserId: '0Pa000000000001EAA', EndUserContactId: '003000000000001EAA',
+          EndUserAccountId: '001000000000001EAA', EndUserLanguage: 'en_US',
+          ChannelType: 'Embedded', Status: 'Active',
+        }],
+      }),
+      jsonOk({ records: [{ Id: '0Pa000000000001EAA', ContactId: '003000000000001EAA' }] }),
+    ];
+    const SPOOF_KEY = 'test-spoof-mismatch-key-0123456789abcdef';
+    const { db } = makeD1();
+    const env = {
+      ...makeVerifyEnv(db), SPOOF_MISMATCH_INTERNAL_KEY: SPOOF_KEY, PANEL_BASE_URL: 'https://panel.test',
+    } as unknown as GatewayEnv;
+    const { deps } = makeDeps();
+    const guid = '22222222-3333-4444-8555-666666666666';
+    const result = await proxyTurn(env, IDENTITY, inputOf({
+      conversationId: guid,
+      linked: { EndUserId: '0Pa000000000009EAA', ContactId: '003000000000009EAA' },
+    }), deps);
+    expect(result.reply).toBe('reply:hello');
+    expect(seen).toHaveLength(1);
+    expect(seen[0].url).toBe('https://panel.test/internal/security/spoof-mismatch');
+    expect(seen[0].init.method).toBe('POST');
+    const headers = seen[0].init.headers as Record<string, string>;
+    expect(headers['x-tubot-sf-auth-timestamp']).toMatch(/^\d{10}$/);
+    expect(headers['x-tubot-sf-auth-nonce']).toMatch(/^[A-Za-z0-9_-]{24}$/);
+    // Strict allowlist: exactly the 6 names-only fields, no values.
+    const rawBody = seen[0].init.body as string;
+    const parsed = JSON.parse(rawBody) as Record<string, unknown>;
+    expect(Object.keys(parsed).sort()).toEqual(
+      ['channelId', 'mismatchedKeys', 'orgId', 'sessionSubject', 'teamId', 'verifiedCount'],
+    );
+    expect(parsed.teamId).toBe(TEAM);
+    expect(parsed.orgId).toBe(ORG_A);
+    expect(parsed.channelId).toBe(CHANNEL);
+    expect(parsed.sessionSubject).toBe(guid);
+    expect([...(parsed.mismatchedKeys as string[])].sort()).toEqual(['ContactId', 'EndUserId']);
+    expect(parsed.verifiedCount).toBeGreaterThanOrEqual(2);
+    for (const secret of ['0Pa000000000009EAA', '003000000000009EAA', '0Pa000000000001EAA', '003000000000001EAA']) {
+      expect(rawBody).not.toContain(secret);
+    }
+    // Byte-compat with the panel verifier: independently recompute the HMAC.
+    const bodyDigest = createHash('sha256').update(rawBody, 'utf8').digest('base64url');
+    const canonical = `POST\n/internal/security/spoof-mismatch\n${headers['x-tubot-sf-auth-timestamp']}\n${headers['x-tubot-sf-auth-nonce']}\n${bodyDigest}`;
+    expect(headers['x-tubot-sf-auth-signature'])
+      .toBe(createHmac('sha256', SPOOF_KEY).update(canonical, 'utf8').digest('base64url'));
+  });
+
+  test('clean pin-create sends no ingest POST (S1)', async () => {
+    stubFetch();
+    fetchQueue = [];
+    const env = makeEnv({
+      SPOOF_MISMATCH_INTERNAL_KEY: 'test-spoof-mismatch-key-0123456789abcdef',
+      PANEL_BASE_URL: 'https://panel.test',
+    });
+    const { deps } = makeDeps();
+    // Non-guid subject: pass-through verification, zero fetches. Any POST (or
+    // any fetch at all) exhausts the empty queue and fails the test.
+    const result = await proxyTurn(env, IDENTITY, inputOf(), deps);
+    expect(result.reply).toBe('reply:hello');
+  });
+
+  test('mismatched turn without the ingest key still succeeds and sends nothing (S1)', async () => {
+    stubFetch();
+    fetchQueue = [
+      jsonOk([{ version: '68.0' }]),
+      jsonOk({ records: [{ Id: '0Mw000000000001EAA' }] }),
+      jsonOk({
+        records: [{
+          Id: '0Mw000000000002EAA', MessagingChannelId: CHANNEL,
+          MessagingEndUserId: '0Pa000000000001EAA', EndUserContactId: '003000000000001EAA',
+          EndUserAccountId: '001000000000001EAA', EndUserLanguage: 'en_US',
+          ChannelType: 'Embedded', Status: 'Active',
+        }],
+      }),
+      jsonOk({ records: [{ Id: '0Pa000000000001EAA', ContactId: '003000000000001EAA' }] }),
+    ];
+    const { db } = makeD1();
+    const env = makeVerifyEnv(db);
+    const { deps } = makeDeps();
+    const guid = '33333333-4444-4555-8666-777777777777';
+    // No SPOOF_MISMATCH_INTERNAL_KEY: a 5th fetch (the POST) would exhaust
+    // the queue and fail; the turn itself must still succeed.
+    const result = await proxyTurn(env, IDENTITY, inputOf({
+      conversationId: guid,
+      linked: { EndUserId: '0Pa000000000009EAA', ContactId: '003000000000009EAA' },
+    }), deps);
+    expect(result.reply).toBe('reply:hello');
   });
 });
 
@@ -448,7 +660,8 @@ describe('agentTurnHandler (guard-first RPC body)', () => {
     const created = calls.filter(([k]) => k === 'create');
     expect(created).toHaveLength(1);
     expect(created[0][1]).toEqual({
-      sfAuth: { org: ORG_A, agent: AGENT }, channel: CHANNEL, subject: 'conv-1', layaAuto: true,
+      sfAuth: { org: ORG_A, agent: AGENT }, actionMode: 'real', channel: CHANNEL, subject: 'conv-1', layaAuto: true,
+      linked: {}, linkedDropUnknown: true, linkedVerified: [],
     });
     // Tenant scoping comes from the verified scope teamId.
     const pin = await env.STATE.prepare('SELECT tenant FROM gateway_conversations WHERE subject = ?')

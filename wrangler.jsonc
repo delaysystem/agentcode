@@ -15,7 +15,10 @@
 	"workers_dev": true,
 	"observability": {
 		"enabled": true,
-		"traces": { "enabled": true }
+		// Billing: automatic invocation logs + traces bill per persisted event
+		// (Oct 2026: ~21M events ≈ $0.72). App console logs still persist.
+		"logs": { "enabled": true, "invocation_logs": false },
+		"traces": { "enabled": false }
 	},
 	"upload_source_maps": true,
 	"ai": { "binding": "AI", "remote": true },

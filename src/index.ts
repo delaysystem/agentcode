@@ -138,7 +138,7 @@ export default {
       await checkRateLimit(env, 'tenant:' + identity.teamId, rateLimitFor(env));
 
       if (path === '/v1/me' && request.method === 'GET') return json({ ...identity });
-      if (path === '/v1/scripts' && request.method === 'GET') return json({ scripts: listScripts() });
+      if (path === '/v1/scripts' && request.method === 'GET') return json({ scripts: await listScripts() });
       if (path === '/v1/sf-agents' && request.method === 'GET') {
         return json({ agents: await listSfAgents(env, identity.teamId, new URL(request.url).searchParams.get('org')) });
       }
@@ -226,7 +226,9 @@ export default {
     for (const message of batch.messages) {
       try {
         if (batch.queue.endsWith('-dlq')) {
-          console.error(JSON.stringify({ level: 'error', event: 'gateway_dlq', body: message.body }));
+          console.error(JSON.stringify({ level: 'error', event: 'gateway_dlq',
+            kind: message.body?.kind, tenant: message.body?.tenant, channelId: message.body?.channelId,
+            eventId: message.body?.event?.id, eventType: message.body?.event?.type }));
           message.ack();
           continue;
         }

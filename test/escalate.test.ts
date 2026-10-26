@@ -8,7 +8,7 @@ import { resolveCreateIntegrations } from '../cli/integration-settings.ts';
 import { PROXY_CONVERSATION_CHANNEL_PREFIX } from '../src/proxy-turn.ts';
 import {
   ESCALATE_FIELD_HUMAN, ESCALATE_FIELD_QUEUE, ESCALATE_FIELD_REASON,
-  conversationResolveSoql, escalateToHuman, extractHandoffDecision,
+  conversationResolveSoql, escalateToHuman, extractHandoffDecision, resetFieldSurfaceCacheForTests,
   isConversationGuid, isSalesforceId, maybeEscalateHandoffTurn,
   parseResolveConversationId, parseResolveSession, parseSfAuthSourceOrg,
   sessionResolveSoql,
@@ -83,6 +83,7 @@ afterEach(() => {
   globalThis.fetch = realFetch;
   fetchCalls = [];
   fetchQueue = [];
+  resetFieldSurfaceCacheForTests();
 });
 function stubFetch() {
   globalThis.fetch = (async (url: unknown, init?: RequestInit) => {
@@ -113,9 +114,9 @@ describe('lookup shapes (org-probe-inputs correspondence)', () => {
     expect(conversationResolveSoql(GUID)).toBe(
       `SELECT Id FROM Conversation WHERE ConversationIdentifier = '${GUID}' LIMIT 1`);
   });
-  test('session resolve SOQL matches the searcher shape byte-for-byte', () => {
+  test('session resolve SOQL orders by CreatedDate ASC and fetches Status to prefer live session over Ended notification rows', () => {
     expect(sessionResolveSoql(CONV_ID)).toBe(
-      `SELECT Id, SessionKey FROM MessagingSession WHERE ConversationId = '${CONV_ID}' LIMIT 1`);
+      `SELECT Id, SessionKey, Status FROM MessagingSession WHERE ConversationId = '${CONV_ID}' ORDER BY CreatedDate ASC LIMIT 10`);
   });
   test('builders reject non-guid / non-id input before interpolation', () => {
     expect(() => conversationResolveSoql("x' OR '1'='1")).toThrow('ESCALATE_CONVERSATION_INVALID');
@@ -138,6 +139,12 @@ describe('lookup shapes (org-probe-inputs correspondence)', () => {
     expect(parseResolveConversationId(null)).toBeNull();
     expect(parseResolveSession({ records: [{ Id: SESSION_ROW, SessionKey: 'k' }] }))
       .toEqual({ id: SESSION_ROW, sessionKey: 'k' });
+    expect(parseResolveSession({
+      records: [
+        { Id: '0Mw000000000099EAA', SessionKey: 'ended-k', Status: 'Ended' },
+        { Id: SESSION_ROW, SessionKey: 'live-k', Status: 'Waiting' },
+      ],
+    })).toEqual({ id: SESSION_ROW, sessionKey: 'live-k' });
     expect(parseResolveSession({ records: [{ Id: SESSION_ROW }] }))
       .toEqual({ id: SESSION_ROW, sessionKey: null });
     expect(parseResolveSession({ records: [] })).toBeNull();
@@ -271,7 +278,7 @@ describe('escalateToHuman auth semantics (401/403 surfaced)', () => {
         },
       },
     });
-    fetchQueue.push(jsonOk([{ version: '68.0' }]), jsonOk({ records: [{ Id: CONV_ID }] }),
+    fetchQueue.push(jsonOk([{ version: '68.0' }]), jsonOk({ records: [{ QualifiedApiName: 'Escalate_To_Human__c' }] }), jsonOk({ records: [{ Id: CONV_ID }] }),
       jsonOk({ records: [{ Id: SESSION_ROW }] }), noContent());
     await escalateToHuman(env, scopeOf(), decisionOf());
     expect(seen!.channelId).toBe(CHANNEL);
@@ -286,19 +293,21 @@ describe('escalateToHuman live shapes (stubbed transport, real logic)', () => {
     stubFetch();
     fetchQueue.push(
       jsonOk([{ version: '67.0' }, { version: '68.0' }]),
+      jsonOk({ records: [{ QualifiedApiName: 'Escalate_To_Human__c' }] }),
       jsonOk({ records: [{ Id: CONV_ID }] }),
       jsonOk({ records: [{ Id: SESSION_ROW, SessionKey: 'sess-key' }] }),
       noContent(),
     );
     const result = await escalateToHuman(makeEnv(), scopeOf(), decisionOf());
     expect(result).toEqual({ sessionId: SESSION_ROW, queueName: 'Support_Queue' });
-    expect(fetchCalls).toHaveLength(4);
+    expect(fetchCalls).toHaveLength(5);
     expect(fetchCalls[0].url).toBe(INSTANCE + '/services/data/');
-    expect(fetchCalls[1].url).toBe(
-      INSTANCE + '/services/data/v68.0/query?q=' + encodeURIComponent(conversationResolveSoql(GUID)));
+    expect(fetchCalls[1].url).toContain(encodeURIComponent('FieldDefinition'));
     expect(fetchCalls[2].url).toBe(
+      INSTANCE + '/services/data/v68.0/query?q=' + encodeURIComponent(conversationResolveSoql(GUID)));
+    expect(fetchCalls[3].url).toBe(
       INSTANCE + '/services/data/v68.0/query?q=' + encodeURIComponent(sessionResolveSoql(CONV_ID)));
-    const patch = fetchCalls[3];
+    const patch = fetchCalls[4];
     expect(patch.method).toBe('PATCH');
     expect(patch.url).toBe(INSTANCE + `/services/data/v68.0/sobjects/MessagingSession/${SESSION_ROW}`);
     expect(patch.headers.authorization).toBe('Bearer tok-live');
@@ -312,32 +321,35 @@ describe('escalateToHuman live shapes (stubbed transport, real logic)', () => {
     stubFetch();
     fetchQueue.push(
       jsonOk([{ version: '68.0' }]),
+      jsonOk({ records: [{ QualifiedApiName: 'Escalate_To_Human__c' }] }),
       jsonOk({ records: [{ Id: SESSION_ROW }] }),
       noContent(),
     );
     const result = await escalateToHuman(makeEnv(), scopeOf({ conversationId: CONV_ID }), decisionOf());
     expect(result.sessionId).toBe(SESSION_ROW);
-    expect(fetchCalls).toHaveLength(3);
-    expect(fetchCalls[1].url).toContain(encodeURIComponent(sessionResolveSoql(CONV_ID)));
+    expect(fetchCalls).toHaveLength(4);
+    expect(fetchCalls[2].url).toContain(encodeURIComponent(sessionResolveSoql(CONV_ID)));
   });
   test('absent Conversation or Session rows surface 404 without patching', async () => {
     stubFetch();
-    fetchQueue.push(jsonOk([{ version: '68.0' }]), jsonOk({ records: [] }));
+    fetchQueue.push(jsonOk([{ version: '68.0' }]), jsonOk({ records: [{ QualifiedApiName: 'Escalate_To_Human__c' }] }), jsonOk({ records: [] }));
     expect(await errorOf(() => escalateToHuman(makeEnv(), scopeOf(), decisionOf())))
       .toEqual({ status: 404, code: 'ESCALATE_CONVERSATION_NOT_FOUND' });
-    expect(fetchCalls).toHaveLength(2);
+    expect(fetchCalls).toHaveLength(3);
     fetchCalls = [];
+    resetFieldSurfaceCacheForTests();
     fetchQueue.push(
-      jsonOk([{ version: '68.0' }]), jsonOk({ records: [{ Id: CONV_ID }] }), jsonOk({ records: [] }));
+      jsonOk([{ version: '68.0' }]), jsonOk({ records: [{ QualifiedApiName: 'Escalate_To_Human__c' }] }), jsonOk({ records: [{ Id: CONV_ID }] }), jsonOk({ records: [] }));
     expect(await errorOf(() => escalateToHuman(makeEnv(), scopeOf(), decisionOf())))
       .toEqual({ status: 404, code: 'ESCALATE_SESSION_NOT_FOUND' });
-    expect(fetchCalls).toHaveLength(3);
+    expect(fetchCalls).toHaveLength(4);
   });
   test('Salesforce PATCH auth failures surface 401/403', async () => {
     for (const [status, code] of [[401, 'SF_TOKEN_REJECTED'], [403, 'SF_ESCALATE_FORBIDDEN']] as const) {
       stubFetch();
+      resetFieldSurfaceCacheForTests();
       fetchQueue.push(
-        jsonOk([{ version: '68.0' }]), jsonOk({ records: [{ Id: CONV_ID }] }),
+        jsonOk([{ version: '68.0' }]), jsonOk({ records: [{ QualifiedApiName: 'Escalate_To_Human__c' }] }), jsonOk({ records: [{ Id: CONV_ID }] }),
         jsonOk({ records: [{ Id: SESSION_ROW }] }), statusOnly(status));
       expect(await errorOf(() => escalateToHuman(makeEnv(), scopeOf(), decisionOf())))
         .toEqual({ status, code });
@@ -347,11 +359,12 @@ describe('escalateToHuman live shapes (stubbed transport, real logic)', () => {
     stubFetch();
     fetchQueue.push(
       jsonOk([{ version: '59.0' }, { version: '68.0' }, { version: '67.0' }]),
+      jsonOk({ records: [{ QualifiedApiName: 'Escalate_To_Human__c' }] }),
       jsonOk({ records: [{ Id: SESSION_ROW }] }),
       noContent(),
     );
     await escalateToHuman(makeEnv(), scopeOf({ conversationId: CONV_ID }), decisionOf());
-    expect(fetchCalls[1].url).toContain('/services/data/v68.0/query');
+    expect(fetchCalls[2].url).toContain('/services/data/v68.0/query');
   });
   test('unusable version catalog surfaces 502', async () => {
     stubFetch();
@@ -381,13 +394,13 @@ describe('maybeEscalateHandoffTurn (pin-gated hook)', () => {
   test('pinned sfAuth handoff writes the live PATCH', async () => {
     stubFetch();
     fetchQueue.push(
-      jsonOk([{ version: '68.0' }]), jsonOk({ records: [{ Id: CONV_ID }] }),
+      jsonOk([{ version: '68.0' }]), jsonOk({ records: [{ QualifiedApiName: 'Escalate_To_Human__c' }] }), jsonOk({ records: [{ Id: CONV_ID }] }),
       jsonOk({ records: [{ Id: SESSION_ROW }] }), noContent());
     const env = makeEnv();
     await pinSession(env, 'gateway-session-1');
     await maybeEscalateHandoffTurn(env, IDENTITY, sessionOf(), handoffView());
-    expect(fetchCalls).toHaveLength(4);
-    expect(JSON.parse(fetchCalls[3].body!)[ESCALATE_FIELD_QUEUE]).toBe('Support_Queue');
+    expect(fetchCalls).toHaveLength(5);
+    expect(JSON.parse(fetchCalls[4].body!)[ESCALATE_FIELD_QUEUE]).toBe('Support_Queue');
   });
   test('unpinned, foreign-pin, and local-script sessions never touch Salesforce', async () => {
     stubFetch();
@@ -407,7 +420,7 @@ describe('maybeEscalateHandoffTurn (pin-gated hook)', () => {
   });
   test('write failures propagate (fail closed, no silent handoff)', async () => {
     stubFetch();
-    fetchQueue.push(jsonOk([{ version: '68.0' }]), jsonOk({ records: [] }));
+    fetchQueue.push(jsonOk([{ version: '68.0' }]), jsonOk({ records: [{ QualifiedApiName: 'Escalate_To_Human__c' }] }), jsonOk({ records: [] }));
     const env = makeEnv();
     await pinSession(env, 'gateway-session-1');
     expect(await errorOf(() => maybeEscalateHandoffTurn(env, IDENTITY, sessionOf(), handoffView())))
@@ -416,7 +429,7 @@ describe('maybeEscalateHandoffTurn (pin-gated hook)', () => {
   test('local-script handoffs skip the pin read; pinned sfAuth handoffs read once', async () => {
     stubFetch();
     fetchQueue.push(
-      jsonOk([{ version: '68.0' }]), jsonOk({ records: [{ Id: CONV_ID }] }),
+      jsonOk([{ version: '68.0' }]), jsonOk({ records: [{ QualifiedApiName: 'Escalate_To_Human__c' }] }), jsonOk({ records: [{ Id: CONV_ID }] }),
       jsonOk({ records: [{ Id: SESSION_ROW }] }), noContent());
     const env = makeEnv();
     await pinSession(env, 'gateway-session-1');
@@ -429,7 +442,7 @@ describe('maybeEscalateHandoffTurn (pin-gated hook)', () => {
     // Pinned sfAuth handoff: exactly one pin read, then the live PATCH.
     await maybeEscalateHandoffTurn(env, IDENTITY, sessionOf(), handoffView());
     expect(prepares).toBe(1);
-    expect(fetchCalls).toHaveLength(4);
+    expect(fetchCalls).toHaveLength(5);
   });
 });
 
@@ -446,5 +459,53 @@ describe('resolveCreateIntegrations (layaAuto merge)', () => {
   test('explicit laya without rules still fails closed', () => {
     expect(() => resolveCreateIntegrations({ laya: true }, '', false)).toThrow('HANDOFF_RULES_REQUIRED');
     expect(() => resolveCreateIntegrations({ laya: true }, '', true)).toThrow('HANDOFF_RULES_REQUIRED');
+  });
+});
+
+describe('field surface (packaged vs unpackaged orgs)', () => {
+  test('namespaced org PATCHes tubot__ keys', async () => {
+    stubFetch();
+    fetchQueue.push(
+      jsonOk([{ version: '68.0' }]),
+      jsonOk({ records: [{ QualifiedApiName: 'tubot__Escalate_To_Human__c' }] }),
+      jsonOk({ records: [{ Id: CONV_ID }] }),
+      jsonOk({ records: [{ Id: SESSION_ROW }] }),
+      noContent(),
+    );
+    await escalateToHuman(makeEnv(), scopeOf(), decisionOf());
+    const patch = JSON.parse(fetchCalls[4].body!);
+    expect(patch).toEqual({
+      'tubot__Escalate_To_Human__c': true,
+      'tubot__Escalation_Reason__c': 'Model verdict: human -> channel Support_Queue.',
+      'tubot__varTargetQueueName__c': 'Support_Queue',
+    });
+  });
+  test('missing surface fails closed before any resolve', async () => {
+    stubFetch();
+    fetchQueue.push(
+      jsonOk([{ version: '68.0' }]),
+      jsonOk({ records: [] }),
+    );
+    expect(await errorOf(() => escalateToHuman(makeEnv(), scopeOf(), decisionOf())))
+      .toEqual({ status: 502, code: 'SF_ESCALATE_FIELDS_MISSING' });
+    expect(fetchCalls).toHaveLength(2);
+  });
+  test('surface probe caches per org (second escalate skips it)', async () => {
+    stubFetch();
+    fetchQueue.push(
+      jsonOk([{ version: '68.0' }]),
+      jsonOk({ records: [{ QualifiedApiName: 'tubot__Escalate_To_Human__c' }] }),
+      jsonOk({ records: [{ Id: CONV_ID }] }),
+      jsonOk({ records: [{ Id: SESSION_ROW }] }),
+      noContent(),
+      jsonOk([{ version: '68.0' }]),
+      jsonOk({ records: [{ Id: CONV_ID }] }),
+      jsonOk({ records: [{ Id: SESSION_ROW }] }),
+      noContent(),
+    );
+    await escalateToHuman(makeEnv(), scopeOf(), decisionOf());
+    await escalateToHuman(makeEnv(), scopeOf(), decisionOf());
+    expect(fetchCalls).toHaveLength(9);
+    expect(fetchCalls.filter((c) => c.url.includes('FieldDefinition'))).toHaveLength(1);
   });
 });

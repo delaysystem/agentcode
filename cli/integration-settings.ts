@@ -24,7 +24,7 @@ export const legacyIntegrations: IntegrationSettings = {...defaultIntegrations,i
  * reply instead of a handoff. Bundle-declared rules always win; this only
  * fills the gap for rule-less snapshots (createSession, sfAuth path). */
 export const DEFAULT_SNAPSHOT_HANDOFF_RULES =
-  'When the visitor asks to speak to a human, escalate to agent. Otherwise continue.';
+  'Only escalate when the visitor explicitly requests to speak with a human agent, live person, representative, supervisor, or specific support queue. Do NOT escalate for greetings, product questions, bookings, reservations, or general assistance. Otherwise continue.';
 /** Merges session integrations: explicit caller settings win; layaAuto fills
  * `laya: true` only when the caller left it unspecified AND the bundle
  * carries non-empty routing rules (so rule-less bundles never trip

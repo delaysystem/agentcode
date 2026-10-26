@@ -29,6 +29,12 @@ const SEED_FILES: Record<string, string[]> = {
     'genAiPlannerBundles/Coral_Cloud_Employee_Agent/Coral_Cloud_Employee_Agent.genAiPlannerBundle',
   ],
 };
+// Suite contract: complete AND incomplete jobs are terminal-usable, so the
+// list must carry both. Coral seeds incomplete (warnings-driven, like live).
+const SEED_STATUS: Record<string, 'complete' | 'incomplete'> = {
+  CoolAgent: 'complete',
+  Coral_Cloud_Employee_Agent: 'incomplete',
+};
 
 async function portFree(port: number) {
   try { const res = await fetch(`http://127.0.0.1:${port}/`, { signal: AbortSignal.timeout(1500) }); await res.body?.cancel(); return false; }
@@ -205,19 +211,21 @@ function seedSql(): string {
   const q = (s: string) => "'" + s.replace(/'/g, "''") + "'";
   for (const [agent, paths] of Object.entries(SEED_FILES)) {
     const jobId = crypto.randomUUID();
+    const jobStatus = SEED_STATUS[agent];
     const files = paths.map((p) => {
       const bytes = readFileSync(join(corpusRoot, p));
       return { path: p, sha: createHash('sha256').update(bytes).digest('hex'), size: bytes.length, bytes };
     });
     const manifest = JSON.stringify({
       schemaVersion: 1, agentName: agent, orgId: ORG, apiVersion: '65.0',
-      extractedAt: new Date(now).toISOString(), status: 'complete', versions: [],
+      extractedAt: new Date(now).toISOString(), status: jobStatus, versions: [],
       components: [{ type: 'Bot', fullName: agent }], dependencies: [],
-      excludedFlowApexReferences: [], warnings: [],
+      excludedFlowApexReferences: [],
+      warnings: jobStatus === 'incomplete' ? ['Prompt metadata is unavailable to the extraction user'] : [],
       files: files.map((f) => ({ path: f.path, sha256: f.sha, byte_size: f.size })),
       seeded: true, seedSource: 'agentcode/agents-example-2/retrieved-agent-definitions',
     });
-    stmts.push(`INSERT INTO sf_agent_snapshot_job(id,team_id,org_id,channel_id,agent_name,status,state_json,manifest_json,created_at,updated_at,lease_until) VALUES(${q(jobId)},${q(TEAM)},${q(ORG)},${q(CHANNEL)},${q(agent)},'complete','{}',${q(manifest)},${now},${now},0);`);
+    stmts.push(`INSERT INTO sf_agent_snapshot_job(id,team_id,org_id,channel_id,agent_name,status,state_json,manifest_json,created_at,updated_at,lease_until) VALUES(${q(jobId)},${q(TEAM)},${q(ORG)},${q(CHANNEL)},${q(agent)},${q(jobStatus)},'{}',${q(manifest)},${now},${now},0);`);
     for (const f of files) {
       stmts.push(`INSERT INTO sf_agent_snapshot_file(team_id,org_id,channel_id,job_id,path,sha256,byte_size) VALUES(${q(TEAM)},${q(ORG)},${q(CHANNEL)},${q(jobId)},${q(f.path)},${q(f.sha)},${f.size});`);
       for (let off = 0, idx = 0; off < f.bytes.length; off += 48000, idx++) {
@@ -308,11 +316,16 @@ try {
   // oauth_token, salesforce_auth_credential) come from panel migrations. This
   // isolated local DB shims the empty tables so sf-auth migrations apply;
   // snapshot paths never touch them (0008 drops the credential table again).
+  // The panel channel tables are shimmed with their real final DDL (panel
+  // 0001 + 0006 + 0008) because sf-auth 0010/0011 index them; without the
+  // tables the index-only migrations fail on an isolated DB.
   const sfConfig = join(root, 'tubot-sf-auth/wrangler.jsonc');
   const sfRoot = join(root, 'tubot-sf-auth');
   await run('bunx', ['wrangler', 'd1', 'execute', 'DB', '--local', '--config', sfConfig, '--persist-to', sfState, '--command', 'CREATE TABLE IF NOT EXISTS team(id TEXT PRIMARY KEY)'], sfRoot);
   await run('bunx', ['wrangler', 'd1', 'execute', 'DB', '--local', '--config', sfConfig, '--persist-to', sfState, '--command', 'CREATE TABLE IF NOT EXISTS oauth_token(id TEXT PRIMARY KEY)'], sfRoot);
   await run('bunx', ['wrangler', 'd1', 'execute', 'DB', '--local', '--config', sfConfig, '--persist-to', sfState, '--command', 'CREATE TABLE IF NOT EXISTS salesforce_auth_credential(team_id TEXT NOT NULL, org_id TEXT NOT NULL, channel_id TEXT NOT NULL, instance_url TEXT NOT NULL, client_id TEXT NOT NULL, client_secret_cipher TEXT NOT NULL, client_secret_iv TEXT NOT NULL, integration_user_id TEXT NOT NULL, channel_secret_hash TEXT NOT NULL, created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL, PRIMARY KEY (team_id, org_id, channel_id))'], sfRoot);
+  await run('bunx', ['wrangler', 'd1', 'execute', 'DB', '--local', '--config', sfConfig, '--persist-to', sfState, '--command', 'CREATE TABLE IF NOT EXISTS panel_salesforce_channels(team_id TEXT NOT NULL, org_id TEXT NOT NULL, channel_id TEXT NOT NULL, instance_url TEXT, integration_user_id TEXT, integration_username TEXT, is_sandbox INTEGER, created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL, client_id TEXT, PRIMARY KEY(team_id, org_id, channel_id))'], sfRoot);
+  await run('bunx', ['wrangler', 'd1', 'execute', 'DB', '--local', '--config', sfConfig, '--persist-to', sfState, '--command', 'CREATE TABLE IF NOT EXISTS panel_salesforce_execution_users(team_id TEXT NOT NULL, org_id TEXT NOT NULL, channel_id TEXT NOT NULL, integration_user_id TEXT NOT NULL, client_id TEXT, client_secret TEXT, is_primary INTEGER NOT NULL DEFAULT 0, created_at INTEGER NOT NULL, PRIMARY KEY(team_id, org_id, channel_id, integration_user_id))'], sfRoot);
   await run('bunx', ['wrangler', 'd1', 'migrations', 'apply', 'DB', '--local', '--config', sfConfig, '--persist-to', sfState], sfRoot);
   await run('bunx', ['wrangler', 'd1', 'migrations', 'apply', 'STATE', '--local', '--config', join(project, 'wrangler.jsonc'), '--persist-to', gatewayState], project);
   // Phase-1 gateway gets its own state: rebinding a SIGKILLed worker's
@@ -385,6 +398,9 @@ try {
   const webList = await api(webBase, `/api/sf-agents?org=${ORG}&team=${TEAM}`);
   assert.equal(webList.status, 200, JSON.stringify(webList.body));
   assert.equal(webList.body.agents.length, 2);
+  assert.deepEqual(
+    webList.body.agents.map((a: { agentName: string; status: string }) => a.agentName + ':' + a.status).sort(),
+    ['CoolAgent:complete', 'Coral_Cloud_Employee_Agent:incomplete']);
   assert.equal((await api(webBase, `/api/sf-agents?org=${ORG}`)).status, 400);
   assert.equal((await api(webBase, `/api/sf-agents?org=short&team=${TEAM}`)).status, 400);
   console.log('Web GET /api/sf-agents passed.');
@@ -428,9 +444,13 @@ try {
   assert.equal(listed.body.agents.length, 2);
   const names = listed.body.agents.map((a: { agentName: string }) => a.agentName).sort();
   assert.deepEqual(names, ['CoolAgent', 'Coral_Cloud_Employee_Agent']);
+  // Incomplete jobs list alongside complete ones (same shape): both are
+  // terminal-usable, so dropping either misbinds suite auto-select.
   assert.ok(listed.body.agents.every((a: { status: string; jobId: string; updatedAt: number }) =>
-    a.status === 'complete' && typeof a.jobId === 'string' && typeof a.updatedAt === 'number'));
-  console.log('GET /v1/sf-agents passed (auth, validation, 2 seeded agents).');
+    (a.status === 'complete' || a.status === 'incomplete') && typeof a.jobId === 'string' && typeof a.updatedAt === 'number'));
+  const byName = Object.fromEntries(listed.body.agents.map((a: { agentName: string; status: string }) => [a.agentName, a.status]));
+  assert.deepEqual(byName, { CoolAgent: 'complete', Coral_Cloud_Employee_Agent: 'incomplete' });
+  console.log('GET /v1/sf-agents passed (auth, validation, complete + incomplete seeded agents).');
 
   /* ----------------------------------------------------- create endpoint */
   const conflict = await api(gatewayBase, '/v1/sessions', {

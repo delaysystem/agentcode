@@ -16,9 +16,16 @@ import { evaluateCel, precompileCel } from '../../n-cel/src/index.ts';
 import { CEL_ENGINE_VERSION, PROMPT_FILES, SOURCES, FILES } from './corpora.gen.ts';
 import { backendRetryDelayMs, errorStatus } from './error-status.ts';
 
-type WebEnv = Omit<Env,'LAYA'|'TRUST_LAYER'|'SF_AUTH'> & import('../cli/integrations.ts').IntegrationBindings & { WEB_STAGING_UNLOCK_KEY?: string }
+type WebEnv = Omit<Env,'LAYA'|'TRUST_LAYER'|'SF_AUTH'> & import('../cli/integrations.ts').IntegrationBindings & { WEB_STAGING_UNLOCK_KEY?: string; WEB_DEBUG_LOGS?: string }
   & import('../cli/sf-auth.ts').SfAuthBindings & { SF_AUTH_CALLER_KEY?: string }
   & import('../cli/searcher.ts').SearcherBindings & { SEARCHER_CALLER_KEY?: string };
+
+/** Routine web lifecycle logs are debug-gated: the tester emits several per
+ * session, and every line is a persisted (billed) log event. Set
+ * WEB_DEBUG_LOGS=1 to re-enable. Failures stay always-on. */
+function wlog(env: WebEnv, msg: string): void {
+  if (env.WEB_DEBUG_LOGS === "1") console.log(msg);
+}
 
 interface Session { id:string; workerSession:string; bundle:any; tenant:string; context:any; request:any }
 const state=(env:WebEnv)=>new Store(env.STATE,env.AGENTCODE_STATE_KEY,'latest');
@@ -153,7 +160,7 @@ async function writeWebBundleCache(env:WebEnv,id:string,key:string,sourceId:stri
   try {
     await env.STATE.prepare('INSERT OR REPLACE INTO web_bundles(cache_key, source_id, bundle_hash, bundle, description, policy, updated) VALUES(?,?,?,?,?,?,?)')
       .bind(key, sourceId, String(bundle?.bundleHash ?? ''), JSON.stringify(bundle), JSON.stringify(description), JSON.stringify(policy), Date.now()).run();
-  } catch (e) { console.log('[web] ' + id + ' bundle-cache write skipped ' + (e instanceof Error ? e.message : String(e))); }
+  } catch (e) { wlog(env, '[web] ' + id + ' bundle-cache write skipped ' + (e instanceof Error ? e.message : String(e))); }
 }
 
 async function createSession(env: WebEnv, input: any) {
@@ -175,7 +182,7 @@ async function createSession(env: WebEnv, input: any) {
       const built = sfSnapshotSource(snapshot, org);
       found = built.source; metadata = built.metadata; excludedReferences = built.excludedReferences; contentHash = snapshot.sha;
       snapshotFiles = Object.keys(metadata).sort();
-      console.log('[web] ' + id + ' sf-snapshot ' + agent + '@' + org + ' files=' + snapshotFiles.length + ' sha=' + snapshot.sha.slice(0, 12) + ' entry=' + found.file);
+      wlog(env, '[web] ' + id + ' sf-snapshot ' + agent + '@' + org + ' files=' + snapshotFiles.length + ' sha=' + snapshot.sha.slice(0, 12) + ' entry=' + found.file);
     } catch (error) { sfWebError(error); }
   } else {
     const local = SOURCES.find(s => s.id === sourceId);
@@ -197,18 +204,18 @@ async function createSession(env: WebEnv, input: any) {
     const cached = await readWebBundleCache(env, bundleCacheKey);
     if (cached) {
       bundle = cached.bundle; agentDescription = cached.description; policy = cached.policy;
-      console.log('[web] ' + id + ' bundle-cache hit ' + (Date.now() - t0) + 'ms');
+      wlog(env, '[web] ' + id + ' bundle-cache hit ' + (Date.now() - t0) + 'ms');
     } else {
       const description = await describeSource(env,found,policy,actionMode,metadata,excludedReferences);
       if (!description.description) throw detailed('SOURCE_PARSE_REJECTED', { requestId: id, source: found.file, diagnostics: description.diagnostics ?? [], ...(snapshotFiles ? { snapshotFiles } : {}) });
-      console.log('[web] ' + id + ' describe-source ok ' + (Date.now() - t0) + 'ms');
+      wlog(env, '[web] ' + id + ' describe-source ok ' + (Date.now() - t0) + 'ms');
       policy ??= description.policy;
       if (!policy) throw new Error((description.policyError ?? 'EXPLICIT_POLICY_REQUIRED') + ': source has no bundled policy');
       policy.budgets = { ...policy.budgets, phaseTimeoutMs: policy.budgets?.phaseTimeoutMs ?? 180000 };
       policy.provider = { ...policy.provider, kind: 'google', model: GEMINI_3_5_FLASH_LITE_MODEL };
       const compiled = await cmd(env, 'compile', { source: found.file, metadataRoot: found.root, metadata, policy, parseOptions: { sourcePreference: 'auto', decodeBase64: true, warningsAsErrors: false, ...(excludedReferences?.length ? { excludedReferences } : {}) } });
       if (!compiled.bundle) throw detailed('COMPILATION_REJECTED: ' + JSON.stringify(compiled.diagnostics?.filter((d: any) => d.severity === 'error') ?? []), { requestId: id, source: found.file, diagnostics: compiled.diagnostics?.filter((d: any) => d.severity === 'error') ?? [], ...(snapshotFiles ? { snapshotFiles } : {}) });
-      console.log('[web] ' + id + ' compile ok ' + (Date.now() - t0) + 'ms');
+      wlog(env, '[web] ' + id + ' compile ok ' + (Date.now() - t0) + 'ms');
       bundle = compiled.bundle; agentDescription = description.description;
       await writeWebBundleCache(env, id, bundleCacheKey, found.id, bundle, agentDescription, policy);
     }
@@ -238,7 +245,7 @@ async function createSession(env: WebEnv, input: any) {
     const request = { bundle, tenant, context, integrations:integrationSettings(input?.integrations??{},{...defaultIntegrations,routingRules:bundle.policy.handoffRoutingRules??''}),responseMode:'turn', actions: { mode: 'local-live', ...(policy.actionMode === 'console' ? { actionMode: 'console' } : policy.actionMode === 'real' ? { actionMode: 'real' } : {}) } };
     const result = await cmd(env, 'run', { ...request, resume: undefined, messages: [], ...(input?.mockWait === true ? { mockWait: true } : {}) });
     if (result.summary.outcome === 'FAILED') throw new Error('SESSION_INIT_FAILED');
-    console.log('[web] ' + id + ' session-init ok ' + (Date.now() - t0) + 'ms');
+    wlog(env, '[web] ' + id + ' session-init ok ' + (Date.now() - t0) + 'ms');
     const turn = result.initTurn;
     const session:Session={id,bundle,tenant,context,request,workerSession:result.sessionId};
     await state(env).register(id,tenant,result.sessionId,{request});
@@ -295,7 +302,7 @@ export default {
             const built=sfSnapshotSource(snapshot,selector.org);
             found=built.source;injected=built.metadata;id=built.source.id;policy=null;setupExcluded=built.excludedReferences;
             setupSnapshotFiles=Object.keys(injected).sort();
-            console.log('[web] source-setup sf-snapshot '+selector.agent+'@'+selector.org+' files='+setupSnapshotFiles.length+' sha='+snapshot.sha.slice(0,12)+' entry='+found.file);
+            wlog(env, '[web] source-setup sf-snapshot '+selector.agent+'@'+selector.org+' files='+setupSnapshotFiles.length+' sha='+snapshot.sha.slice(0,12)+' entry='+found.file);
           } catch(error) { sfWebError(error); }
         } else {
           id=url.searchParams.get('source')??'';const local=SOURCES.find(s=>s.id===id);

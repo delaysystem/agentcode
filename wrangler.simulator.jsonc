@@ -1,4 +1,5 @@
 {
+  // observability-exception: local-only, never deployed (wrangler dev streams locally, nothing persists).
   "name": "agentcode-simulator-local",
   "main": "cli/worker.ts",
   "tsconfig": "cli/tsconfig.json",

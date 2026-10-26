@@ -9,13 +9,22 @@
 import { assertOrgId, signRpcArgs, type RpcSignedEnvelope } from '../cli/sf-auth-sign.ts';
 import { HttpError, httpError, type GatewayEnv, type PanelIdentity } from './gateway-env.ts';
 import { PROXY_CONVERSATION_CHANNEL_PREFIX } from './proxy-turn.ts';
+import { QUEUE_NAMING_RE } from '../cli/common.ts';
+import type { Store } from '../cli/store.ts';
 
-/** MessagingSession fields the handoff turn writes. Verified updateable in
- * the connected orgs (see `sf sobject describe`); the tubot__-namespaced
- * twins are a separate integration surface and are left untouched. */
+/** MessagingSession escalation field basenames. Neither the bare nor the
+ * tubot__-namespaced spelling is universal (packaged orgs expose only the
+ * namespaced twins, unpackaged dev orgs only the bare fields), so the live
+ * per-org surface resolves via fieldSurface() and the PATCH keys come from
+ * escalateFieldNames(). Hardcoding either spelling 400s on the other. */
 export const ESCALATE_FIELD_HUMAN = 'Escalate_To_Human__c';
 export const ESCALATE_FIELD_REASON = 'Escalation_Reason__c';
 export const ESCALATE_FIELD_QUEUE = 'varTargetQueueName__c';
+export const escalateFieldNames = (ns: '' | 'tubot__') => ({
+  human: `${ns}${ESCALATE_FIELD_HUMAN}`,
+  reason: `${ns}${ESCALATE_FIELD_REASON}`,
+  queue: `${ns}${ESCALATE_FIELD_QUEUE}`,
+});
 /** Salesforce string length on both escalation text fields. Queue names must
  * match exactly (never truncated: a cut queue would misroute); reasons are
  * prose and truncate. */
@@ -70,7 +79,7 @@ export function conversationResolveSoql(identifier: string): string {
 
 export function sessionResolveSoql(conversationId: string): string {
   if (!isSalesforceId(conversationId)) throw httpError(400, 'ESCALATE_CONVERSATION_INVALID');
-  return `SELECT Id, SessionKey FROM MessagingSession WHERE ConversationId = '${conversationId}' LIMIT 1`;
+  return `SELECT Id, SessionKey, Status FROM MessagingSession WHERE ConversationId = '${conversationId}' ORDER BY CreatedDate ASC LIMIT 10`;
 }
 
 export function parseResolveConversationId(body: unknown): string | null {
@@ -85,7 +94,11 @@ export function parseResolveSession(body: unknown): { id: string; sessionKey: st
   if (typeof body !== 'object' || body === null) return null;
   const records = (body as { records?: unknown }).records;
   if (!Array.isArray(records)) return null;
-  const row = records.find((r) => typeof r === 'object' && r !== null) as { Id?: unknown; SessionKey?: unknown } | undefined;
+  const rows = records.filter(
+    (r): r is { Id?: unknown; SessionKey?: unknown; Status?: unknown } =>
+      typeof r === 'object' && r !== null && isSalesforceId((r as { Id?: unknown }).Id),
+  );
+  const row = rows.find((r) => r.Status !== 'Ended') ?? rows[0];
   if (!row || !isSalesforceId(row.Id)) return null;
   return { id: row.Id, sessionKey: typeof row.SessionKey === 'string' ? row.SessionKey : null };
 }
@@ -99,11 +112,7 @@ export function parseResolveSession(body: unknown): { id: string; sessionKey: st
  * without a usable record yields null: the caller must skip the write
  * rather than invent a queue. */
 
-/** Queue-naming contract: tight match on the documented phrasing, queue
- * developer-name charset only (no spaces), bounded length. The phrasing is
- * case-insensitive but the trailing "queue" is lowercase-only, so a
- * multi-word span ("the My Queue queue") cannot partial-match. */
-export const QUEUE_NAMING_RE = /(?i:send me to the )([A-Za-z0-9_\-]{1,64}) queue/;
+export { QUEUE_NAMING_RE };
 
 interface TurnView {
   turn?: { turnOutput?: Record<string, unknown> | null; clientInput?: unknown } | null;
@@ -160,12 +169,14 @@ async function withTimeout<T>(operation: () => Promise<T>, timeoutMs: number): P
   } finally { clearTimeout(timer); }
 }
 
-interface ResolvedConnection {
+export interface ResolvedConnection {
   accessToken: string;
   instanceUrl: string;
 }
 
-async function resolveConnection(env: GatewayEnv, scope: EscalateScope): Promise<ResolvedConnection> {
+/** Exported for the turn-context verifier: same short-lived channel token,
+ * same per-org scoping, no new trust. */
+export async function resolveConnection(env: GatewayEnv, scope: EscalateScope): Promise<ResolvedConnection> {
   const { binding, key } = sfAuthTokenBinding(env);
   let signed: RpcSignedEnvelope;
   try {
@@ -223,9 +234,28 @@ async function sfFetch(connection: ResolvedConnection, path: string, init?: Requ
   return response;
 }
 
+/** Field surface probe: packaged orgs expose tubot__-namespaced escalation
+ * fields, unpackaged dev orgs the bare twins. Static SOQL (no
+ * interpolation); the verdict caches per isolate (fields don't change at
+ * runtime). Throws when neither surface exists. */
+const fieldSurfaceCache = new Map<string, '' | 'tubot__'>();
+/** Test-only reset for the isolate field-surface cache. */
+export const resetFieldSurfaceCacheForTests = () => { fieldSurfaceCache.clear(); };
+async function fieldSurface(connection: ResolvedConnection, version: string, orgId: string): Promise<'' | 'tubot__'> {
+  const hit = fieldSurfaceCache.get(orgId);
+  if (hit !== undefined) return hit;
+  const body = await sfQuery(connection, version,
+    `SELECT QualifiedApiName FROM FieldDefinition WHERE EntityDefinition.QualifiedApiName='MessagingSession' AND QualifiedApiName IN ('tubot__Escalate_To_Human__c','Escalate_To_Human__c')`) as { records?: Array<{ QualifiedApiName?: unknown }> } | null;
+  const names = new Set(((body?.records ?? []).map((r) => r?.QualifiedApiName).filter((n): n is string => typeof n === 'string')));
+  const ns = names.has('tubot__Escalate_To_Human__c') ? 'tubot__' as const : '' as const;
+  if (!names.has(`${ns}Escalate_To_Human__c`)) throw httpError(502, 'SF_ESCALATE_FIELDS_MISSING');
+  fieldSurfaceCache.set(orgId, ns);
+  return ns;
+}
+
 /** API version is resolved live from the instance (newest advertised), never
- * baked in. */
-async function discoverApiVersion(connection: ResolvedConnection): Promise<string> {
+ * baked in. Exported for the turn-context verifier. */
+export async function discoverApiVersion(connection: ResolvedConnection): Promise<string> {
   const response = await sfFetch(connection, '/services/data/');
   if (!response.ok) throw httpError(502, 'SF_VERSION_DISCOVERY_FAILED');
   const body = await response.json().catch(() => null);
@@ -242,7 +272,9 @@ async function discoverApiVersion(connection: ResolvedConnection): Promise<strin
   return `v${best[0]}.${best[1]}`;
 }
 
-async function sfQuery(connection: ResolvedConnection, version: string, soql: string): Promise<unknown> {
+/** Versioned SOQL read with explicit auth mapping. Exported for the
+ * turn-context verifier. */
+export async function sfQuery(connection: ResolvedConnection, version: string, soql: string): Promise<unknown> {
   const response = await sfFetch(connection, `/services/data/${version}/query?q=${encodeURIComponent(soql)}`);
   if (response.status === 401) throw httpError(401, 'SF_TOKEN_REJECTED');
   if (response.status === 403) throw httpError(403, 'SF_ESCALATE_FORBIDDEN');
@@ -296,6 +328,7 @@ export async function escalateToHuman(env: GatewayEnv, scope: EscalateScope, dec
   validateDecision(decision);
   const connection = await resolveConnection(env, scope);
   const version = await discoverApiVersion(connection);
+  const fields = escalateFieldNames(await fieldSurface(connection, version, scope.orgId));
   const conversationId = isSalesforceId(scope.conversationId)
     ? scope.conversationId
     : parseResolveConversationId(await sfQuery(connection, version, conversationResolveSoql(scope.conversationId)));
@@ -306,9 +339,9 @@ export async function escalateToHuman(env: GatewayEnv, scope: EscalateScope, dec
     method: 'PATCH',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({
-      [ESCALATE_FIELD_HUMAN]: true,
-      [ESCALATE_FIELD_REASON]: decision.reason,
-      [ESCALATE_FIELD_QUEUE]: decision.queueName,
+      [fields.human]: true,
+      [fields.reason]: decision.reason,
+      [fields.queue]: decision.queueName,
     }),
   });
   if (response.status !== 200 && response.status !== 201 && response.status !== 204) {
@@ -317,6 +350,7 @@ export async function escalateToHuman(env: GatewayEnv, scope: EscalateScope, dec
     mapPatchStatus(response.status);
   }
   await response.body?.cancel().catch(() => {});
+  console.log(JSON.stringify({ event: 'escalate_patched', sessionId: resolved.id, status: response.status }));
   return { sessionId: resolved.id, queueName: decision.queueName };
 }
 
@@ -355,23 +389,45 @@ export interface HookSession {
 export async function maybeEscalateHandoffTurn(
   env: GatewayEnv, identity: PanelIdentity, session: HookSession, view: TurnView | null | undefined,
 ): Promise<void> {
+  // Skip reasons are logged as bounded codes only (never values) so a
+  // handoff verdict that never reaches Salesforce is attributable.
+  const skip = (reason: string) => {
+    if (view?.turn?.turnOutput?.handoff != null || (view as { sessionStatus?: unknown })?.sessionStatus === 'HANDOFF_PAUSED') {
+      console.log(JSON.stringify({ event: 'escalate_hook_skip', reason, session: session?.id ?? null }));
+    }
+  };
   const decision = extractHandoffDecision(view);
-  if (!decision) return;
+  if (!decision) return skip('no_decision');
   const channel = session?.context?.channel;
   const subject = session?.context?.subject;
-  if (typeof channel !== 'string' || !channel || typeof subject !== 'string' || !subject) return;
+  if (typeof channel !== 'string' || !channel || typeof subject !== 'string' || !subject) return skip('no_context');
   // Free gate before the D1 read: local-corpus scripts never carry a proxy
   // pin, so they skip the lookup entirely. The subject column is the WHERE
   // anchor itself, so selecting it back is redundant: narrow to the pin id
   // and reuse the already-known subject below. Same verdicts, fewer reads.
   const org = parseSfAuthSourceOrg(session.agentScript);
-  if (!org) return;
+  if (!org) return skip('not_sf_auth');
   const pin = await env.STATE.prepare(
     'SELECT gateway_session_id FROM gateway_conversations WHERE tenant = ? AND channel_id = ? AND subject = ?',
   ).bind(identity.teamId, PROXY_CONVERSATION_CHANNEL_PREFIX + channel, subject)
     .first<{ gateway_session_id: string }>();
-  if (!pin || pin.gateway_session_id !== session.id) return;
+  if (!pin) return skip('no_pin');
+  if (pin.gateway_session_id !== session.id) return skip('pin_mismatch');
   await escalateToHuman(env, {
     teamId: identity.teamId, orgId: org, channelId: channel, conversationId: subject,
   }, decision);
+}
+
+/** Best-effort unpause after a post-turn hook failure (the escalate PATCH):
+ * the turn already saved the session paused, and paused sessions reject
+ * every later turn — without this, one failed PATCH wedges alarm retries
+ * (and the visitor) behind HANDOFF_PAUSED forever. Never throws. */
+export async function unpauseSessionAfterHookFailure(st: Store, tenant: string, workerSession: string): Promise<void> {
+  try {
+    const owner = await st.acquire(tenant, workerSession);
+    try {
+      const s = await st.load(tenant, workerSession);
+      if (s.handoff) { delete s.handoff; await st.save(s, owner); }
+    } finally { await st.release(tenant, workerSession, owner); }
+  } catch { /* best-effort; the caller propagates its own error */ }
 }

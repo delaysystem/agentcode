@@ -47,21 +47,39 @@ const action: any = {
   inputSchema: { type: 'object', properties: { amount: { type: 'number' }, contactid: { type: 'string' } }, required: ['amount', 'contactid'], additionalProperties: false },
 };
 function runtimeFor(provider: string) {
-  const content: any = { engine: 'agentforce', irVersion: '2', celEngine: 'test-cel', parsedSource: { planner: {}, topics: [] }, policy: { simulationOnly: true, synthetic: true, executionMode: 'simulated-mock', actions: { Issue_Resort_Credit: action } } };
+  const content: any = { engine: 'agentforce', irVersion: '2', celEngine: 'test-cel', parsedSource: { planner: {}, topics: [] }, policy: { simulationOnly: true, synthetic: true, executionMode: 'local-live', actions: { Issue_Resort_Credit: action } } };
   return new Runtime({ ...content, bundleHash: hash(content) } as any, { version: 'test-cel' } as any, null as any,
-    { provider, model: 'test-model', call: async () => { throw new Error('UNUSED'); } } as any, { mode: 'simulated-mock', seed: 'evidence-test' } as any);
+    { provider, model: 'test-model', call: async () => { throw new Error('UNUSED'); } } as any, { mode: 'local-live', seed: 'evidence-test' } as any);
 }
 const sessionFor = (clientInput: string, history: any[] = [], outputs: any = null): any => ({
   working: { turn: { clientInput, phases: { phase5_execution_synthesis: { toolRounds: outputs ? [{ invocation: { result: { outputs } } }] : [] } } } },
   history, timeZone: 'UTC', variables: {}, activeSubagent: 'x', activeTopic: 'y',
 });
 
-test('wiring: live providers reject invented args, scripted providers are exempt (authored fixtures)', async () => {
+test('wiring: PII-masked args restore to originals before grounding', async () => {
+  const live = runtimeFor('google') as any;
+  live.integrations = {
+    restore: (_s: any, v: any) =>
+      v && typeof v === 'object'
+        ? Object.fromEntries(
+            Object.entries(v).map(([k, x]) => [k, x === '95f7b0bd904c4197' ? 'MEM-1001' : x]),
+          )
+        : v,
+  };
+  const s = sessionFor('issue a 37 resort credit to membership number MEM-1001');
+  await live.validateArguments(action, s, { amount: 37, contactid: '95f7b0bd904c4197' });
+  const bare = runtimeFor('google') as any;
+  await expect(bare.validateArguments(action, s, { amount: 37, contactid: '95f7b0bd904c4197' })).rejects.toThrow(
+    'ACTION_ARGUMENT_UNGROUNDED:contactid',
+  );
+});
+
+test('wiring: all providers reject invented args; evidenced args pass', async () => {
   const live = runtimeFor('google') as any, scripted = runtimeFor('scripted') as any;
   const invented = { amount: 50, contactid: '003g500000RnDPdAAN' };
   const bare = sessionFor('issue resort credits');
   await expect(live.validateArguments(action, bare, invented)).rejects.toThrow('ACTION_ARGUMENT_UNGROUNDED:amount,contactid');
-  await scripted.validateArguments(action, bare, invented);
+  await expect(scripted.validateArguments(action, bare, invented)).rejects.toThrow('ACTION_ARGUMENT_UNGROUNDED:amount,contactid');
   await live.validateArguments(action, sessionFor('issue a 300 resort credit to 003g500000RnDPdAAN'), { amount: 300, contactid: '003g500000RnDPdAAN' });
   await live.validateArguments(action, sessionFor('issue 300 credits', [{ user: 'my id is 003g500000RnDPdAAN' }]), { amount: 300, contactid: '003g500000RnDPdAAN' });
   await live.validateArguments(action, sessionFor('issue 300 credits', [], { id: '003g500000RnDPdAAN' }), { amount: 300, contactid: '003g500000RnDPdAAN' });

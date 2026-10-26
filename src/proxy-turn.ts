@@ -17,6 +17,8 @@ import { hash } from '../cli/common.ts';
 import { assertOrgId, stableJson } from '../cli/sf-auth-sign.ts';
 import { HttpError, httpError, type GatewayEnv, type PanelIdentity } from './gateway-env.ts';
 import type { CreateSessionInput, GatewaySession } from './gateway-core.ts';
+import { reportSpoofMismatch } from './spoof-mismatch-ingest.ts';
+import { encodeSpoofVerdicts, parseSuppliedLinked, verifyTurnContext } from './turn-context.ts';
 
 /** Caller id the proxy signs proxy->agentcode RPC with. Distinct from the
  * SF_BROKER caller id so per-org keys and envelopes never cross services. */
@@ -95,6 +97,9 @@ export interface ProxyTurnInput {
   message: string;
   messageId?: string;
   requestKey: string;
+  /** Client-collected linked-variable values (headerCustom context). Shape-
+   * validated here; verified against live Salesforce before session-create. */
+  linked?: Record<string, unknown>;
 }
 
 /** Gateway-core session machinery, injected so unit tests can prove the
@@ -234,6 +239,7 @@ export function parseProxyTurnInput(raw: unknown): ProxyTurnInput {
     teamId: raw.teamId, org, ...(agent !== undefined ? { agent } : {}), ...(agentScript !== undefined ? { agentScript } : {}),
     channel: raw.channel, conversationId: raw.conversationId, message: raw.message,
     ...(typeof raw.messageId === 'string' ? { messageId: raw.messageId } : {}), requestKey: raw.requestKey,
+    ...(raw.linked !== undefined ? { linked: parseSuppliedLinked(raw.linked) as Record<string, unknown> } : {}),
   };
 }
 
@@ -249,6 +255,7 @@ export function wireToProxyInput(scope: unknown, turn: unknown): ProxyTurnInput 
   return parseProxyTurnInput({
     teamId: scope.teamId, org: scope.orgId, agent: scope.agentName ?? undefined, channel: scope.channelId,
     conversationId: turn.conversationId, message: turn.text, messageId: turn.messageId, requestKey: turn.requestKey,
+    ...(turn.linked !== undefined ? { linked: turn.linked } : {}),
   });
 }
 
@@ -313,14 +320,43 @@ export async function proxyTurn(
   // console (auto + legacyxml) and every tool turn returns LOGGED dry-run
   // text ("calling action://... No action output was generated") instead of
   // live outputs. Local-script sessions keep the legacy default.
-  const createInput: CreateSessionInput = input.agentScript != null
-    ? { agentScript: input.agentScript, channel: input.channel, subject: input.conversationId, layaAuto: true }
-    : { sfAuth: { org: input.org, agent: input.agent as string }, actionMode: 'real', channel: input.channel, subject: input.conversationId, layaAuto: true };
   const createPinned = async (): Promise<GatewaySession> => {
+    // Server-side context verification, inside the create (pin-404 and
+    // recreate paths create too): live Salesforce truth overrides the
+    // client-supplied map, so spoofed or stale identifiers never initialize
+    // an agent. Keys the schema does not declare are dropped at create.
+    const verified = await verifyTurnContext(env, {
+      teamId: identity.teamId, orgId: input.org,
+      channelId: input.channel, conversationId: input.conversationId,
+    }, input.linked);
+    const mismatched = Object.entries(verified.matched).filter(([, ok]) => !ok).map(([key]) => key);
+    console.log(JSON.stringify({
+      event: 'turn_context_verified', verified: verified.verified.length,
+      supplied: input.linked ? Object.keys(input.linked).length : 0, mismatched,
+      // Resolved source keys only (schema identifiers, never values): a wedge
+      // that starves a linked binding shows up here as a missing `@` source.
+      keys: verified.verified,
+    }));
+    const createInput: CreateSessionInput = input.agentScript != null
+      ? { agentScript: input.agentScript, channel: input.channel, subject: input.conversationId, layaAuto: true, linked: verified.linked, linkedDropUnknown: true, linkedVerified: verified.verified }
+      : { sfAuth: { org: input.org, agent: input.agent as string }, actionMode: 'real', channel: input.channel, subject: input.conversationId, layaAuto: true, linked: verified.linked, linkedDropUnknown: true, linkedVerified: verified.verified };
     const created = await deps.createSession(env, identity, createInput);
+    // B5: persist the spoof verdicts on the pin row (key names + booleans
+    // only, never values) so a live probe can assert server-truth-won
+    // without tailing logs. Recreate paths re-verify and re-pin, so the
+    // row always carries the verdicts of the live session-create.
     await env.STATE.prepare(
-      'INSERT OR REPLACE INTO gateway_conversations(tenant, channel_id, subject, gateway_session_id, worker_session, created, updated) VALUES(?,?,?,?,?,?,?)',
-    ).bind(identity.teamId, channelKey, input.conversationId, created.id, created.sessionId, Date.now(), Date.now()).run();
+      'INSERT OR REPLACE INTO gateway_conversations(tenant, channel_id, subject, gateway_session_id, worker_session, spoof_verdicts, created, updated) VALUES(?,?,?,?,?,?,?,?)',
+    ).bind(identity.teamId, channelKey, input.conversationId, created.id, created.sessionId, encodeSpoofVerdicts(verified), Date.now(), Date.now()).run();
+    // S1: alert the panel feed on spoofed turns (key names + counts only).
+    // Best-effort and bounded: never throws into session-create.
+    if (mismatched.length > 0) {
+      await reportSpoofMismatch(env, {
+        teamId: identity.teamId, orgId: input.org, channelId: input.channel,
+        sessionSubject: input.conversationId, mismatchedKeys: mismatched,
+        verifiedCount: verified.verified.length,
+      });
+    }
     return deps.getGatewaySession(env, identity, created.id) as Promise<GatewaySession>;
   };
   let session: GatewaySession | null = null;

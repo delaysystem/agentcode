@@ -1,4 +1,4 @@
-import { assert, hash } from './common.ts';
+import { assert, hash, QUEUE_NAMING_RE } from './common.ts';
 import type { Session } from './store.ts';
 import type { TraceRecorder } from './trace.ts';
 import { recordGlobalAttempt, runAiModel, type TurnAiMeter } from './ai-meter.ts';
@@ -86,6 +86,13 @@ function substitute(type:string,id:string,original:string) {
 export const TRUST_FAST_NER_MODEL='@cf/meta/llama-3.2-3b-instruct';
 /** Gateway cache TTL for fast-NER responses. Exact-request cache; mirrors the trust D1 TTL. */
 export const TRUST_FAST_NER_CACHE_TTL=604800;
+/** Deterministic handoff-request fallback (LAYA outage only). Matches an
+ * explicit request verb near a human target; bare mentions of
+ * "agent"/"support" (e.g. "my support agent gave me...") must NOT match,
+ * so the verb is required. Conservative by design: false negatives ride
+ * the bundle's own keyword/interrupt rules, false positives pause a
+ * conversation for a human. */
+export const HANDOFF_REQUEST_RE=/\b(speak|talk|connect|transfer|escalate)\b[\s\S]{0,60}\b(human|person|people|agent|someone|somebody|representative|supervisor|support)\b|\b(need|want)\b[\s\S]{0,20}\b(a\s+)?(human|real\s+person|live\s+agent)\b|\bescalat\w*\b/i;
 /** Fast-NER generation cap. Entity lists are short (corpus max 357 output
  * tokens); the cap bounds generation-driven tail latency, and truncated
  * outputs fail closed to full server NER (see fastNerOutputTruncated). */
@@ -519,9 +526,18 @@ export class IntegrationPipeline {
     assert(this.env.TRUST_LAYER,'TRUST_LAYER_BINDING_REQUIRED');
     assert(new TextEncoder().encode(text).length<=131072,'TRUST_PAYLOAD_TOO_LARGE');
     const cacheKey=hash([s.tenant,s.id,lane,text]);if(this.safeModeration.has(cacheKey))return;
+    // Queue-naming directives ("send me to the <Developer_Name> queue")
+    // are contract-required visitor text, but the raw developer-name
+    // token (underscores, mixed case) reads as obfuscation to the
+    // toxicity model and false-blocks every queue escalation. Scan with
+    // the single identifier token swapped for a benign placeholder: the
+    // token's charset admits no payload (no spaces/specials), so nothing
+    // attacker-controlled is hidden, and the queue extractor still reads
+    // the raw text. Input lane only; outputs never carry directives.
+    const scanText=lane==='input'?text.replace(QUEUE_NAMING_RE,'send me to the Support queue'):text;
     // PII belongs in this service; S7 must not reject ordinary contact details.
-    const result=await this.rpc(s,'TRUST_MODERATION',()=>this.env.TRUST_LAYER!.moderate(text,{mode:'block',allowedCategories:['S7'],allowDegraded:this.settings(s).trustAllowDegraded}),lane,
-      {kind:'integration',name:`Trust moderation (${lane})`,input:{lane,chars:text.length},output:(r:any)=>({safe:r?.safe??null,action:r?.action??null,...(Array.isArray(r?.models)?{models:r.models}:{}),...(r?.cached===true?{cached:true}:{}),...(r?.degraded===true?{degraded:true}:{})})});
+    const result=await this.rpc(s,'TRUST_MODERATION',()=>this.env.TRUST_LAYER!.moderate(scanText,{mode:'block',allowedCategories:['S7'],allowDegraded:this.settings(s).trustAllowDegraded}),lane,
+      {kind:'integration',name:`Trust moderation (${lane})`,input:{lane,chars:scanText.length,...(scanText!==text?{queueDirectiveSanitized:true}:{})},output:(r:any)=>({safe:r?.safe??null,action:r?.action??null,...(Array.isArray(r?.models)?{models:r.models}:{}),...(r?.cached===true?{cached:true}:{}),...(r?.degraded===true?{degraded:true}:{})})});
     assert(typeof result?.safe==='boolean' && ['allow','block','warn'].includes(result.action),'TRUST_RESPONSE_INVALID');
     assert(result.safe && result.action==='allow','TOXICITY_'+lane.toUpperCase()+'_BLOCKED');
     this.safeModeration.add(cacheKey);
@@ -628,6 +644,41 @@ export class IntegrationPipeline {
   private static handoffGuard=new Map<string,{rules:string;guardedRules:string|null;history:Map<string,unknown>}>();
   async handoff(s:Session,message:string){
     if(!this.settings(s).laya)return false;
+    // Guardrail scans stay fail-closed (PII never passes unprotected);
+    // only the LAYA verdict degrades (defense-in-depth behind the
+    // bundle's own keyword/interrupt handoff rules: a down handoff
+    // service must not kill the turn).
+    const input=await this.handoffGuardedInput(s,message);
+    // Same queue-directive sanitization as the moderation scan: the raw
+    // developer-name token drags the handoff verdict below the bar, but
+    // the token is routing detail, not intent signal. The queue
+    // extractor still reads the raw client input.
+    const layaInput={...input,userMessage:typeof input.userMessage==='string'?input.userMessage.replace(QUEUE_NAMING_RE,'send me to the Support queue'):input.userMessage};
+    let result;
+    try {
+      result=this.restore(s,await this.rpc(s,'LAYA',()=>this.env.LAYA!.handoff(layaInput as {routingRules:string;userMessage:string;userHistory:unknown[]}),undefined,
+        {kind:'integration',name:'Laya handoff check',input:{rulesChars:(this.settings(s).routingRules??'').length,messageChars:message.length,historyTurns:s.history.slice(-12).length},output:(r:any)=>({escalate_to_human:r?.escalate_to_human??null,channel:r?.channel??null,...(typeof r?.reasoning==='string'?{reasoning:r.reasoning}:{})})}));
+      assert(typeof result?.escalate_to_human==='boolean'&&typeof result.channel==='string'&&result.channel.length<=256,'LAYA_RESPONSE_INVALID');
+    } catch {
+      // LAYA down: deterministic explicit-request fallback before giving
+      // up the scan. Rule-less snapshots have no other text-handoff
+      // detector, so an explicit "speak to a human" must still escalate.
+      // The request verb is required (bare "agent"/"support" mentions
+      // must not handoff), the channel stays the generic 'support', and
+      // the turn still stamps degraded (the LAYA scan was skipped).
+      const lanes=this.degradedThisTurn?.lanes??[];
+      if(!lanes.includes('handoff'))lanes.push('handoff');
+      this.degradedThisTurn={reason:'laya-unavailable',lanes};
+      if(HANDOFF_REQUEST_RE.test(message)) {
+        s.handoff={channel:'support',pausedAt:Date.now(),reasoning:'deterministic handoff-phrase fallback (LAYA unavailable)'};
+        return true;
+      }
+      return false;
+    }
+    if(result.escalate_to_human){s.handoff={channel:result.channel,pausedAt:Date.now(),...(typeof result.reasoning==='string'&&result.reasoning?{reasoning:result.reasoning}:{})};return true;}
+    return false;
+  }
+  private async handoffGuardedInput(s:Session,message:string){
     assert(this.env.LAYA,'LAYA_BINDING_REQUIRED');
     const rules=this.settings(s).routingRules;
     const memoKey=hash([s.tenant,s.id,'handoff-guard']);
@@ -648,12 +699,7 @@ export class IntegrationPipeline {
       if(turnKey){memo.history.set(turnKey,guarded);while(memo.history.size>24)memo.history.delete(memo.history.keys().next().value!);}
       guardedHistory.push(guarded);
     }
-    const input={routingRules:guardedRules,userMessage:guardedMessage,userHistory:guardedHistory};
-    const result=this.restore(s,await this.rpc(s,'LAYA',()=>this.env.LAYA!.handoff(input),undefined,
-      {kind:'integration',name:'Laya handoff check',input:{rulesChars:(this.settings(s).routingRules??'').length,messageChars:message.length,historyTurns:s.history.slice(-12).length},output:(r:any)=>({escalate_to_human:r?.escalate_to_human??null,channel:r?.channel??null,...(typeof r?.reasoning==='string'?{reasoning:r.reasoning}:{})})}));
-    assert(typeof result?.escalate_to_human==='boolean'&&typeof result.channel==='string'&&result.channel.length<=256,'LAYA_RESPONSE_INVALID');
-    if(result.escalate_to_human){s.handoff={channel:result.channel,pausedAt:Date.now(),...(typeof result.reasoning==='string'&&result.reasoning?{reasoning:result.reasoning}:{})};return true;}
-    return false;
+    return {routingRules:guardedRules,userMessage:guardedMessage,userHistory:guardedHistory};
   }
 }
 

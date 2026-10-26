@@ -84,6 +84,7 @@ export function __resetStoreCachesForTests(): void {
   pendingIntentCache.clear();
   wrappedKeyCache.clear();
   leaseAcquiredAt.clear();
+  loadInvariantCache.clear();
 }
 export function sessionView(s:Session,bundle?:Bundle) {
   const sessionStatus=s.handoff?'HANDOFF_PAUSED' as const:s.working?.awaiting?'AWAITING_STUB' as const:s.ended?'ENDED' as const:'OPEN' as const;
@@ -92,6 +93,17 @@ export function sessionView(s:Session,bundle?:Bundle) {
   const action=pending?.kind==='action'?bundle?.policy.actions[pending.action]:undefined;
   const pendingAction=pending&&action?{...pending,outputSchema:outputSchema(action)}:pending??null;
   return {integrationMetrics:s.integrationMetrics??[],integrations:integrationSettings({},s.integrations??legacyIntegrations),handoff:s.handoff??null,revision:s.version,sessionStatus,pendingAction,turnCount:s.traceCount??s.trace.length,mockWait:s.mockWait===true,allowExtraOutputKeys:s.allowExtraOutputKeys===true,summary:{sessionStatus,outcome:s.handoff?'HANDOFF_PAUSED':s.working?.awaiting?'AWAITING_STUB':last?.failure?'FAILED':last?.warnings?.length?'COMPLETED_WITH_WARNINGS':'COMPLETED',provider:s.reasoning?.provider,model:s.reasoning?.model}};
+}
+/** (token(tenant),session,version) -> verified load invariants. The closure
+ * COUNT and the decision-chain scan are O(history) rows on every load;
+ * session versions bump on every save and both row sets are append-only
+ * per version, so a memoized entry for the current version is exact.
+ * Repeat loads within a version (snapshot polls, turn retries, multi-read
+ * turns) skip both scans. Bounded FIFO, isolate-local. */
+const loadInvariantCache = new Map<string,{count:number;first:number|null;last:number|null;entries:number;head:string}>();
+const LOAD_INVARIANT_CACHE_MAX = 2000;
+function pruneLoadInvariantCache() {
+  while(loadInvariantCache.size>LOAD_INVARIANT_CACHE_MAX)loadInvariantCache.delete(loadInvariantCache.keys().next().value!);
 }
 export class Store {
   private key: CryptoKey|null = null;
@@ -164,18 +176,34 @@ export class Store {
     const session = await this.open(tenant,id,row.payload) as Session & {workingCompressed?:string};
     if(session.workingCompressed!==undefined){session.working=await gunzip(session.workingCompressed);delete session.workingCompressed;}
     assert(session.schemaVersion===1 && session.tenant===tenant && session.id===id && session.version===row.version,'STATE_VERSION_OR_TENANT_MISMATCH');
+    const invKey=this.token(tenant)+':'+id+':'+row.version;
+    const invHit=loadInvariantCache.get(invKey);
     if(session.traceCount!==undefined) {
       const records=await this.db.prepare('SELECT turn,payload FROM session_turns WHERE tenant=? AND session=? ORDER BY turn '+(history==='latest'?'DESC LIMIT 1':'ASC')).bind(this.token(tenant),id).all<any>();
       session.traceOffset=history==='latest'?Math.max(0,session.traceCount-1):0;
       if(history==='latest') {
-        const closure=await this.db.prepare('SELECT COUNT(*) AS count,MIN(turn) AS first,MAX(turn) AS last FROM session_turns WHERE tenant=? AND session=?').bind(this.token(tenant),id).first<{count:number;first:number|null;last:number|null}>();
-        assert(closure?.count===session.traceCount && (!closure.count || closure.first===0 && closure.last===closure.count-1),'CONTENT_TRACE_CLOSURE_FAILED');
+        if(invHit && invHit.count>=0) {
+          assert(invHit.count===session.traceCount && (!invHit.count || invHit.first===0 && invHit.last===invHit.count-1),'CONTENT_TRACE_CLOSURE_FAILED');
+        } else {
+          const closure=await this.db.prepare('SELECT COUNT(*) AS count,MIN(turn) AS first,MAX(turn) AS last FROM session_turns WHERE tenant=? AND session=?').bind(this.token(tenant),id).first<{count:number;first:number|null;last:number|null}>();
+          assert(closure?.count===session.traceCount && (!closure.count || closure.first===0 && closure.last===closure.count-1),'CONTENT_TRACE_CLOSURE_FAILED');
+          loadInvariantCache.set(invKey,{count:closure!.count,first:closure!.first,last:closure!.last,entries:invHit?.entries??-1,head:invHit?.head??''});
+          pruneLoadInvariantCache();
+        }
       }
       assert(records.results.length+session.traceOffset===session.traceCount,'CONTENT_TRACE_CLOSURE_FAILED');
       session.trace=await Promise.all(records.results.map(row=>this.open(tenant,id+':turn:'+row.turn,row.payload)));
       assert(session.trace.every((turn,index)=>turn.turnId===index+session.traceOffset!),'CONTENT_TRACE_SEQUENCE_FAILED');
     }
-    await this.verify(tenant,id);
+    if(invHit && invHit.entries>=0) {
+      // Version-pinned verify hit: same decision rows as the cached check.
+    } else {
+      const verified=await this.verify(tenant,id);
+      const entry=loadInvariantCache.get(invKey)??{count:-1,first:null,last:null,entries:-1,head:''};
+      entry.entries=verified.entries;entry.head=verified.head;
+      loadInvariantCache.set(invKey,entry);
+      pruneLoadInvariantCache();
+    }
     return session;
   }
   async version(tenant:string,id:string) {
@@ -256,7 +284,11 @@ export class Store {
     const {traceOffset=0,...content}=session;
     const compact:any={...content,version:next,updated,trace:[],traceCount:traceOffset+session.trace.length};
     if(compact.working?.execution){compact.workingCompressed=await gzip(compact.working);compact.working=null;}
-    assert(new TextEncoder().encode(canonical(compact)).byteLength<=256*1024,'SESSION_SIZE_BUDGET');
+    // Legitimate two-tool turns with rich CRM rows (contact record fanned
+    // out across model inputs, results and the execution journal) exceed
+    // 256KB; 512KB fits real workloads while still tripping runaway
+    // retry spirals (which also hit MODEL_BUDGET first).
+    assert(new TextEncoder().encode(canonical(compact)).byteLength<=512*1024,'SESSION_SIZE_BUDGET');
     const payload=await this.seal(session.tenant,session.id,compact,session.subject);
     const tenant=this.token(session.tenant);
     const commands=[this.db.prepare('UPDATE sessions SET version=?,payload=?,updated=? WHERE tenant=? AND id=? AND version=? AND EXISTS(SELECT 1 FROM leases WHERE tenant=? AND session=? AND owner=? AND expires>?)')

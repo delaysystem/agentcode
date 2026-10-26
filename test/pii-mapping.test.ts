@@ -1,5 +1,5 @@
 import { expect, test } from 'bun:test';
-import { IntegrationPipeline, defaultIntegrations } from '../cli/integrations.ts';
+import { IntegrationPipeline, PII_MAP_LIVE_CAP, defaultIntegrations } from '../cli/integrations.ts';
 import type { Session } from '../cli/store.ts';
 
 interface StubSpan { text: string; type: string; start: number; end: number }
@@ -87,4 +87,42 @@ test('distinct values still mint distinct substitutes', async () => {
   expect(s.piiMap).toHaveLength(2);
   expect(out.a).not.toBe(out.b);
   expect(out.a).not.toContain('ada@example.com');
+});
+
+test('bloated map evicts oldest-first before scanning (long-lived sessions)', async () => {
+  const s = session();
+  s.piiMap = Array.from({ length: PII_MAP_LIVE_CAP + 44 }, (_, i) => ({
+    original: `old-pii-${i}@example.com`, synthetic: `SYN${i}`, type: 'EMAIL',
+  }));
+  const pipe = pipeline(studio(() => []));
+  pipe.begin(s, Date.now() + 60000);
+  await pipe.protect(s, { message: 'nothing sensitive here' }, 'input');
+  expect(s.piiMap).toHaveLength(PII_MAP_LIVE_CAP);
+  // Newest survive; oldest are gone.
+  expect(s.piiMap[0].original).toBe('old-pii-44@example.com');
+  expect(s.piiMap.at(-1).original).toBe(`old-pii-${PII_MAP_LIVE_CAP + 43}@example.com`);
+});
+
+test('evicted entries fail safe: stranded synthetics never leak raw PII', async () => {
+  const s = session();
+  s.piiMap = Array.from({ length: PII_MAP_LIVE_CAP + 1 }, (_, i) => ({
+    original: `old-pii-${i}@example.com`, synthetic: `SYN${i}`, type: 'EMAIL',
+  }));
+  const pipe = pipeline(studio(() => []));
+  pipe.begin(s, Date.now() + 60000);
+  // Model re-emits the evicted oldest synthetic: restore strands it as-is.
+  const out = await pipe.output(s, { reply: 'Contact SYN0 for details.' });
+  expect(out.reply).toContain('SYN0');
+  expect(out.reply).not.toContain('old-pii-0@example.com');
+});
+
+test('restore() alone also sheds a bloated map (standalone callers)', async () => {
+  const s = session();
+  s.piiMap = Array.from({ length: PII_MAP_LIVE_CAP + 10 }, (_, i) => ({
+    original: `o${i}`, synthetic: `S${i}`, type: 'EMAIL',
+  }));
+  const pipe = pipeline(studio(() => []));
+  pipe.begin(s, Date.now() + 60000);
+  pipe.restore(s, { reply: 'plain text' });
+  expect(s.piiMap).toHaveLength(PII_MAP_LIVE_CAP);
 });

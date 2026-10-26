@@ -329,8 +329,17 @@ export class Runtime {
     const degraded=(this.integrations as unknown as {degradedThisTurn?:{reason:string;lanes:string[]}|null}|undefined)?.degradedThisTurn??null;
     if(degraded && !turn.trustRecallExemption) {
       turn.degradedTrust={degraded:true,reason:degraded.reason,lanes:[...degraded.lanes]};
-      turn.trustRecallExemption={exempt:true,reason:'DEGRADED_DETERMINISTIC_ONLY',detail:'Detection ran deterministic-only (trust deterministic layers + local fast nets) with no model NER; recall below the 100% full-fidelity bar is expected and explicitly exempted, never a silent pass.',lanes:[...degraded.lanes]};
-      turn.warnings=[...new Set([...(turn.warnings??[]),'TRUST_RECALL_EXEMPT:DEGRADED_DETERMINISTIC_ONLY'])];
+      // The recall exemption is NER-detection semantics only; a skipped
+      // LAYA handoff scan is a different degradation (the bundle's own
+      // keyword/interrupt handoff rules still ran) and warns distinctly.
+      const detectLanes=degraded.lanes.filter(l=>l!=='handoff');
+      if(detectLanes.length) {
+        turn.trustRecallExemption={exempt:true,reason:'DEGRADED_DETERMINISTIC_ONLY',detail:'Detection ran deterministic-only (trust deterministic layers + local fast nets) with no model NER; recall below the 100% full-fidelity bar is expected and explicitly exempted, never a silent pass.',lanes:[...detectLanes]};
+        turn.warnings=[...new Set([...(turn.warnings??[]),'TRUST_RECALL_EXEMPT:DEGRADED_DETERMINISTIC_ONLY'])];
+      }
+      if(degraded.lanes.includes('handoff')) {
+        turn.warnings=[...new Set([...(turn.warnings??[]),'HANDOFF_SCAN_SKIPPED:LAYA_UNAVAILABLE'])];
+      }
     }
   }
   /** Post-save ladder accounting: in-memory counters plus the per-turn log
@@ -679,7 +688,10 @@ export class Runtime {
         const value=v.kind==='linked'?(binding===undefined?v.default:binding):override?context.initialVariables[name]:v.default;
         const uninitialized=!override && v.kind==='mutable' && value===undefined;
         assert(uninitialized || value!==undefined && validValue(v,value),'LINKED_BINDING_OR_DEFAULT_INVALID:'+name);
-        variables[name]=clone(uninitialized?null:value);provenance[name]={tier:v.tier,writer:uninitialized?'unset':v.kind==='linked'||override?'context':'default',mode:this.bundle.policy.executionMode,turn:0};
+        variables[name]=clone(uninitialized?null:value);
+        const verifiedList=(context as {linkedVerified?:unknown}).linkedVerified;
+        provenance[name]={tier:v.tier,writer:uninitialized?'unset':v.kind==='linked'||override?'context':'default',mode:this.bundle.policy.executionMode,turn:0,
+          ...(v.kind==='linked'&&Array.isArray(verifiedList)?{verified:(verifiedList as unknown[]).includes(v.linkedTo??name)}:{})};
       }
       assert(Object.keys(context.initialVariables??{}).every(n=>Object.hasOwn(this.bundle.policy.variables,n)),'INITIAL_VARIABLE_UNKNOWN');
     return {variables,provenance};
@@ -1086,6 +1098,10 @@ export class Runtime {
     return {caption:values.caption,functionName:values.functionName,properties:values.properties,fields:Object.fromEntries(values.properties.map((n:string)=>[n,parameters.properties[n]]))};
   }
   private async validateArguments(a:Action,s:Session,model:any) {
+    // Model args arrive PII-masked (synthetic substitutes): grounding
+    // compares against raw conversation evidence and tools need real
+    // values, so restore substitutes to originals before binding.
+    if(this.integrations)model=this.integrations.restore(s,model);
     const args=this.arguments(a,s,model);
     this.dateEvidence(a,args,s);
     const schema=actionFunction(this.bundle,a.id).parameters;

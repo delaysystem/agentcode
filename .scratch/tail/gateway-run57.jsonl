@@ -1,0 +1,527 @@
+{
+    "wallTime": 65,
+    "cpuTime": 2,
+    "truncated": false,
+    "executionModel": "stateless",
+    "outcome": "ok",
+    "tailAttributes": {
+        "cron": "* * * * *",
+        "scheduledTime": 1792642228452
+    },
+    "scriptTags": [
+        "cf:service=agentcode",
+        "cf:environment=staging"
+    ],
+    "scriptVersion": {
+        "id": "b1e18cb6-b70b-4b5e-82b4-d7f4db24f769"
+    },
+    "entrypoint": "default",
+    "scriptName": "agentcode-gateway-staging",
+    "diagnosticsChannelEvents": [],
+    "exceptions": [],
+    "logs": [],
+    "eventTimestamp": 1792642228833,
+    "event": {
+        "cron": "* * * * *",
+        "scheduledTime": 1792642228452
+    }
+}
+{
+    "wallTime": 86,
+    "cpuTime": 3,
+    "truncated": false,
+    "executionModel": "stateless",
+    "outcome": "ok",
+    "tailAttributes": {
+        "cron": "* * * * *",
+        "scheduledTime": 1792642288452
+    },
+    "scriptTags": [
+        "cf:service=agentcode",
+        "cf:environment=staging"
+    ],
+    "scriptVersion": {
+        "id": "b1e18cb6-b70b-4b5e-82b4-d7f4db24f769"
+    },
+    "entrypoint": "default",
+    "scriptName": "agentcode-gateway-staging",
+    "diagnosticsChannelEvents": [],
+    "exceptions": [],
+    "logs": [],
+    "eventTimestamp": 1792642289023,
+    "event": {
+        "cron": "* * * * *",
+        "scheduledTime": 1792642288452
+    }
+}
+{
+    "wallTime": 62,
+    "cpuTime": 1,
+    "truncated": false,
+    "executionModel": "stateless",
+    "outcome": "ok",
+    "tailAttributes": {
+        "cron": "* * * * *",
+        "scheduledTime": 1792642348452
+    },
+    "scriptTags": [
+        "cf:service=agentcode",
+        "cf:environment=staging"
+    ],
+    "scriptVersion": {
+        "id": "b1e18cb6-b70b-4b5e-82b4-d7f4db24f769"
+    },
+    "entrypoint": "default",
+    "scriptName": "agentcode-gateway-staging",
+    "diagnosticsChannelEvents": [],
+    "exceptions": [],
+    "logs": [],
+    "eventTimestamp": 1792642348950,
+    "event": {
+        "cron": "* * * * *",
+        "scheduledTime": 1792642348452
+    }
+}
+{
+    "wallTime": 461,
+    "cpuTime": 6,
+    "truncated": false,
+    "executionModel": "stateless",
+    "outcome": "ok",
+    "scriptTags": [
+        "cf:service=agentcode",
+        "cf:environment=staging"
+    ],
+    "scriptVersion": {
+        "id": "b1e18cb6-b70b-4b5e-82b4-d7f4db24f769"
+    },
+    "scriptName": "agentcode-gateway-staging",
+    "diagnosticsChannelEvents": [],
+    "exceptions": [],
+    "logs": [],
+    "eventTimestamp": 1792642351931,
+    "event": {
+        "request": {
+            "url": "https://agentcode-gateway-staging.emalteaproductions.workers.dev/v1/sf-agents?org=00Dg500000FO8OnEAL",
+            "method": "GET",
+            "headers": {
+                "accept": "*/*",
+                "accept-encoding": "gzip, br",
+                "authorization": "REDACTED",
+                "cf-connecting-ip": "201.171.168.63",
+                "cf-ipcountry": "MX",
+                "cf-ray": "a4e5aa0b3c12d230",
+                "cf-visitor": "{\"scheme\":\"https\"}",
+                "connection": "Keep-Alive",
+                "host": "agentcode-gateway-staging.emalteaproductions.workers.dev",
+                "user-agent": "Bun/1.4.2",
+                "x-forwarded-proto": "https",
+                "x-real-ip": "201.171.168.63"
+            },
+            "cf": {
+                "httpProtocol": "HTTP/1.1",
+                "clientAcceptEncoding": "gzip, deflate, br",
+                "requestPriority": "",
+                "edgeRequestKeepAliveStatus": 1,
+                "requestHeaderNames": [
+                    "Authorization",
+                    "Connection",
+                    "User-Agent",
+                    "Accept",
+                    "Host",
+                    "Accept-Encoding"
+                ],
+                "clientTcpRtt": 341,
+                "clientQuicRtt": 0,
+                "colo": "DFW",
+                "asn": 8151,
+                "asOrganization": "Telefonos del Noroeste, S.A. de C.V.",
+                "country": "MX",
+                "isEUCountry": false,
+                "city": "Mexicali",
+                "continent": "NA",
+                "region": "Baja California",
+                "regionCode": "BCN",
+                "timezone": "America/Tijuana",
+                "longitude": "-115.45446",
+                "latitude": "32.62781",
+                "postalCode": "21396",
+                "tlsVersion": "TLSv1.3",
+                "tlsCipher": "AEAD-AES128-GCM-SHA256",
+                "tlsClientRandom": "ms9bfwyAWLi5zX7AB9dnKzUZWIskM4x7fQn96b+euJU=",
+                "tlsClientCiphersSha1": "z756bn+x21PiebYy319nCdFpEYo=",
+                "tlsClientExtensionsSha1": "eRqbjPzFMDjRutTL3FMxCPCnVgM=",
+                "tlsClientExtensionsSha1Le": "E4UokdXVmpLUwNHAc8bMobbnf2k=",
+                "tlsExportedAuthenticator": {
+                    "clientHandshake": "bef519df3288ce2b8690355a15c1fd1f248ea689fbf183d8617d5617b8606a8a",
+                    "serverHandshake": "ffeb4f8d93fbcd1d6c76b84e92309810a1fc25dee17f7d3dd434c3c10580b4e4",
+                    "clientFinished": "50e7035f22ce94a83af2fe1c4484910005ecac2c9db5887f25c3c2d5766bc3f6",
+                    "serverFinished": "7946b797711a7314d1265e99e7db12a3bd923a5f82532a7f339a65369ef6510d"
+                },
+                "tlsClientHelloLength": "1534",
+                "tlsClientAuth": {
+                    "certPresented": "0",
+                    "certVerified": "NONE",
+                    "certRevoked": "0",
+                    "certIssuerDN": "",
+                    "certSubjectDN": "",
+                    "certIssuerDNRFC2253": "",
+                    "certSubjectDNRFC2253": "",
+                    "certIssuerDNLegacy": "",
+                    "certSubjectDNLegacy": "",
+                    "certSerial": "",
+                    "certIssuerSerial": "",
+                    "certSKI": "",
+                    "certIssuerSKI": "",
+                    "certFingerprintSHA1": "",
+                    "certFingerprintSHA256": "",
+                    "certNotBefore": "",
+                    "certNotAfter": "",
+                    "certRFC9440": "",
+                    "certRFC9440TooLarge": false,
+                    "certChainRFC9440": "",
+                    "certChainRFC9440TooLarge": false
+                },
+                "verifiedBotCategory": "",
+                "edgeL4": {
+                    "deliveryRate": 109394
+                }
+            }
+        },
+        "response": {
+            "status": 200
+        }
+    }
+}
+{
+    "wallTime": 1981,
+    "cpuTime": 49,
+    "truncated": false,
+    "executionModel": "stateless",
+    "outcome": "ok",
+    "scriptTags": [
+        "cf:service=agentcode",
+        "cf:environment=staging"
+    ],
+    "scriptVersion": {
+        "id": "b1e18cb6-b70b-4b5e-82b4-d7f4db24f769"
+    },
+    "entrypoint": "AgentTurnBroker",
+    "scriptName": "agentcode-gateway-staging",
+    "diagnosticsChannelEvents": [],
+    "exceptions": [],
+    "logs": [
+        {
+            "message": [
+                "{\"event\":\"turn_context_verified\",\"verified\":16,\"supplied\":0,\"mismatched\":[],\"keys\":[\"ConversationId\",\"@MessagingSession.Id\",\"SessionId\",\"MessagingSessionId\",\"RoutableId\",\"@MessagingSession.MessagingChannelId\",\"ChannelId\",\"MessagingChannelId\",\"@MessagingSession.MessagingEndUserId\",\"EndUserId\",\"MessagingEndUserId\",\"@MessagingSession.ChannelType\",\"ChannelType\",\"@MessagingSession.Status\",\"Status\",\"@MessagingEndUser.Id\"]}"
+            ],
+            "level": "log",
+            "timestamp": 1792642372681
+        }
+    ],
+    "eventTimestamp": 1792642371061,
+    "event": {
+        "rpcMethod": "agentTurn"
+    }
+}
+{
+    "wallTime": 1818,
+    "cpuTime": 24,
+    "truncated": false,
+    "executionModel": "stateless",
+    "outcome": "ok",
+    "scriptTags": [
+        "cf:service=agentcode",
+        "cf:environment=staging"
+    ],
+    "scriptVersion": {
+        "id": "b1e18cb6-b70b-4b5e-82b4-d7f4db24f769"
+    },
+    "entrypoint": "AgentTurnBroker",
+    "scriptName": "agentcode-gateway-staging",
+    "diagnosticsChannelEvents": [],
+    "exceptions": [],
+    "logs": [
+        {
+            "message": [
+                "{\"event\":\"turn_context_verified\",\"verified\":16,\"supplied\":0,\"mismatched\":[],\"keys\":[\"ConversationId\",\"@MessagingSession.Id\",\"SessionId\",\"MessagingSessionId\",\"RoutableId\",\"@MessagingSession.MessagingChannelId\",\"ChannelId\",\"MessagingChannelId\",\"@MessagingSession.MessagingEndUserId\",\"EndUserId\",\"MessagingEndUserId\",\"@MessagingSession.ChannelType\",\"ChannelType\",\"@MessagingSession.Status\",\"Status\",\"@MessagingEndUser.Id\"]}"
+            ],
+            "level": "log",
+            "timestamp": 1792642376588
+        }
+    ],
+    "eventTimestamp": 1792642375265,
+    "event": {
+        "rpcMethod": "agentTurn"
+    }
+}
+{
+    "wallTime": 2648,
+    "cpuTime": 32,
+    "truncated": false,
+    "executionModel": "stateless",
+    "outcome": "ok",
+    "scriptTags": [
+        "cf:service=agentcode",
+        "cf:environment=staging"
+    ],
+    "scriptVersion": {
+        "id": "b1e18cb6-b70b-4b5e-82b4-d7f4db24f769"
+    },
+    "entrypoint": "AgentTurnBroker",
+    "scriptName": "agentcode-gateway-staging",
+    "diagnosticsChannelEvents": [],
+    "exceptions": [],
+    "logs": [
+        {
+            "message": [
+                "{\"event\":\"turn_context_verified\",\"verified\":16,\"supplied\":0,\"mismatched\":[],\"keys\":[\"ConversationId\",\"@MessagingSession.Id\",\"SessionId\",\"MessagingSessionId\",\"RoutableId\",\"@MessagingSession.MessagingChannelId\",\"ChannelId\",\"MessagingChannelId\",\"@MessagingSession.MessagingEndUserId\",\"EndUserId\",\"MessagingEndUserId\",\"@MessagingSession.ChannelType\",\"ChannelType\",\"@MessagingSession.Status\",\"Status\",\"@MessagingEndUser.Id\"]}"
+            ],
+            "level": "log",
+            "timestamp": 1792642382869
+        }
+    ],
+    "eventTimestamp": 1792642380775,
+    "event": {
+        "rpcMethod": "agentTurn"
+    }
+}
+{
+    "wallTime": 2397,
+    "cpuTime": 29,
+    "truncated": false,
+    "executionModel": "stateless",
+    "outcome": "ok",
+    "scriptTags": [
+        "cf:service=agentcode",
+        "cf:environment=staging"
+    ],
+    "scriptVersion": {
+        "id": "b1e18cb6-b70b-4b5e-82b4-d7f4db24f769"
+    },
+    "entrypoint": "AgentTurnBroker",
+    "scriptName": "agentcode-gateway-staging",
+    "diagnosticsChannelEvents": [],
+    "exceptions": [],
+    "logs": [
+        {
+            "message": [
+                "{\"event\":\"turn_context_verified\",\"verified\":16,\"supplied\":0,\"mismatched\":[],\"keys\":[\"ConversationId\",\"@MessagingSession.Id\",\"SessionId\",\"MessagingSessionId\",\"RoutableId\",\"@MessagingSession.MessagingChannelId\",\"ChannelId\",\"MessagingChannelId\",\"@MessagingSession.MessagingEndUserId\",\"EndUserId\",\"MessagingEndUserId\",\"@MessagingSession.ChannelType\",\"ChannelType\",\"@MessagingSession.Status\",\"Status\",\"@MessagingEndUser.Id\"]}"
+            ],
+            "level": "log",
+            "timestamp": 1792642390378
+        }
+    ],
+    "eventTimestamp": 1792642388363,
+    "event": {
+        "rpcMethod": "agentTurn"
+    }
+}
+{
+    "wallTime": 1783,
+    "cpuTime": 27,
+    "truncated": false,
+    "executionModel": "stateless",
+    "outcome": "ok",
+    "scriptTags": [
+        "cf:service=agentcode",
+        "cf:environment=staging"
+    ],
+    "scriptVersion": {
+        "id": "b1e18cb6-b70b-4b5e-82b4-d7f4db24f769"
+    },
+    "entrypoint": "AgentTurnBroker",
+    "scriptName": "agentcode-gateway-staging",
+    "diagnosticsChannelEvents": [],
+    "exceptions": [],
+    "logs": [
+        {
+            "message": [
+                "{\"event\":\"turn_context_verified\",\"verified\":16,\"supplied\":0,\"mismatched\":[],\"keys\":[\"ConversationId\",\"@MessagingSession.Id\",\"SessionId\",\"MessagingSessionId\",\"RoutableId\",\"@MessagingSession.MessagingChannelId\",\"ChannelId\",\"MessagingChannelId\",\"@MessagingSession.MessagingEndUserId\",\"EndUserId\",\"MessagingEndUserId\",\"@MessagingSession.ChannelType\",\"ChannelType\",\"@MessagingSession.Status\",\"Status\",\"@MessagingEndUser.Id\"]}"
+            ],
+            "level": "log",
+            "timestamp": 1792642400987
+        }
+    ],
+    "eventTimestamp": 1792642399713,
+    "event": {
+        "rpcMethod": "agentTurn"
+    }
+}
+{
+    "wallTime": 152,
+    "cpuTime": 1,
+    "truncated": false,
+    "executionModel": "stateless",
+    "outcome": "ok",
+    "tailAttributes": {
+        "cron": "* * * * *",
+        "scheduledTime": 1792642408452
+    },
+    "scriptTags": [
+        "cf:service=agentcode",
+        "cf:environment=staging"
+    ],
+    "scriptVersion": {
+        "id": "b1e18cb6-b70b-4b5e-82b4-d7f4db24f769"
+    },
+    "entrypoint": "default",
+    "scriptName": "agentcode-gateway-staging",
+    "diagnosticsChannelEvents": [],
+    "exceptions": [],
+    "logs": [],
+    "eventTimestamp": 1792642408985,
+    "event": {
+        "cron": "* * * * *",
+        "scheduledTime": 1792642408452
+    }
+}
+{
+    "wallTime": 1665,
+    "cpuTime": 28,
+    "truncated": false,
+    "executionModel": "stateless",
+    "outcome": "ok",
+    "scriptTags": [
+        "cf:service=agentcode",
+        "cf:environment=staging"
+    ],
+    "scriptVersion": {
+        "id": "b1e18cb6-b70b-4b5e-82b4-d7f4db24f769"
+    },
+    "entrypoint": "AgentTurnBroker",
+    "scriptName": "agentcode-gateway-staging",
+    "diagnosticsChannelEvents": [],
+    "exceptions": [],
+    "logs": [
+        {
+            "message": [
+                "{\"event\":\"turn_context_verified\",\"verified\":16,\"supplied\":0,\"mismatched\":[],\"keys\":[\"ConversationId\",\"@MessagingSession.Id\",\"SessionId\",\"MessagingSessionId\",\"RoutableId\",\"@MessagingSession.MessagingChannelId\",\"ChannelId\",\"MessagingChannelId\",\"@MessagingSession.MessagingEndUserId\",\"EndUserId\",\"MessagingEndUserId\",\"@MessagingSession.ChannelType\",\"ChannelType\",\"@MessagingSession.Status\",\"Status\",\"@MessagingEndUser.Id\"]}"
+            ],
+            "level": "log",
+            "timestamp": 1792642419805
+        }
+    ],
+    "eventTimestamp": 1792642418499,
+    "event": {
+        "rpcMethod": "agentTurn"
+    }
+}
+{
+    "wallTime": 2790,
+    "cpuTime": 36,
+    "truncated": false,
+    "executionModel": "stateless",
+    "outcome": "ok",
+    "scriptTags": [
+        "cf:service=agentcode",
+        "cf:environment=staging"
+    ],
+    "scriptVersion": {
+        "id": "b1e18cb6-b70b-4b5e-82b4-d7f4db24f769"
+    },
+    "entrypoint": "AgentTurnBroker",
+    "scriptName": "agentcode-gateway-staging",
+    "diagnosticsChannelEvents": [],
+    "exceptions": [],
+    "logs": [
+        {
+            "message": [
+                "{\"event\":\"turn_context_verified\",\"verified\":16,\"supplied\":0,\"mismatched\":[],\"keys\":[\"ConversationId\",\"@MessagingSession.Id\",\"SessionId\",\"MessagingSessionId\",\"RoutableId\",\"@MessagingSession.MessagingChannelId\",\"ChannelId\",\"MessagingChannelId\",\"@MessagingSession.MessagingEndUserId\",\"EndUserId\",\"MessagingEndUserId\",\"@MessagingSession.ChannelType\",\"ChannelType\",\"@MessagingSession.Status\",\"Status\",\"@MessagingEndUser.Id\"]}"
+            ],
+            "level": "log",
+            "timestamp": 1792642458023
+        }
+    ],
+    "eventTimestamp": 1792642455766,
+    "event": {
+        "rpcMethod": "agentTurn"
+    }
+}
+{
+    "wallTime": 51,
+    "cpuTime": 1,
+    "truncated": false,
+    "executionModel": "stateless",
+    "outcome": "ok",
+    "tailAttributes": {
+        "cron": "* * * * *",
+        "scheduledTime": 1792642468452
+    },
+    "scriptTags": [
+        "cf:service=agentcode",
+        "cf:environment=staging"
+    ],
+    "scriptVersion": {
+        "id": "b1e18cb6-b70b-4b5e-82b4-d7f4db24f769"
+    },
+    "entrypoint": "default",
+    "scriptName": "agentcode-gateway-staging",
+    "diagnosticsChannelEvents": [],
+    "exceptions": [],
+    "logs": [],
+    "eventTimestamp": 1792642469197,
+    "event": {
+        "cron": "* * * * *",
+        "scheduledTime": 1792642468452
+    }
+}
+{
+    "wallTime": 1756,
+    "cpuTime": 35,
+    "truncated": false,
+    "executionModel": "stateless",
+    "outcome": "ok",
+    "scriptTags": [
+        "cf:service=agentcode",
+        "cf:environment=staging"
+    ],
+    "scriptVersion": {
+        "id": "b1e18cb6-b70b-4b5e-82b4-d7f4db24f769"
+    },
+    "entrypoint": "AgentTurnBroker",
+    "scriptName": "agentcode-gateway-staging",
+    "diagnosticsChannelEvents": [],
+    "exceptions": [],
+    "logs": [
+        {
+            "message": [
+                "{\"event\":\"turn_context_verified\",\"verified\":16,\"supplied\":0,\"mismatched\":[],\"keys\":[\"ConversationId\",\"@MessagingSession.Id\",\"SessionId\",\"MessagingSessionId\",\"RoutableId\",\"@MessagingSession.MessagingChannelId\",\"ChannelId\",\"MessagingChannelId\",\"@MessagingSession.MessagingEndUserId\",\"EndUserId\",\"MessagingEndUserId\",\"@MessagingSession.ChannelType\",\"ChannelType\",\"@MessagingSession.Status\",\"Status\",\"@MessagingEndUser.Id\"]}"
+            ],
+            "level": "log",
+            "timestamp": 1792642527280
+        }
+    ],
+    "eventTimestamp": 1792642525732,
+    "event": {
+        "rpcMethod": "agentTurn"
+    }
+}
+{
+    "wallTime": 109,
+    "cpuTime": 2,
+    "truncated": false,
+    "executionModel": "stateless",
+    "outcome": "ok",
+    "tailAttributes": {
+        "cron": "* * * * *",
+        "scheduledTime": 1792642528452
+    },
+    "scriptTags": [
+        "cf:service=agentcode",
+        "cf:environment=staging"
+    ],
+    "scriptVersion": {
+        "id": "b1e18cb6-b70b-4b5e-82b4-d7f4db24f769"
+    },
+    "entrypoint": "default",
+    "scriptName": "agentcode-gateway-staging",
+    "diagnosticsChannelEvents": [],
+    "exceptions": [],
+    "logs": [],
+    "eventTimestamp": 1792642528901,
+    "event": {
+        "cron": "* * * * *",
+        "scheduledTime": 1792642528452
+    }
+}

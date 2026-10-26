@@ -17,7 +17,8 @@ import type { CorpusSource } from '../web/corpora.gen.ts';
 // callers pay the import on first use only. Version stays static (tiny).
 const loadCorpus = () => import('../web/corpora.gen.ts');
 import { HttpError, httpError, type GatewayEnv, type PanelIdentity } from './gateway-env.ts';
-import { maybeEscalateHandoffTurn } from './escalate.ts';
+import { linkedContext } from './turn-context.ts';
+import { maybeEscalateHandoffTurn, unpauseSessionAfterHookFailure } from './escalate.ts';
 import { parseSfAuthSelector, sfSnapshotSource, signedAuthBinding, type SfAgentSummary, type SfAuthBinding } from '../cli/sf-auth.ts';
 import { assertOrgId } from '../cli/sf-auth-sign.ts';
 
@@ -161,7 +162,9 @@ function sfAuthError(error: unknown): never {
 }
 
 /** Saved agents for one org, via signed tubot-sf-auth RPC. Team is always the
- * caller's authenticated identity — never request-supplied. */
+ * caller's authenticated identity — never request-supplied. Terminal-usable
+ * means complete AND incomplete snapshot jobs: the gateway returns every row
+ * upstream reports with no status filtering (readiness is sf-auth's call). */
 export async function listSfAgents(env: GatewayEnv, teamId: string, org: unknown): Promise<SfAgentSummary[]> {
   try {
     if (!teamId) throw httpError(500, 'SF_AUTH_SCOPE_FAILED');
@@ -248,35 +251,8 @@ export async function compileFor(env: GatewayEnv, found: CorpusSource, requested
 
 /* ------------------------------------------------------------- sessions */
 
-function linkedContext(variables: Record<string, any>, supplied: unknown) {
-  assert(supplied === undefined || (supplied !== null && typeof supplied === 'object' && !Array.isArray(supplied)), 'LINKED_CONTEXT_INVALID');
-  const definitions = Object.entries(variables).filter(([, v]) => v.kind === 'linked');
-  const sources = new Set(definitions.map(([name, v]) => v.linkedTo || name));
-  const values = (supplied ?? {}) as Record<string, unknown>;
-  assert(Object.keys(values).every((name) => sources.has(name)), 'LINKED_CONTEXT_UNKNOWN');
-  const parsed: Record<string, unknown> = {};
-  for (const [name, variable] of definitions) {
-    const source = variable.linkedTo || name;
-    if (!Object.hasOwn(values, source)) {
-      if (variable.default !== undefined) { parsed[source] = variable.default; continue; }
-      throw new Error('LINKED_BINDING_OR_DEFAULT_INVALID:' + name);
-    }
-    const value = values[source];
-    if (value === null) { parsed[source] = null; continue; }
-    if (typeof value !== 'string') { parsed[source] = value; continue; }
-    if (variable.type === 'boolean') {
-      assert(value === 'true' || value === 'false', 'LINKED_CONTEXT_INVALID:' + name);
-      parsed[source] = value === 'true';
-    } else if (['number', 'integer', 'money', 'basis-points'].includes(variable.type)) {
-      const number = Number(value);
-      assert(Number.isFinite(number), 'LINKED_CONTEXT_INVALID:' + name);
-      parsed[source] = number;
-    } else if (variable.type === 'object' || variable.type.startsWith('list')) {
-      try { parsed[source] = JSON.parse(value); } catch { throw new Error('LINKED_CONTEXT_INVALID:' + name); }
-    } else parsed[source] = value;
-  }
-  return parsed;
-}
+/* linkedContext lives in ./turn-context.ts (imported above): schema-driven
+ * parsing for session-create and event delivery. */
 
 const describeBundle = (bundle: any) => ({
   source: bundle.source, actions: Object.keys(bundle.policy.actions),
@@ -334,6 +310,13 @@ export interface CreateSessionInput {
    * off (which PATCHes the MessagingSession row), while rule-less bundles
    * keep legacy behavior. An explicit `integrations.laya` always wins. */
   layaAuto?: boolean;
+  /** Drop supplied linked keys the schema does not declare (proxy turns:
+   * the client sends the full context set, the schema allowlists). Direct
+   * callers stay strict (unknown keys reject). */
+  linkedDropUnknown?: boolean;
+  /** Source keys whose values were server-verified (proxy turns). Recorded
+   * on variable provenance; absent on legacy/direct paths. */
+  linkedVerified?: string[];
 }
 
 export async function createSession(env: GatewayEnv, identity: PanelIdentity, input: CreateSessionInput, scriptFromHeader?: string | null) {
@@ -352,10 +335,17 @@ export async function createSession(env: GatewayEnv, identity: PanelIdentity, in
   const channel = typeof input.channel === 'string' && input.channel.trim() ? input.channel.trim().slice(0, 128) : 'curl';
   const { bundle, description } = await compileFor(env, found, input.actionMode,
     sfSource ? { metadata: sfSource.metadata, contentHash: sfSource.sha, excludedReferences: sfSource.excludedReferences } : undefined);
+  const dropped: string[] = [];
+  const linked = linkedContext(description.variables, input.linked,
+    input.linkedDropUnknown === true ? { dropUnknown: true, dropped } : undefined);
+  if (dropped.length > 0) {
+    console.log(JSON.stringify({ event: 'linked_context_dropped', dropped, agent: (input.sfAuth as { agent?: unknown } | undefined)?.agent ?? null }));
+  }
   const context = {
     mode: 'local-live', /* Salesforce adapter disabled: actorId:identity.userId, */ subject, channel,
     timeZone: validateTimeZone(typeof input.timeZone === 'string' ? input.timeZone : 'UTC'),
-    initialVariables: input.initialVariables ?? {}, linked: linkedContext(description.variables, input.linked), promptContext: {},
+    initialVariables: input.initialVariables ?? {}, linked, promptContext: {},
+    ...(input.linkedVerified !== undefined ? { linkedVerified: input.linkedVerified } : {}),
   };
   if (bundle.policy.actionMode === 'real') {
     const sfAuthOrg = input.sfAuth != null ? parseSfAuthSelector(input.sfAuth).org : undefined;
@@ -416,9 +406,18 @@ export async function runMessage(env: GatewayEnv, identity: PanelIdentity, sessi
   });
   const view = updateView(session, result);
   // LAYA escalate write path: proxy-linked handoff turns PATCH the live
-  // MessagingSession row. No-op for non-handoff turns and unpinned sessions;
-  // write failures propagate so the turn fails closed.
-  await maybeEscalateHandoffTurn(env, identity, session, view);
+  // MessagingSession row. No-op for non-handoff turns and unpinned sessions.
+  // A failed PATCH must not leave the session paused: paused sessions
+  // reject every later turn, wedging alarm retries (and the visitor)
+  // behind HANDOFF_PAUSED. Unpause best-effort so the next attempt (or
+  // message) re-runs the turn fresh; the PATCH itself is idempotent
+  // (same fields, same values), so a retried write cannot double-apply.
+  try {
+    await maybeEscalateHandoffTurn(env, identity, session, view);
+  } catch (error) {
+    await unpauseSessionAfterHookFailure(store(env), session.tenant, session.workerSession).catch(() => {});
+    throw error;
+  }
   return view;
 }
 

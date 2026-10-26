@@ -5,7 +5,7 @@ import { Cel, type CelBinding } from './cel.ts';
 import { Store, sessionView } from './store.ts';
 import { Runtime } from './runtime.ts';
 import { LiveServices } from './prompts.ts';
-import { liveProvider } from './providers.ts';
+import { liveReasoningProvider } from './fallback-ladder.ts';
 import { assert, hash, type Bundle } from './common.ts';
 import { cronDue } from './triggers.ts';
 import { draftPolicy } from './source-setup.ts';
@@ -69,7 +69,7 @@ export async function executeCommand(operation:string,input:any,env:RuntimeEnv):
         assert(input.tenant && input.resume && typeof input.pendingId==='string','CONTINUATION_REQUIRED');
         const bundle=input.bundle as Bundle,s=await store.load(input.tenant,input.resume);
         assert(s.subject===store.token(input.context?.subject??'') && s.channel===input.context?.channel,'SESSION_IDENTITY_BINDING_MISMATCH');
-        const runtime=new Runtime(bundle,cel,store,liveProvider(bundle.policy,env),input.actions,new LiveServices(env as unknown as Record<string,any>),undefined,new IntegrationPipeline(env,sharedNerSpanCache()),searcherToolProxy(env),sfTokenWarmup(env));
+        const runtime=new Runtime(bundle,cel,store,liveReasoningProvider(bundle.policy,env),input.actions,new LiveServices(env as unknown as Record<string,any>),undefined,new IntegrationPipeline(env,sharedNerSpanCache()),searcherToolProxy(env),sfTokenWarmup(env));
         const turn=await runtime.resume(input.tenant,input.resume,input.pendingId,input.output);
         return compact(input.resume,[turn]);
       }
@@ -77,7 +77,7 @@ export async function executeCommand(operation:string,input:any,env:RuntimeEnv):
         const bundle=input.bundle as Bundle;
         assert(bundle.policy.executionMode==='local-live' && input.context?.mode==='local-live','LIVE_ENTRY_REQUIRED');
         assert(input.tenant && input.context.subject && input.context.channel,'TENANT_CONTEXT_REQUIRED');
-        const runtime=new Runtime(bundle,cel,store,liveProvider(bundle.policy,env),{mode:'local-live'},new LiveServices(env as unknown as Record<string,any>),undefined,new IntegrationPipeline(env,sharedNerSpanCache()),searcherToolProxy(env),sfTokenWarmup(env));
+        const runtime=new Runtime(bundle,cel,store,liveReasoningProvider(bundle.policy,env),{mode:'local-live'},new LiveServices(env as unknown as Record<string,any>),undefined,new IntegrationPipeline(env,sharedNerSpanCache()),searcherToolProxy(env),sfTokenWarmup(env));
         const occurrence=Math.floor(Date.now()/60000)*60000;
         const event=operation==='/cron'?{id:new Date(occurrence).toISOString(),type:'cron',occurredAt:new Date(occurrence).toISOString(),payload:input.inputs??{}}:input.event;
         assert(event && typeof event.id==='string' && event.id.length>0 && event.id.length<=256 && typeof event.type==='string' && event.type.length>0 && Number.isFinite(Date.parse(event.occurredAt)) && event.payload && typeof event.payload==='object' && !Array.isArray(event.payload),'TRIGGER_EVENT_INVALID');
@@ -136,7 +136,7 @@ export async function executeCommand(operation:string,input:any,env:RuntimeEnv):
       if(operation==='/run') {
         const bundle=input.bundle as Bundle;
         assert(bundle.engine==='agentforce','EINSTEIN_ENGINE_NOT_IMPLEMENTED');
-        const provider=liveProvider(bundle.policy,env);
+        const provider=liveReasoningProvider(bundle.policy,env);
         const runtime=new Runtime(bundle,cel,store,provider,input.actions,new LiveServices(env as unknown as Record<string,any>),undefined,new IntegrationPipeline(env,sharedNerSpanCache()),searcherToolProxy(env),sfTokenWarmup(env));
         assert(input.tenant,'TENANT_REQUIRED');
         let sessionId=input.resume;let expiredSessionId:string|undefined;let initTurn:any=null;
