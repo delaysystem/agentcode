@@ -56,6 +56,18 @@ export function fuseMatchesContext(input:any,requirements:unknown[],fused:{asses
     && hash(input.instructions??[])===hash(fused.instructions);
 }
 export const phases=['phase1_intercept','phase2_joint_inference','phase3_state_transition','phase4_action_gating','phase5_execution_synthesis'];
+// Proof-less success claims are errors: a reply claiming a completed lookup
+// or mutation must cite result evidence (grounded()'s verb gate + the
+// coversResults() positive citation check). Negated outcomes ("no records
+// found") are reports, not claims. Mirrored by the e2e suite's reply
+// grounding assert (tubot-sf-app/e2e/web-deploy-shot.ts); keep the verb
+// lists in sync.
+export const SUCCESS_CLAIM_RE=/\b(found|issued|created|updated|completed|summarized|located|retrieved|confirmed|verified|sent|refunded|refund issued|scheduled|processed|generated)\b/i;
+const NEGATED_OUTCOME_RE=/\b(no|not|n't|never|nothing|none|unable|couldn|could not|cannot|can not|failed|fail|without|zero)\b[^.?!]{0,60}\b(found|located|retrieved|confirmed|verified|summarized|issued|created|updated|completed|processed|sent)\b/i;
+// A result entry counts as a success when it explicitly succeeded, or when
+// it carries action payload without a status (legacy/test shapes). Bare
+// verbatim-requirement carriers are not results.
+const isSuccessResult=(r:any)=>r&&typeof r==='object'&&(r.status==='SUCCESS'||(r.status==null&&(r.outputs!=null||r.arguments!=null||r.action!=null||r.id!=null||r.actionClass!=null)));
 const retryReply="I couldn't complete that request.";
 const skip=(reason:string)=>({executed:false,reason});
 export function validValue(v: Variable,value: any): boolean {
@@ -609,7 +621,7 @@ export class Runtime {
           } catch(e) {(record.synthesisDecisions??=[]).push({round,kind:'rejected',action:reply.action??'(reply)',arguments:clone(reply.arguments??(reply.reply!==undefined?{reply:reply.reply}:{})),rejectionCode:(e as Error).message});throw e;}
         });
         record.calls??=[];const callRecord={round,activeSubagent:s.activeSubagent,exposedTools:tools.map(t=>t.id)};record.calls.push(callRecord);(record.execution??=[]).push(callRecord);
-        if(reply.reply!==undefined){assert(this.grounded(reply.reply,facts,frame.results),'UNGROUNDED_REPLY');frame.reply=reply.reply;break;}
+        if(reply.reply!==undefined){assert(this.grounded(reply.reply,facts,frame.results),'UNGROUNDED_REPLY');assert(this.coversResults(reply.reply,frame.results),'RESULT_COVERAGE_INCOMPLETE');frame.reply=reply.reply;break;}
         assert(round<2,'TOOL_BUDGET_EXHAUSTED');assert(tools.some(t=>t.id===reply.action),'ACTION_NOT_EXPOSED');
         const tool=native.tools.find(t=>t.id===reply.action)!;const invocation:any={tool:tool.id,source:tool.span};
         const modelSpecs=!fanoutReply&&saving&&tool.kind==='action'?fanoutItems({inputs:this.action(tool.action!).inputs,args:reply.arguments??{}}):null;
@@ -1435,8 +1447,9 @@ export class Runtime {
     s.goal.status=tasks.every(t=>t.status==='COMPLETED')?'COMPLETED':'PARTIAL';
     const results:any[]=tasks.map(({id,status,outputs,code,verbatimMergeRequirements})=>({id,status,outputs:outputs??{},code:code??null,provenance:'live',...(verbatimMergeRequirements?.length?{verbatimMergeRequirements}:{})}));
     const preparationRequirements=mergeRequirements(frame.results);if(preparationRequirements.length)results.push({verbatimMergeRequirements:preparationRequirements});
-    const response=await this.synthesisWithVerbatim({utterance:message.text,objective,instructions:frame.fragments,results,facts:{},tools:[]},s,0,mergeRequirements(results),async value=>{assert(typeof value.reply==='string'&&this.grounded(value.reply,{},results),'UNGROUNDED_REPLY');});
+    const response=await this.synthesisWithVerbatim({utterance:message.text,objective,instructions:frame.fragments,results,facts:{},tools:[]},s,0,mergeRequirements(results),async value=>{assert(typeof value.reply==='string'&&this.grounded(value.reply,{},results),'UNGROUNDED_REPLY');assert(this.coversResults(value.reply,results),'RESULT_COVERAGE_INCOMPLETE');});
     assert(this.grounded(response.reply,{},results),'UNGROUNDED_REPLY');
+    assert(this.coversResults(response.reply,results),'RESULT_COVERAGE_INCOMPLETE');
     turn.turnOutput={conversationalText:response.reply,conversationalTextGenerator:'model:'+this.provider.provider+':'+this.provider.model};
     await this.save(s,owner);
   }
@@ -1637,7 +1650,7 @@ export class Runtime {
       const requirements=mergeRequirements(groundedResults);
       const reply=await this.synthesisWithVerbatim({utterance:message.text,sourcePolicies:this.sourcePolicies(s),instructions:activeTopic.instructions,facts,results:groundedResults,tools,history:s.history,language},s,round,requirements,async reply=>{
         try {
-          if(reply.reply!==undefined){assert(this.grounded(reply.reply,facts,groundedResults),'UNGROUNDED_REPLY');return;}
+          if(reply.reply!==undefined){assert(this.grounded(reply.reply,facts,groundedResults),'UNGROUNDED_REPLY');assert(this.coversResults(reply.reply,groundedResults),'RESULT_COVERAGE_INCOMPLETE');return;}
           if(reply.action==='userInput'){await this.inputForm(reply.arguments,gating.availableActions);return;}
           assert(gating.availableActions.includes(reply.action),'ACTION_NOT_EXPOSED');
           await this.validateArguments(this.action(reply.action),s,reply.arguments??{});
@@ -1646,6 +1659,7 @@ export class Runtime {
       (p5.synthesisDecisions??=[]).push(reply.reply!==undefined?{round,kind:'reply'}:reply.action==='userInput'?{round,kind:'userInput',arguments:clone(reply.arguments??{})}:{round,kind:'action',action:reply.action,arguments:clone(reply.arguments??{})});
       if(reply.reply!==undefined) {
         assert(this.grounded(reply.reply,facts,groundedResults),'UNGROUNDED_REPLY');
+        assert(this.coversResults(reply.reply,groundedResults),'RESULT_COVERAGE_INCOMPLETE');
         turn.turnOutput={conversationalText:reply.reply,conversationalTextGenerator:'model:'+this.provider.provider+':'+this.provider.model,reasoning:'Grounded synthesis',conversationalTextProvenance:this.bundle.policy.executionMode==='local-live'?'live':'mock'};break;
       }
       if(reply.action==='userInput'){
@@ -1757,7 +1771,7 @@ export class Runtime {
     }
     const stateWrite=Object.values<any>(facts).some(f=>f.source?.writer==='model');
     const priorSuccess=prior.some(r=>r.status==='SUCCESS');
-    if(/\b(refunded|issued|completed|created|updated)\b/i.test(text) && !results.length && !stateWrite && !priorSuccess)return false;
+    if(SUCCESS_CLAIM_RE.test(text) && !NEGATED_OUTCOME_RE.test(text) && !(Array.isArray(results)?results:[]).some(isSuccessResult) && !stateWrite && !priorSuccess)return false;
     if(/\b(refunded|refund issued)\b/i.test(text) && !results.some(r=>r.actionClass==='A') && !prior.some(r=>r.actionClass==='A'))return false;
     return text.length<=8000;
   }
@@ -1766,19 +1780,46 @@ export class Runtime {
   // that adds nothing beyond a single result is rejected for repair.
   private coversResults(reply:string,results:any[]) {
     const outputs=results.filter(r=>r && typeof r==='object' && r.outputs && typeof r.outputs==='object').map(r=>r.outputs);
-    if(outputs.length<2)return true;
-    const leaves=(value:any,depth=0):string[]=>{
-      if(depth>16)return [];
-      if(typeof value==='string')return [value];
-      if(typeof value==='number'||typeof value==='boolean')return [String(value)];
-      if(Array.isArray(value))return value.flatMap(item=>leaves(item,depth+1));
-      if(value&&typeof value==='object')return Object.values(value).flatMap(item=>leaves(item,depth+1));
-      return [];
-    };
     const normalize=(value:string)=>value.replace(/\s+/g,' ').trim();
-    const needle=normalize(reply);
-    if(!needle)return true;
-    return !outputs.some(output=>normalize(leaves(output).join(' ')).includes(needle));
+    if(outputs.length>=2){
+      const leaves=(value:any,depth=0):string[]=>{
+        if(depth>16)return [];
+        if(typeof value==='string')return [value];
+        if(typeof value==='number'||typeof value==='boolean')return [String(value)];
+        if(Array.isArray(value))return value.flatMap(item=>leaves(item,depth+1));
+        if(value&&typeof value==='object')return Object.values(value).flatMap(item=>leaves(item,depth+1));
+        return [];
+      };
+      const needle=normalize(reply);
+      if(needle && outputs.some(output=>normalize(leaves(output).join(' ')).includes(needle)))return false;
+    }
+    // Positive evidence rule: a success-claim reply must cite at least one
+    // output or argument value (names, identifiers, amounts, codes); a bare
+    // "I found the record" with no specifics is rejected for repair.
+    // Single-result turns are covered too (the old outputs<2 early-true is
+    // gone for this check only; the anti-drop check above still needs 2+).
+    return this.citesEvidence(reply,results);
+  }
+  private citesEvidence(reply:string,results:any[]):boolean {
+    if(!SUCCESS_CLAIM_RE.test(reply))return true;
+    if(NEGATED_OUTCOME_RE.test(reply))return true;
+    const ok=(Array.isArray(results)?results:[]).filter(isSuccessResult);
+    if(!ok.length)return true;
+    const evidence=canonical(ok.map(r=>({outputs:r.outputs??null,args:r.arguments??null})));
+    const low=evidence.toLowerCase();
+    const cited=(token:string)=>low.includes(token.toLowerCase());
+    for(const m of reply.match(/[\w.+-]+@[\w-]+(?:\.[\w-]+)+/g)??[])if(cited(m))return true;
+    for(const m of reply.match(/\b[0-9A-Za-z]{15}(?:[0-9A-Za-z]{3})?\b/g)??[])if(cited(m))return true;
+    for(const m of reply.match(/\b[A-Z]{2,}-[\w-]+\b|\b[A-Z]-\d{4,}\b/g)??[])if(cited(m))return true;
+    for(const m of reply.match(/\b\d{4}-\d{2}-\d{2}\b/g)??[])if(cited(m))return true;
+    for(const m of reply.match(/\$\d+(?:\.\d{2})?/g)??[]){
+      const n=m.slice(1);
+      if(new RegExp('(^|[^0-9])'+n.replace('.','\\.')+'([^0-9]|$)').test(evidence))return true;
+    }
+    const replyDigits=reply.replace(/\D/g,'');
+    if(replyDigits.length>=10 && evidence.replace(/\D/g,'').includes(replyDigits))return true;
+    for(const m of reply.match(/\b[A-Z][a-z]{2,}(?:\s+[A-Z][a-z]{2,})+\b/g)??[])if(cited(m))return true;
+    return false;
   }
   // Split "a and b" style multi-entity conjunctions in a single argument
   // value. Single-token parts only: prose and multiword phrases are never
