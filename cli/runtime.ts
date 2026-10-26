@@ -1684,10 +1684,10 @@ export class Runtime {
   // absolute regardless. Reads turn records generically (any phase key
   // carrying toolRounds), so supervisor and normal paths both work when
   // their records carry invocation results.
-  private priorResults():Array<{action:string;actionClass:string|null;status:string;outputs:any}> {
+  private priorResults():Array<{action:string;actionClass:string|null;status:string;outputs:any;args?:any}> {
     const trace=this.activeState?.trace;
     if(!Array.isArray(trace)||!trace.length)return [];
-    const out:Array<{action:string;actionClass:string|null;status:string;outputs:any}>=[];
+    const out:Array<{action:string;actionClass:string|null;status:string;outputs:any;args?:any}>=[];
     for(const turn of trace.slice(-4)) {
       const phases=turn?.phases;
       if(!phases||typeof phases!=='object')continue;
@@ -1697,7 +1697,13 @@ export class Runtime {
           if(!res||res.status!=='SUCCESS')continue;
           let cls:string|null=null;
           try{cls=this.action(round.selectedAction)?.class??null;}catch{cls=null;}
-          out.push({action:round.selectedAction,status:'SUCCESS',actionClass:cls,outputs:this.compactPriorOutputs(res.outputs)});
+          // Mirror frame.results (L528): arguments ride alongside outputs.
+          // A SUCCESS round means the tool accepted and executed these args
+          // (the flow created the row blind-verified), so citing them is as
+          // sound as citing outputs — without them, confirm turns cannot
+          // ground amounts the prior turn acted upon (outputs often carry
+          // only the created record id).
+          out.push({action:round.selectedAction,status:'SUCCESS',actionClass:cls,outputs:this.compactPriorOutputs(res.outputs),args:this.compactPriorOutputs(round.arguments)});
         }
       }
     }

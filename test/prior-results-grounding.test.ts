@@ -82,3 +82,27 @@ test('grounded keeps the tier-0 rule absolute even with prior evidence', () => {
   const rt = withTrace([successTurn('Issue_Resort_Credit', { contact: '003ZZZ' })]);
   expect(rt.grounded('Done for 003ZZZ.', {}, [])).toBe(false);
 });
+
+const successTurnWithArgs = (action: string, args: any, outputs: any) => ({
+  status: 'COMPLETE',
+  phases: {
+    phase5_execution_synthesis: {
+      toolRounds: [{ round: 1, selectedAction: action, arguments: args, invocation: { function: 'flow://x', result: { status: 'SUCCESS', outputs } } }],
+    },
+  },
+});
+
+test('priorResults carries success-round arguments alongside outputs', () => {
+  const rt = withTrace([successTurnWithArgs('Issue_Resort_Credit', { amount: 37 }, { creditId: 'a06x' })]);
+  const prior = rt.priorResults();
+  expect(prior.length).toBe(1);
+  expect(prior[0].args).toEqual({ amount: 37 });
+  expect(prior[0].outputs).toEqual({ creditId: 'a06x' });
+});
+
+test('grounded allows amounts evidenced only by prior success arguments', () => {
+  // Live shape: the Issue flow returns only the created record id; the
+  // amount the turn acted upon lives in the success-round arguments.
+  const rt = withTrace([successTurnWithArgs('Issue_Resort_Credit', { amount: 37, membership: 'E2E1' }, { creditId: 'a06x' })]);
+  expect(rt.grounded('Yes, the $37 resort credit is on the record.', {}, [])).toBe(true);
+});
