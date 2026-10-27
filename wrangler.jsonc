@@ -57,9 +57,10 @@
 	"env": {
 		"staging": {
 			"name": "agentcode-gateway-staging",
-			// Staging panel sits on workers.dev: same-account worker subrequests
-			// to *.workers.dev resolve against the internal registry and 404
-			// (edge error 1042). Force public egress so token verification works.
+			// Same-account worker subrequests to *.workers.dev resolve against
+			// the internal registry and 404 (edge error 1042, measured on the
+			// old staging panel host). Force public egress so token
+			// verification keeps working regardless of target host.
 			"compatibility_flags": ["nodejs_compat", "global_fetch_strictly_public"],
 "services": [
 // Needle disabled:     {"binding":"NEEDLE","service":"tubot-needle","entrypoint":"NeedleRpc"},
