@@ -68,6 +68,10 @@ const NEGATED_OUTCOME_RE=/\b(no|not|n't|never|nothing|none|unable|couldn|could n
 // it carries action payload without a status (legacy/test shapes). Bare
 // verbatim-requirement carriers are not results.
 const isSuccessResult=(r:any)=>r&&typeof r==='object'&&(r.status==='SUCCESS'||(r.status==null&&(r.outputs!=null||r.arguments!=null||r.action!=null||r.id!=null||r.actionClass!=null)));
+// Synthetic-substitute shapes from integrations.substitute(): a user-visible
+// reply must never contain one (stranded map entry or model confabulation).
+// Mirrored by the e2e suite's synthetic tripwire (web-deploy-shot.ts).
+const SYNTHETIC_SHAPES=[/\bPerson [0-9a-f]{16}\b/,/\bemail-[0-9a-f]{16}@example\.invalid\b/,/\+1-202-555-\d{4}\b/,/\b[0-9a-f]{16} Example Street\b/,/\bOrganization [0-9a-f]{16}\b/,/\b2001:db8:[0-9a-f:]+\b/,/\b198\.(?:18|19)\.\d{1,3}\.\d{1,3}\b/];
 const retryReply="I couldn't complete that request.";
 const skip=(reason:string)=>({executed:false,reason});
 export function validValue(v: Variable,value: any): boolean {
@@ -603,7 +607,7 @@ export class Runtime {
         if(!fanoutReply&&saving&&!this.execution?.replaying){const echo=composeEchoReply(frame.results);if(echo!==null){let sound=false;try{assert(this.grounded(echo,facts,frame.results),'UNGROUNDED_REPLY');assert(this.coversResults(echo,frame.results),'RESULT_COVERAGE_INCOMPLETE');sound=true;}catch{/* fall through to the model path */}if(sound){frame.reply=echo;record.calls??=[];record.calls.push({round,activeSubagent:s.activeSubagent,echoReply:frame.results.length});break;}}}
         const reply=fanoutReply??await this.synthesisWithVerbatim({utterance:message.text,activeSubagent:s.activeSubagent,sourcePolicies:this.sourcePolicies(s),instructions:frame.fragments,facts,results:frame.results,tools,history:s.history,callSaving:saving},s,round,requirements,async reply=>{
           try {
-            if(reply.reply!==undefined){assert(this.grounded(reply.reply,facts,frame.results),'UNGROUNDED_REPLY');assert(this.coversResults(reply.reply,frame.results),'RESULT_COVERAGE_INCOMPLETE');return;}
+            if(reply.reply!==undefined){assert(this.grounded(reply.reply,facts,frame.results),'UNGROUNDED_REPLY');assert(this.coversResults(reply.reply,frame.results),'RESULT_COVERAGE_INCOMPLETE');assert(this.labelsMatch(reply.reply,frame.results),'MISLABELED_VALUE');assert(!this.replySyntheticLeak(reply.reply,facts,frame.results),'PII_SYNTHETIC_LEAK');return;}
             assert(tools.some(t=>t.id===reply.action),'ACTION_NOT_EXPOSED');
             const tool=native.tools.find(t=>t.id===reply.action)!;
             if(tool.kind==='action'){
@@ -621,7 +625,7 @@ export class Runtime {
           } catch(e) {(record.synthesisDecisions??=[]).push({round,kind:'rejected',action:reply.action??'(reply)',arguments:clone(reply.arguments??(reply.reply!==undefined?{reply:reply.reply}:{})),rejectionCode:(e as Error).message});throw e;}
         });
         record.calls??=[];const callRecord={round,activeSubagent:s.activeSubagent,exposedTools:tools.map(t=>t.id)};record.calls.push(callRecord);(record.execution??=[]).push(callRecord);
-        if(reply.reply!==undefined){assert(this.grounded(reply.reply,facts,frame.results),'UNGROUNDED_REPLY');assert(this.coversResults(reply.reply,frame.results),'RESULT_COVERAGE_INCOMPLETE');frame.reply=reply.reply;break;}
+        if(reply.reply!==undefined){assert(this.grounded(reply.reply,facts,frame.results),'UNGROUNDED_REPLY');assert(this.coversResults(reply.reply,frame.results),'RESULT_COVERAGE_INCOMPLETE');assert(this.labelsMatch(reply.reply,frame.results),'MISLABELED_VALUE');assert(!this.replySyntheticLeak(reply.reply,facts,frame.results),'PII_SYNTHETIC_LEAK');frame.reply=reply.reply;break;}
         assert(round<2,'TOOL_BUDGET_EXHAUSTED');assert(tools.some(t=>t.id===reply.action),'ACTION_NOT_EXPOSED');
         const tool=native.tools.find(t=>t.id===reply.action)!;const invocation:any={tool:tool.id,source:tool.span};
         const modelSpecs=!fanoutReply&&saving&&tool.kind==='action'?fanoutItems({inputs:this.action(tool.action!).inputs,args:reply.arguments??{}}):null;
@@ -1047,7 +1051,11 @@ export class Runtime {
           ? 'The previous reply was not grounded in the supplied facts and results. Use only that evidence, report action status from returned results, and do not add facts absent from the evidence.'
           : reason==='RESULT_COVERAGE_INCOMPLETE'
             ? 'The previous reply omitted prior call findings. Summarize every prior call output so each call is represented.'
-            : reason==='MERGED_ACTION_ARGUMENTS'
+            : reason==='PII_SYNTHETIC_LEAK'
+              ? 'Your previous reply contains an internal placeholder token instead of a real value. Rewrite the reply using only values from the supplied results, with no placeholder tokens (no "Person XXXX", "email-...@example.invalid", "+1-202-555-..." style tokens).'
+              : reason==='MISLABELED_VALUE'
+                ? 'A value in your previous reply is paired with the wrong label. Check every "label value" pair against the supplied results and fix the labels; never relabel a value the results do not support.'
+                : reason==='MERGED_ACTION_ARGUMENTS'
               ? s.working?.turn?.callSaving!==false
                 ? 'An argument joins several items with and/or. Call now with an array of the separate items in that argument; if it is genuinely one indivisible term, repeat this exact call unchanged.'
                 : 'An argument joins several items with and/or. If these are separate items, call now with only the first item and continue with the rest in later rounds; if it is genuinely one indivisible term, repeat this exact call unchanged.'
@@ -1334,8 +1342,8 @@ export class Runtime {
             const requirements=invocation.verbatimMergeRequirements?.length?invocation.verbatimMergeRequirements:this.retryMergeRequirements(s);
             if(invocation.result.status==='SUCCESS'&&missingVerbatimValues(text,requirements).length) {
               const results=[{action:action.id,status:'SUCCESS',outputs:invocation.result.outputs,verbatimMergeRequirements:requirements}];
-              const response=await this.synthesisWithVerbatim({utterance:message.text,results,facts:{},tools:[]},s,0,requirements,async value=>{assert(typeof value.reply==='string'&&this.grounded(value.reply,{},results),'UNGROUNDED_REPLY');});
-              text=response.reply;assert(this.grounded(text,{},results),'UNGROUNDED_REPLY');
+              const response=await this.synthesisWithVerbatim({utterance:message.text,results,facts:{},tools:[]},s,0,requirements,async value=>{assert(typeof value.reply==='string'&&this.grounded(value.reply,{},results),'UNGROUNDED_REPLY');assert(this.labelsMatch(value.reply,results),'MISLABELED_VALUE');assert(!this.replySyntheticLeak(value.reply,{},results),'PII_SYNTHETIC_LEAK');});
+              text=response.reply;assert(this.grounded(text,{},results),'UNGROUNDED_REPLY');assert(this.labelsMatch(text,results),'MISLABELED_VALUE');assert(!this.replySyntheticLeak(text,{},results),'PII_SYNTHETIC_LEAK');
             }
             turn.turnOutput={conversationalText:text,conversationalTextGenerator:invocation.result.status==='LOGGED'?'console-action':'model:'+this.provider.provider+':'+this.provider.model};
             }
@@ -1447,9 +1455,11 @@ export class Runtime {
     s.goal.status=tasks.every(t=>t.status==='COMPLETED')?'COMPLETED':'PARTIAL';
     const results:any[]=tasks.map(({id,status,outputs,code,verbatimMergeRequirements})=>({id,status,outputs:outputs??{},code:code??null,provenance:'live',...(verbatimMergeRequirements?.length?{verbatimMergeRequirements}:{})}));
     const preparationRequirements=mergeRequirements(frame.results);if(preparationRequirements.length)results.push({verbatimMergeRequirements:preparationRequirements});
-    const response=await this.synthesisWithVerbatim({utterance:message.text,objective,instructions:frame.fragments,results,facts:{},tools:[]},s,0,mergeRequirements(results),async value=>{assert(typeof value.reply==='string'&&this.grounded(value.reply,{},results),'UNGROUNDED_REPLY');assert(this.coversResults(value.reply,results),'RESULT_COVERAGE_INCOMPLETE');});
+    const response=await this.synthesisWithVerbatim({utterance:message.text,objective,instructions:frame.fragments,results,facts:{},tools:[]},s,0,mergeRequirements(results),async value=>{assert(typeof value.reply==='string'&&this.grounded(value.reply,{},results),'UNGROUNDED_REPLY');assert(this.coversResults(value.reply,results),'RESULT_COVERAGE_INCOMPLETE');assert(this.labelsMatch(value.reply,results),'MISLABELED_VALUE');assert(!this.replySyntheticLeak(value.reply,{},results),'PII_SYNTHETIC_LEAK');});
     assert(this.grounded(response.reply,{},results),'UNGROUNDED_REPLY');
     assert(this.coversResults(response.reply,results),'RESULT_COVERAGE_INCOMPLETE');
+    assert(this.labelsMatch(response.reply,results),'MISLABELED_VALUE');
+    assert(!this.replySyntheticLeak(response.reply,{},results),'PII_SYNTHETIC_LEAK');
     turn.turnOutput={conversationalText:response.reply,conversationalTextGenerator:'model:'+this.provider.provider+':'+this.provider.model};
     await this.save(s,owner);
   }
@@ -1650,7 +1660,7 @@ export class Runtime {
       const requirements=mergeRequirements(groundedResults);
       const reply=await this.synthesisWithVerbatim({utterance:message.text,sourcePolicies:this.sourcePolicies(s),instructions:activeTopic.instructions,facts,results:groundedResults,tools,history:s.history,language},s,round,requirements,async reply=>{
         try {
-          if(reply.reply!==undefined){assert(this.grounded(reply.reply,facts,groundedResults),'UNGROUNDED_REPLY');assert(this.coversResults(reply.reply,groundedResults),'RESULT_COVERAGE_INCOMPLETE');return;}
+          if(reply.reply!==undefined){assert(this.grounded(reply.reply,facts,groundedResults),'UNGROUNDED_REPLY');assert(this.coversResults(reply.reply,groundedResults),'RESULT_COVERAGE_INCOMPLETE');assert(this.labelsMatch(reply.reply,groundedResults),'MISLABELED_VALUE');assert(!this.replySyntheticLeak(reply.reply,facts,groundedResults),'PII_SYNTHETIC_LEAK');return;}
           if(reply.action==='userInput'){await this.inputForm(reply.arguments,gating.availableActions);return;}
           assert(gating.availableActions.includes(reply.action),'ACTION_NOT_EXPOSED');
           await this.validateArguments(this.action(reply.action),s,reply.arguments??{});
@@ -1660,6 +1670,8 @@ export class Runtime {
       if(reply.reply!==undefined) {
         assert(this.grounded(reply.reply,facts,groundedResults),'UNGROUNDED_REPLY');
         assert(this.coversResults(reply.reply,groundedResults),'RESULT_COVERAGE_INCOMPLETE');
+        assert(this.labelsMatch(reply.reply,groundedResults),'MISLABELED_VALUE');
+        assert(!this.replySyntheticLeak(reply.reply,facts,groundedResults),'PII_SYNTHETIC_LEAK');
         turn.turnOutput={conversationalText:reply.reply,conversationalTextGenerator:'model:'+this.provider.provider+':'+this.provider.model,reasoning:'Grounded synthesis',conversationalTextProvenance:this.bundle.policy.executionMode==='local-live'?'live':'mock'};break;
       }
       if(reply.action==='userInput'){
@@ -1820,6 +1832,71 @@ export class Runtime {
     if(replyDigits.length>=10 && evidence.replace(/\D/g,'').includes(replyDigits))return true;
     for(const m of reply.match(/\b[A-Z][a-z]{2,}(?:\s+[A-Z][a-z]{2,})+\b/g)??[])if(cited(m))return true;
     return false;
+  }
+  // True when the reply carries a known substitute or a substitute-shaped
+  // token absent from the evidence (stranded map entry or confabulation).
+  // Checked in reply validators (repair applies); never on action responses,
+  // whose masked arguments are expected.
+  private replySyntheticLeak(reply:string,facts:any,results:any[]):boolean {
+    const map=this.activeState?.piiMap??[];
+    if(map.some(item=>typeof item.synthetic==='string'&&item.synthetic.length>0&&reply.includes(item.synthetic)))return true;
+    const hits=SYNTHETIC_SHAPES.flatMap(re=>reply.match(re)??[]);
+    if(!hits.length)return false;
+    const evidence=canonical([facts??null,Array.isArray(results)?results:null,this.priorResults()]);
+    return hits.some(token=>!evidence.includes(token));
+  }
+  // Label:value verification: a reply pairing a label with a structured
+  // value must use the evidence value for that label ("membership number
+  // <wrong>" is an error even when the value is real). Unknown labels and
+  // unknown expected values fail open; unstructured captures ("the number
+  // you provided") are not claims. Id labels (credit/contact/record id)
+  // share "Id" keys, so they only require presence in the evidence.
+  private labelsMatch(reply:string,results:any[]):boolean {
+    const sources=(Array.isArray(results)?results:[]).filter(isSuccessResult);
+    if(!sources.length)return true;
+    const prior=this.priorResults();
+    const collect=(keyRe:RegExp):string[]=>{
+      const out:string[]=[];
+      const walk=(value:any,depth=0)=>{
+        if(depth>6||value==null)return;
+        if(Array.isArray(value)){for(const v of value)walk(v,depth+1);return;}
+        if(typeof value==='object'){for(const [k,v] of Object.entries(value)){
+          if(keyRe.test(k)){
+            if(typeof v==='string'&&v.length)out.push(v);
+            else if(typeof v==='number'&&Number.isFinite(v))out.push(String(v));
+          }
+          walk(v,depth+1);
+        }return;}
+      };
+      for(const r of sources){walk(r.outputs);walk(r.arguments);}
+      for(const p of prior){walk(p.outputs);walk(p.args);}
+      return [...new Set(out)];
+    };
+    const structured=(v:string)=>/\b[A-Z]{2,}-[\w-]+\b|\b[A-Z]-\d{4,}\b/.test(v)
+      ||/^[0-9A-Za-z]{15}(?:[0-9A-Za-z]{3})?$/.test(v)
+      ||/[\w.+-]+@[\w-]+(?:\.[\w-]+)+/.test(v)
+      ||v.replace(/\D/g,'').length>=7
+      ||/^\$?\d+(?:\.\d{2})?$/.test(v)
+      ||/\b[A-Z][a-z]{2,}(?:\s+[A-Z][a-z]{2,})+\b/.test(v);
+    const same=(a:string,b:string)=>a.toLowerCase()===b.toLowerCase();
+    const sameDigits=(a:string,b:string)=>{const x=a.replace(/\D/g,''),y=b.replace(/\D/g,'');return x.length>=7&&x===y;};
+    const evidenceIds=collect(/./).filter(v=>/^[0-9A-Za-z]{15}(?:[0-9A-Za-z]{3})?$/.test(v));
+    const checks:Array<{re:RegExp;expected:()=>string[];match:(cited:string,exp:string)=>boolean}>=[
+      {re:/membership\s*(?:number|id|no\.?|#)?\s*[:#]?\s*([A-Za-z0-9][\w.+-]*(?:\s+[A-Z][a-z]+)?)/gi,expected:()=>collect(/member/i),match:same},
+      {re:/email\s*(?:address)?\s*[:#]?\s*([\w.+-]+@[\w-]+(?:\.[\w-]+)+)/gi,expected:()=>collect(/email/i),match:same},
+      {re:/(?:phone|mobile)\s*(?:number|no\.?)?\s*[:#]?\s*([+\d][\d\s().-]{6,})/gi,expected:()=>collect(/phone|mobile/i),match:sameDigits},
+      {re:/(?:credit|contact|record)\s*(?:id|identifier|number)\s*[:#]?\s*([A-Za-z0-9][\w.+-]*)/gi,expected:()=>evidenceIds,match:same},
+    ];
+    for(const check of checks){
+      for(const m of reply.matchAll(check.re)){
+        const cited=(m[1]??'').replace(/[.,;:!?]+$/,'');
+        if(!structured(cited))continue;
+        const expected=check.expected();
+        if(!expected.length)continue;
+        if(!expected.some(exp=>check.match(cited,exp)))return false;
+      }
+    }
+    return true;
   }
   // Split "a and b" style multi-entity conjunctions in a single argument
   // value. Single-token parts only: prose and multiword phrases are never

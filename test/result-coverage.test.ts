@@ -80,6 +80,33 @@ test('grounded verb gate covers lookup verbs and requires success results', () =
   expect(r.grounded('Done.', {}, [])).toBe(true);
 });
 
+test('labelsMatch verifies label:value pairs against evidence', () => {
+  const r = runtime();
+  expect(r.labelsMatch('Issued to Rose Gonzalez (membership number MEM-1001, credit ID a05g500000Dg3QDAAZ).', [contactResult, issueResult])).toBe(true);
+  expect(r.labelsMatch('Found Rose Gonzalez, email rose@edge.com, Phone: (512) 757-6000.', [contactResult])).toBe(true);
+  expect(r.labelsMatch('Issued to Rose Gonzalez (membership number Andy Young).', [contactResult])).toBe(false);
+  expect(r.labelsMatch('membership MEM-9999 confirmed.', [contactResult])).toBe(false);
+  expect(r.labelsMatch('Found them, email bob@edge.com.', [contactResult])).toBe(false);
+  expect(r.labelsMatch('credit ID 003ZZZ0000000000AA created.', [issueResult])).toBe(false);
+  expect(r.labelsMatch('I found the contact record associated with the membership number you provided.', [contactResult])).toBe(true);
+  expect(r.labelsMatch('Anything goes with no results.', [])).toBe(true);
+  expect(r.labelsMatch('Issued (membership number MEM-1001, credit record ID a05g500000Dg3QDAAZ).', [contactResult, issueResult])).toBe(true);
+});
+
+test('replySyntheticLeak flags substitutes and confabulated shapes', () => {
+  const r = groundedRuntime();
+  r.activeState.piiMap = [{ original: 'Andy Young', synthetic: 'Person 816d89a0fe634c4a', type: 'PERSON' }];
+  expect(r.replySyntheticLeak('(membership number Person 816d89a0fe634c4a)', {}, [contactResult])).toBe(true);
+  expect(r.replySyntheticLeak('contact Person 0011223344556677 here', {}, [contactResult])).toBe(true);
+  expect(r.replySyntheticLeak('I found Rose Gonzalez (MEM-1001).', {}, [contactResult])).toBe(false);
+  expect(r.replySyntheticLeak('Done.', {}, [])).toBe(false);
+  expect(r.replySyntheticLeak(
+    'see Person 0011223344556677',
+    { n: { value: 'ref Person 0011223344556677' } },
+    [],
+  )).toBe(false);
+});
+
 test('synthesis rejects a single-result echo and retries with a coverage repair', async () => {
   const content: any = { engine: 'agentforce', irVersion: '2', celEngine: 'test-cel', parsedSource: {}, policy: { simulationOnly: true, executionMode: 'local-live' } };
   const seen: any[] = [];

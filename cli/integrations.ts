@@ -547,7 +547,16 @@ export class IntegrationPipeline {
     // Same live cap as protect(): standalone callers (LAYA handoff) must not
     // scan a bloated map either. Eviction only strands synthetic substitutes.
     if(s.piiMap && s.piiMap.length>PII_MAP_LIVE_CAP)s.piiMap.splice(0,s.piiMap.length-PII_MAP_LIVE_CAP);
-    return replaceMapped(value,(s.piiMap??[]).map(item=>({from:item.synthetic,to:item.original})));
+    // Bounded fixpoint: one pass can reassemble a chained synthetic from its
+    // fragments without rescanning it, so iterate until stable (3 unwinds any
+    // chain the overlap guard above now prevents from forming).
+    let out=value;
+    for(let i=0;i<3;i++){
+      const next=replaceMapped(out,(s.piiMap??[]).map(item=>({from:item.synthetic,to:item.original})));
+      if(next===out)return out;
+      out=next;
+    }
+    return out;
   }
   protectedKnown(s:Session,value:unknown){
     return replaceMapped(value,(s.piiMap??[]).map(item=>({from:item.original,to:item.synthetic})));
@@ -582,12 +591,13 @@ export class IntegrationPipeline {
       for(const span of matching){
         assert(Number.isInteger(span.start)&&Number.isInteger(span.end)&&span.end>span.start&&typeof span.type==='string'&&combined.slice(span.start,span.end)===span.text,'TRUST_RESPONSE_INVALID');
         const start=span.start-offset,end=span.end-offset;if(end>lastStart)continue;
-        // Synthetic values already present in a later model round must remain stable.
-        if(mapping.some(item=>{let position=text.indexOf(item.synthetic);while(position>=0){if(start>=position&&end<=position+item.synthetic.length)return true;position=text.indexOf(item.synthetic,position+item.synthetic.length);}return false;})){lastStart=start;continue;}
-        // A span that merely widens an already-masked value carries no new
-        // PII; mapping it would chain substitutes instead of reusing them.
+        // Any span touching a known synthetic is skipped, in every overlap
+        // direction (inside, widening, or partial): mapping it would chain
+        // substitutes instead of reusing them, stranding the first synthetic
+        // in user-visible text (observed live: a partial-overlap span minted
+        // a chained PERSON substitute the single-pass restore never unwound).
         // Structural PII keeps its own exact spans and still maps.
-        if(mapping.some(item=>item.synthetic.length<span.text.length&&span.text.includes(item.synthetic))){lastStart=start;continue;}
+        if(mapping.some(item=>{let position=text.indexOf(item.synthetic);while(position>=0){if(start<position+item.synthetic.length&&position<end)return true;position=text.indexOf(item.synthetic,position+item.synthetic.length);}return false;})){lastStart=start;continue;}
         // Substitutes are keyed by original alone: detector type labels vary
         // across rounds for the same value, and each label must reuse the
         // first substitute instead of minting a duplicate.
