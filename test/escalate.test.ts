@@ -4,7 +4,7 @@ import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { HttpError } from '../src/gateway-env.ts';
 import type { GatewayEnv, PanelIdentity } from '../src/gateway-env.ts';
-import { resolveCreateIntegrations } from '../cli/integration-settings.ts';
+import { DEFAULT_SNAPSHOT_HANDOFF_RULES, resolveCreateIntegrations } from '../cli/integration-settings.ts';
 import { PROXY_CONVERSATION_CHANNEL_PREFIX } from '../src/proxy-turn.ts';
 import {
   ESCALATE_FIELD_HUMAN, ESCALATE_FIELD_QUEUE, ESCALATE_FIELD_REASON,
@@ -459,6 +459,29 @@ describe('resolveCreateIntegrations (layaAuto merge)', () => {
   test('explicit laya without rules still fails closed', () => {
     expect(() => resolveCreateIntegrations({ laya: true }, '', false)).toThrow('HANDOFF_RULES_REQUIRED');
     expect(() => resolveCreateIntegrations({ laya: true }, '', true)).toThrow('HANDOFF_RULES_REQUIRED');
+  });
+});
+
+describe('DEFAULT_SNAPSHOT_HANDOFF_RULES (explicit-request determinism)', () => {
+  // The quoted phrases are LAYA exact-match triggers: explicit handoff
+  // requests must escalate without depending on the LLM confidence bar
+  // (sdo2 e2e-08 2026-10-27: multilingual scored "talk to a human"
+  // below the bar 4/4). Behavioral coverage lives in tubot-laya
+  // handoff-word-boundary.test.ts; this guards against silent removal.
+  const PHRASES = [
+    '"talk to a human"',
+    '"speak to a human"',
+    '"speak with a human agent"',
+    '"talk to a live agent"',
+    '"connect me to a human"',
+  ];
+  for (const phrase of PHRASES) {
+    test(`quotes ${phrase}`, () => {
+      expect(DEFAULT_SNAPSHOT_HANDOFF_RULES).toContain(phrase);
+    });
+  }
+  test('routes explicit requests to the agent channel', () => {
+    expect(DEFAULT_SNAPSHOT_HANDOFF_RULES).toContain('escalate to the agent');
   });
 });
 

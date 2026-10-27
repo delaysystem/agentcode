@@ -22,9 +22,15 @@ export const legacyIntegrations: IntegrationSettings = {...defaultIntegrations,i
  * sources carry no @laya-routing marker and no policy rules, so without this
  * LAYA never engages on linked agents and "talk to a human" gets a normal
  * reply instead of a handoff. Bundle-declared rules always win; this only
- * fills the gap for rule-less snapshots (createSession, sfAuth path). */
+ * fills the gap for rule-less snapshots (createSession, sfAuth path).
+ * The quoted phrases are LAYA exact-match triggers (rules-parser
+ * extractExactPhrases): explicit handoff requests must escalate
+ * deterministically instead of depending on the LLM confidence bar, which
+ * scores "talk to a human" below the bar (0.18-0.34, proven live 2026-10-27:
+ * sdo2 e2e-08 positive declined 4/4 while the fallback path escalated). */
 export const DEFAULT_SNAPSHOT_HANDOFF_RULES =
-  'Only escalate when the visitor explicitly requests to speak with a human agent, live person, representative, supervisor, or specific support queue. Do NOT escalate for greetings, product questions, bookings, reservations, or general assistance. Otherwise continue.';
+  'Only escalate when the visitor explicitly requests to speak with a human agent, live person, representative, supervisor, or specific support queue. Do NOT escalate for greetings, product questions, bookings, reservations, or general assistance. Otherwise continue. ' +
+  'Explicit requests such as "talk to a human", "speak to a human", "speak with a human agent", "talk to a live agent", or "connect me to a human" always escalate to the agent.';
 /** Merges session integrations: explicit caller settings win; layaAuto fills
  * `laya: true` only when the caller left it unspecified AND the bundle
  * carries non-empty routing rules (so rule-less bundles never trip
