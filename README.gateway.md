@@ -18,7 +18,7 @@ Production and staging use the normal panel login (Kinde). For headless
 testing against a staging panel that sets `TEST_AUTH_SECRET`:
 
 ```sh
-PANEL=https://tubot-new-panel-staging.emalteaproductions.workers.dev
+PANEL=https://staging-panel.tubot.lat
 TOKEN=$(curl -s -X POST $PANEL/api/auth/test-login \
   -H 'Content-Type: application/json' \
   -d '{"test_secret":"<staging secret>","user_id":"ci-user","team_id":"ci-team"}' | jq -r .access_token)

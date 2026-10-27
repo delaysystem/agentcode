@@ -94,7 +94,7 @@
 			// ai.tubot.lat custom domain, which is production-only.
 			"routes": [],
 			"vars": {
-				"PANEL_BASE_URL": "https://tubot-new-panel-staging.emalteaproductions.workers.dev",
+				"PANEL_BASE_URL": "https://staging-panel.tubot.lat",
 				"GATEWAY_PROVIDER": "google"
 			}
 		}
