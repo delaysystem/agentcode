@@ -20,9 +20,10 @@ export function validateProfile(p:AgentforceProfile) {
   for(const list of [p.rules,p.system_rules,p.allowedLanguages??[]])assert(Array.isArray(list)&&list.length<=100&&list.every(v=>typeof v==='string'&&v.length<=8000),'AGENTFORCE_PROFILE_INVALID');
 }
 const scalarTypes:Record<string,string>={lightning__textType:'string',lightning__richTextType:'string',lightning__recordIdType:'string',lightning__dateTimeType:'string',lightning__booleanType:'boolean',lightning__numberType:'number',lightning__integerType:'integer',lightning__objectType:'object',lightning__listType:'array'};
+export const DATE_PATTERN='^[0-9]{4}-(?:0[1-9]|1[0-2])-(?:0[1-9]|[1-2][0-9]|3[0-1])$';
 // Standard structures from the supplied capture; custom types remain explicit unresolved annotations.
 const standardDefinitions:Record<string,any>={
-  lightning__dateType:{type:'string',pattern:'^[0-9]{4}-(?:0[1-9]|1[0-2])-(?:0[1-9]|[1-2][0-9]|3[0-1])$',description:'Represents a date value.','einstein:description':'ISO date format: YYYY-MM-DD. Must contain only year, month, and day. No time or timezone information allowed.'},
+  lightning__dateType:{type:'string',pattern:DATE_PATTERN,description:'Represents a date value.','einstein:description':'ISO date format: YYYY-MM-DD. Must contain only year, month, and day. No time or timezone information allowed.'},
   lightning__sObjectInfoType:{type:'object',required:['apiName'],additionalProperties:false,properties:{apiName:{type:'string'},label:{type:'string'}}},
   lightning__recordInfoType:{type:'object',required:['sObjectInfo'],additionalProperties:false,properties:{sObjectInfo:{$ref:'#/$defs/lightning__sObjectInfoType'},id:{type:'string',pattern:'\\b[a-zA-Z0-9]{15}\\b|\\b[a-zA-Z0-9]{18}\\b'},data:{type:'object',additionalProperties:true,properties:{}},title:{type:'string'}}}
 };
@@ -90,6 +91,60 @@ export function expandRecordInfos(parameters:any,args:any):any {
     if(value&&typeof value==='object'&&!Array.isArray(value)&&schema?.properties&&typeof schema.properties==='object'){
       const out:any={...value};
       for(const [k,v] of Object.entries(value))out[k]=walk(schema.properties[k],v);
+      return out;
+    }
+    return value;
+  };
+  return walk(parameters,args);
+}
+// Deterministic date shaping for DATE-typed action params. Models emit the
+// same date in many spellings ("1/nov/2026", "November 1, 2026",
+// "2026-11-1", "tomorrow") but the DATE pattern accepts only yyyy-MM-dd, so
+// without this layer equivalent dates flake between SUCCESS and
+// ACTION_ARGUMENT_SCHEMA_INVALID. Unparseable or ambiguous values return
+// null and pass through untouched, failing loud at schema validation.
+const MONTHS:Record<string,number>={january:1,february:2,march:3,april:4,may:5,june:6,july:7,august:8,september:9,october:10,november:11,december:12,jan:1,feb:2,mar:3,apr:4,jun:6,jul:7,aug:8,sep:9,sept:9,oct:10,nov:11,dec:12};
+const daysInMonth=(year:number,month:number)=>[31,(year%4===0&&year%100!==0)||year%400===0?29:28,31,30,31,30,31,31,30,31,30,31][month-1];
+const isoDate=(year:number,month:number,day:number)=>month>=1&&month<=12&&day>=1&&day<=daysInMonth(year,month)?year+'-'+String(month).padStart(2,'0')+'-'+String(day).padStart(2,'0'):null;
+export function normalizeDateValue(value:unknown,clock?:Pick<TurnClock,'relativeDates'>|null):string|null {
+  if(typeof value!=='string')return null;
+  const text=value.trim();
+  if(/^\d{4}-\d{2}-\d{2}$/.test(text))return text;
+  const lower=text.toLowerCase();
+  if(lower==='today'||lower==='tomorrow'||lower==='yesterday')return clock?.relativeDates[lower]??null;
+  let m=text.match(/^(\d{4})-(\d{1,2})-(\d{1,2})(?:[T ].*)?$/);
+  if(m)return isoDate(Number(m[1]),Number(m[2]),Number(m[3]));
+  m=text.match(/^(\d{4})\/(\d{1,2})\/(\d{1,2})$/);
+  if(m)return isoDate(Number(m[1]),Number(m[2]),Number(m[3]));
+  m=lower.match(/^(\d{1,2})(?:st|nd|rd|th)?[\s\/.\-]+([a-z]+)\.?[\s\/.\-]+(\d{4})$/);
+  if(m){const month=MONTHS[m[2]];if(month)return isoDate(Number(m[3]),month,Number(m[1]));}
+  m=lower.match(/^([a-z]+)\.?[\s\/.\-]+(\d{1,2})(?:st|nd|rd|th)?,?[\s\/.\-]+(\d{4})$/);
+  if(m){const month=MONTHS[m[1]];if(month)return isoDate(Number(m[3]),month,Number(m[2]));}
+  m=lower.match(/^(\d{4})[\s\/.\-]+([a-z]+)\.?[\s\/.\-]+(\d{1,2})(?:st|nd|rd|th)?$/);
+  if(m){const month=MONTHS[m[2]];if(month)return isoDate(Number(m[1]),month,Number(m[3]));}
+  // Bare numerics resolve only when one order is impossible; 01/11 is
+  // January 11 in one locale and November 1 in another, so it stays loud.
+  m=text.match(/^(\d{1,2})[\s\/.\-](\d{1,2})[\s\/.\-](\d{4})$/);
+  if(m){const a=Number(m[1]),b=Number(m[2]),year=Number(m[3]);
+    if(a>12&&b<=12)return isoDate(year,b,a);
+    if(a<=12&&b>12)return isoDate(year,a,b);}
+  return null;
+}
+export function isDateInputSchema(node:any):boolean {
+  if(!node||typeof node!=='object')return false;
+  if(node['lightning:type']==='lightning__dateType')return true;
+  if(typeof node.$ref==='string'&&node.$ref.endsWith('lightning__dateType'))return true;
+  if(node.type==='string'&&node.pattern===DATE_PATTERN)return true;
+  return ['allOf','anyOf','oneOf'].some(key=>Array.isArray(node[key])&&node[key].some(isDateInputSchema));
+}
+export function normalizeDateArguments(parameters:any,args:any,clock?:Pick<TurnClock,'relativeDates'>|null):any {
+  const walk=(schema:any,value:any):any=>{
+    if(value===null||value===undefined)return value;
+    if(typeof value==='string')return isDateInputSchema(schema)?normalizeDateValue(value,clock)??value:value;
+    if(schema?.type==='array'&&Array.isArray(value))return value.map(item=>walk(schema.items,item));
+    if(value&&typeof value==='object'&&!Array.isArray(value)&&schema?.properties&&typeof schema.properties==='object'){
+      const out:any={...value};
+      for(const [name,item] of Object.entries(value))out[name]=walk(schema.properties[name],item);
       return out;
     }
     return value;

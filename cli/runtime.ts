@@ -35,7 +35,7 @@ function missingVerbatimValues(text:string,requirements:VerbatimMergeRequirement
 export function maxToolRounds(policy:any):number {const v=policy?.budgets?.maxToolRounds;return Math.min(3,Number.isInteger(v)?v:3);}
 function appendVerbatimValues(text:string,requirements:VerbatimMergeRequirement[]) {return text.trimEnd()+'\n'+requirements.filter(requirement=>requirement.visibility==='natural').map(requirement=>requirement.value).join('\n');}
 const internalMergeDisclosure=/\b(?:raw|database|observations?|serialized|json|variables?|merge fields?|templates?|providers?|queries?)\b/i;
-import { buildAgentforceInput, actionFunction, expandRecordInfos, userInputFunction, suppliedAgentforceProfile } from './agentforce-input.ts';
+import { buildAgentforceInput, actionFunction, expandRecordInfos, normalizeDateArguments, userInputFunction, suppliedAgentforceProfile } from './agentforce-input.ts';
 
 const ajv=new Ajv({strict:false,allErrors:true});
 const inferValid=ajv.compile(inferenceSchema),synthesisValid=ajv.compile(synthesisSchema),planValid=ajv.compile(planSchema),fusedValid=ajv.compile(fusedSchema);
@@ -897,9 +897,12 @@ export class Runtime {
     // validator's copy never reaches dispatch without this).
     if(this.integrations)model=this.integrations.restore(s,model);
     let args=this.arguments(a,s,model);
+    const schema=actionFunction(this.bundle,a.id).parameters;
+    // Equivalent date spellings share one truth: normalize DATE params to
+    // yyyy-MM-dd before the intent key, so retries in another spelling dedupe.
+    args=normalizeDateArguments(schema,args,turnClock(this.clock||this.started,s.timeZone??'UTC'));
     const key=hash([s.id,this.retryTurnId??s.turn,a.id,args]);
     const dateEvidence=this.dateEvidence(a,args,s);
-    const schema=actionFunction(this.bundle,a.id).parameters;
     assert(await schemaMatches(schema,args,async(pattern,value)=>(await this.eval('variables.formatValue.matches('+JSON.stringify(pattern)+')',{...s,variables:{formatValue:value}})).celOutcome==='TRUE'),'ACTION_ARGUMENT_SCHEMA_INVALID');
     // ID strings at recordInfo-marked paths expand to record references
     // AFTER validation (which runs on the model-shape schema) so the
@@ -1122,9 +1125,10 @@ export class Runtime {
     // compares against raw conversation evidence and tools need real
     // values, so restore substitutes to originals before binding.
     if(this.integrations)model=this.integrations.restore(s,model);
-    const args=this.arguments(a,s,model);
-    this.dateEvidence(a,args,s);
+    let args=this.arguments(a,s,model);
     const schema=actionFunction(this.bundle,a.id).parameters;
+    args=normalizeDateArguments(schema,args,turnClock(this.clock||this.started,s.timeZone??'UTC'));
+    this.dateEvidence(a,args,s);
     assert(await schemaMatches(schema,args,async(pattern,value)=>(await this.eval('variables.formatValue.matches('+JSON.stringify(pattern)+')',{...s,variables:{formatValue:value}})).celOutcome==='TRUE'),'ACTION_ARGUMENT_SCHEMA_INVALID');
     {
       const checkable=Object.fromEntries(Object.entries<any>(a.bindings).filter(([name,b])=>b?.model===true&&Object.hasOwn(model,name)&&a.inputs?.[name]?.['lightning:type']!=='lightning__dateType').map(([name])=>[name,model[name]]));
