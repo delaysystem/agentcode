@@ -1,7 +1,7 @@
 // Live real-mode dispatch matrix over the verified agent scripts: real web
 // Worker + real 1action-searcher Worker (ActionSearcherEntrypoint) + real
-// sf-auth Worker + real panel JWT signer + real local D1s + a REAL Salesforce
-// org (test2). No mocks.
+// sf-auth Worker + real panel JWT signer + real trust-layer Worker + real
+// laya Worker + real local D1s + a REAL Salesforce org (test2). No mocks.
 //
 //   E2E_JWT_KEY_FILE=~/.config/tubot-e2e-jwt/key.pem bun test/live-real-dispatch.ts
 //
@@ -47,17 +47,23 @@ async function portFree(port: number) {
   try { const res = await fetch(`http://127.0.0.1:${port}/`, { signal: AbortSignal.timeout(1500) }); await res.body?.cancel(); return false; }
   catch { return true; }
 }
-let PANEL_PORT = 8931, SFAUTH_PORT = 8932, SEARCHER_PORT = 8933, WEB_PORT = 8934;
-const quadFree = async () => await portFree(PANEL_PORT) && await portFree(SFAUTH_PORT) && await portFree(SEARCHER_PORT) && await portFree(WEB_PORT) &&
-  await portFree(PANEL_PORT + 1000) && await portFree(SFAUTH_PORT + 1000) && await portFree(SEARCHER_PORT + 1000) && await portFree(WEB_PORT + 1000);
-for (let i = 0; i < 40 && !(await quadFree()); i++) { PANEL_PORT += 4; SFAUTH_PORT += 4; SEARCHER_PORT += 4; WEB_PORT += 4; }
+let PANEL_PORT = 8931, SFAUTH_PORT = 8932, SEARCHER_PORT = 8933, WEB_PORT = 8934, TRUST_PORT = 8935, LAYA_PORT = 8936;
+const quadFree = async () => await portFree(PANEL_PORT) && await portFree(SFAUTH_PORT) && await portFree(SEARCHER_PORT) && await portFree(WEB_PORT) && await portFree(TRUST_PORT) && await portFree(LAYA_PORT) &&
+  await portFree(PANEL_PORT + 1000) && await portFree(SFAUTH_PORT + 1000) && await portFree(SEARCHER_PORT + 1000) && await portFree(WEB_PORT + 1000) && await portFree(TRUST_PORT + 1000) && await portFree(LAYA_PORT + 1000);
+for (let i = 0; i < 40 && !(await quadFree()); i++) { PANEL_PORT += 6; SFAUTH_PORT += 6; SEARCHER_PORT += 6; WEB_PORT += 6; TRUST_PORT += 6; LAYA_PORT += 6; }
 assert(await quadFree(), 'no free ports');
 const panelBase = `http://127.0.0.1:${PANEL_PORT}`;
 const sfBase = `http://127.0.0.1:${SFAUTH_PORT}`;
 const searcherBase = `http://127.0.0.1:${SEARCHER_PORT}`;
 const webBase = `http://127.0.0.1:${WEB_PORT}`;
+const trustBase = `http://127.0.0.1:${TRUST_PORT}`;
+const layaBase = `http://127.0.0.1:${LAYA_PORT}`;
 const searcherKey = randomBytes(32).toString('hex');
 const agentKey = randomBytes(32).toString('hex');
+// Web -> sf-auth caller key (SF token pre-warm + snapshot reads). Without
+// this pair the pre-warm fails closed with rpc_caller_key_unconfigured and
+// the first dispatch of every turn pays the cold-token cost.
+const agentSfKey = randomBytes(32).toString('hex');
 const children: ChildProcess[] = [];
 
 function run(command: string, args: string[], cwd: string) {
@@ -166,11 +172,15 @@ try {
   const sfState = join(tmp, 'sf-state');
   const searcherState = join(tmp, 'searcher-state');
   const webState = join(tmp, 'web-state');
-  for (const d of [panelState, sfState, searcherState, webState]) await mkdir(d, { recursive: true });
-  const stripJsonc = (text: string) => text.split('\n').filter((l) => !/^\s*\/\//.test(l)).join('\n');
+  const trustState = join(tmp, 'trust-state');
+  const layaState = join(tmp, 'laya-state');
+  for (const d of [panelState, sfState, searcherState, webState, trustState, layaState]) await mkdir(d, { recursive: true });
+  const stripJsonc = (text: string) => text.replace(/\/\*[\s\S]*?\*\//g, '').split('\n').filter((l) => !/^\s*\/\//.test(l)).join('\n');
   const sfService = 'tubot-sf-auth-e2e-' + randomBytes(4).toString('hex');
   const searcherService = 'action-searcher-e2e-' + randomBytes(4).toString('hex');
   const panelService = 'tubot-panel-e2e-' + randomBytes(4).toString('hex');
+  const trustService = 'tubot-trust-layer-e2e-' + randomBytes(4).toString('hex');
+  const layaService = 'tubot-laya-e2e-' + randomBytes(4).toString('hex');
   // Configs with a tsconfig field must sit in wrangler's own cwd (removed
   // in killAll): wrangler joins tsconfig onto the cwd->config relative
   // prefix, which only resolves when that prefix is empty.
@@ -234,13 +244,21 @@ try {
     c.name = searcherService;
     for (const s of c.services ?? []) if (s.binding === 'TUBOT_SF_AUTH') s.service = sfService;
   });
+  const trustDevConfig = await genConfig(join(root, 'tubot-trust-layer/wrangler.jsonc'), (c) => {
+    c.name = trustService;
+  });
+  const layaDevConfig = await genConfig(join(root, 'tubot-laya/wrangler.jsonc'), (c) => {
+    c.name = layaService;
+  });
   const webDevConfig = await genConfig(join(project, 'wrangler.web.jsonc'), (c) => {
     for (const s of c.services ?? []) {
       if (s.binding === 'SF_AUTH') s.service = sfService;
       if (s.binding === 'SEARCHER') s.service = searcherService;
+      if (s.binding === 'TRUST_LAYER') s.service = trustService;
+      if (s.binding === 'LAYA') s.service = layaService;
     }
   }, project);
-  console.log(`per-run services: auth=${sfService} searcher=${searcherService} panel=${panelService}`);
+  console.log(`per-run services: auth=${sfService} searcher=${searcherService} panel=${panelService} trust=${trustService} laya=${layaService}`);
   const devVars = await readFile(join(project, '.dev.vars'), 'utf8');
   const unq = (v: string) => v.trim().replace(/^"|"$/g, '');
   const stateKey = unq(devVars.match(/^AGENTCODE_STATE_KEY=(.+)$/m)?.[1] ?? '');
@@ -253,9 +271,14 @@ try {
   await run('bunx', ['wrangler', 'd1', 'execute', 'DB', '--local', '--config', sfDevConfig, '--persist-to', sfState, '--command', 'CREATE TABLE IF NOT EXISTS team(id TEXT PRIMARY KEY)'], sfRoot);
   await run('bunx', ['wrangler', 'd1', 'execute', 'DB', '--local', '--config', sfDevConfig, '--persist-to', sfState, '--command', 'CREATE TABLE IF NOT EXISTS oauth_token(id TEXT PRIMARY KEY)'], sfRoot);
   await run('bunx', ['wrangler', 'd1', 'execute', 'DB', '--local', '--config', sfDevConfig, '--persist-to', sfState, '--command', 'CREATE TABLE IF NOT EXISTS salesforce_auth_credential(team_id TEXT NOT NULL, org_id TEXT NOT NULL, channel_id TEXT NOT NULL, instance_url TEXT NOT NULL, client_id TEXT NOT NULL, client_secret_cipher TEXT NOT NULL, client_secret_iv TEXT NOT NULL, integration_user_id TEXT NOT NULL, channel_secret_hash TEXT NOT NULL, created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL, PRIMARY KEY (team_id, org_id, channel_id))'], sfRoot);
-  await run('bunx', ['wrangler', 'd1', 'migrations', 'apply', 'DB', '--local', '--config', sfDevConfig, '--persist-to', sfState], sfRoot);
+  await run('bunx', ['wrangler', 'd1', 'execute', 'DB', '--local', '--config', sfDevConfig, '--persist-to', sfState, '--command',
+    'CREATE TABLE IF NOT EXISTS panel_salesforce_execution_users (team_id TEXT NOT NULL, org_id TEXT NOT NULL, channel_id TEXT NOT NULL, integration_user_id TEXT NOT NULL, client_id TEXT, client_secret TEXT, is_primary INTEGER NOT NULL DEFAULT 0, created_at INTEGER NOT NULL, PRIMARY KEY (team_id, org_id, channel_id, integration_user_id))'], sfRoot);
+  // panel_salesforce_channels is owned by panel migration 0001 on the shared
+  // production DB; the local sf-auth D1 is separate, so create the table
+  // BEFORE migrations apply (0010/0011 index it).
   await run('bunx', ['wrangler', 'd1', 'execute', 'DB', '--local', '--config', sfDevConfig, '--persist-to', sfState, '--command',
     'CREATE TABLE IF NOT EXISTS panel_salesforce_channels (team_id TEXT NOT NULL, org_id TEXT NOT NULL, channel_id TEXT NOT NULL, instance_url TEXT, client_id TEXT, client_secret TEXT, integration_user_id TEXT, integration_username TEXT, is_sandbox INTEGER, created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL, PRIMARY KEY (team_id, org_id, channel_id))'], sfRoot);
+  await run('bunx', ['wrangler', 'd1', 'migrations', 'apply', 'DB', '--local', '--config', sfDevConfig, '--persist-to', sfState], sfRoot);
   const now = Date.now();
   const q = (s: string) => "'" + s.replace(/'/g, "''") + "'";
   await run('bunx', ['wrangler', 'd1', 'execute', 'DB', '--local', '--config', sfDevConfig, '--persist-to', sfState, '--command',
@@ -275,26 +298,34 @@ try {
     '--var', 'TUBOT_JWT_PRIVATE_KEY:' + jwtKey], join(root, 'tubot-new-panel'), join(tmp, 'panel.log'));
   const sfChild = start('node', [wranglerCli, 'dev', '--config', sfDevConfig, '--port', String(SFAUTH_PORT), '--ip', '127.0.0.1', '--persist-to', sfState,
     '--inspector-port', String(SFAUTH_PORT + 1000),
-    '--var', 'AUTH_CALLER_KEY_SEARCHER:' + searcherKey], join(root, 'tubot-sf-auth'), join(tmp, 'sfauth.log'));
+    '--var', 'AUTH_CALLER_KEY_SEARCHER:' + searcherKey, '--var', 'AUTH_CALLER_KEY_AGENTCODE:' + agentSfKey], join(root, 'tubot-sf-auth'), join(tmp, 'sfauth.log'));
   const searcherChild = start('node', [wranglerCli, 'dev', '--config', searcherDevConfig, '--port', String(SEARCHER_PORT), '--ip', '127.0.0.1', '--persist-to', searcherState,
     '--inspector-port', String(SEARCHER_PORT + 1000),
     '--var', 'SF_AUTH_CALLER_KEY:' + searcherKey, '--var', 'SEARCHER_CALLER_KEY_AGENTCODE:' + agentKey,
     '--var', 'SWEEP_SHARED_SECRET:e2e-test'], join(root, '1action-searcher'), join(tmp, 'searcher.log'));
   const webChild = start('node', [wranglerCli, 'dev', '--config', webDevConfig, '--port', String(WEB_PORT), '--ip', '127.0.0.1', '--persist-to', webState,
     '--inspector-port', String(WEB_PORT + 1000),
-    '--var', 'SEARCHER_CALLER_KEY:' + agentKey, ...secretVars], project, join(tmp, 'web.log'));
+    '--var', 'SEARCHER_CALLER_KEY:' + agentKey, '--var', 'SF_AUTH_CALLER_KEY:' + agentSfKey, ...secretVars], project, join(tmp, 'web.log'));
+  const trustChild = start('node', [wranglerCli, 'dev', '--config', trustDevConfig, '--port', String(TRUST_PORT), '--ip', '127.0.0.1', '--persist-to', trustState,
+    '--inspector-port', String(TRUST_PORT + 1000)], join(root, 'tubot-trust-layer'), join(tmp, 'trust.log'));
+  const layaChild = start('node', [wranglerCli, 'dev', '--config', layaDevConfig, '--port', String(LAYA_PORT), '--ip', '127.0.0.1', '--persist-to', layaState,
+    '--inspector-port', String(LAYA_PORT + 1000)], join(root, 'tubot-laya'), join(tmp, 'laya.log'));
   dumpLogs = () => {
     console.log('--- panel log tail ---\n' + logTail(panelChild));
     console.log('--- sf-auth log tail ---\n' + logTail(sfChild));
     console.log('--- searcher log tail ---\n' + logTail(searcherChild));
     console.log('--- web log tail ---\n' + logTail(webChild));
+    console.log('--- trust log tail ---\n' + logTail(trustChild));
+    console.log('--- laya log tail ---\n' + logTail(layaChild));
     console.log(`full logs in ${tmp}`);
   };
   await waitForResponse(panelBase + '/api/auth/me', 'panel', panelChild);
   await waitForResponse(sfBase + '/', 'sf-auth', sfChild);
   await waitForResponse(searcherBase + '/', 'searcher', searcherChild);
   await waitForResponse(webBase + '/api/sources', 'web worker', webChild);
-  console.log('all four workers are up.');
+  await waitForResponse(trustBase + '/', 'trust-layer', trustChild);
+  await waitForResponse(layaBase + '/', 'laya', layaChild);
+  console.log('all six workers are up.');
 
   /* ------------------------------------------------- phase 0: fail closed */
   const noOrg = await api(webBase, '/api/sessions', {
@@ -355,7 +386,10 @@ try {
   const coolId = await openSession(COOL);
   const coolTurn = await sendMessage(coolId, 'What are the pool hours at the resort?');
   await writeFile(join(tmp, 'turn-cool.json'), JSON.stringify(coolTurn, null, 1));
-  assert.match(JSON.stringify(coolTurn).toLowerCase(), /not_described/,
+  // Standard actions have no GET describe route: the searcher POSTs directly
+  // (agent-dispatch.ts) and a missing target fails closed as
+  // tool_upstream_http_404. Either explicit code proves fail-closed.
+  assert.match(JSON.stringify(coolTurn).toLowerCase(), /not_described|target_unsupported|tool_upstream_http_404/,
     'turn must carry the explicit dispatch error, see turn-cool.json');
   assert.deepEqual(turnProvenances(coolTurn), [], 'no stub or live invocation may be recorded for undescribed targets');
   assert.ok(!findActionCall(coolTurn, 'SendEmailVerificationCode') && !findActionCall(coolTurn, 'VerifyCustomer'),
@@ -369,7 +403,12 @@ try {
   const coralId = await openSession(CORAL);
   const coralTurn = await sendMessage(coralId, 'Run a records query: list Contact records.');
   await writeFile(join(tmp, 'turn-coral.json'), JSON.stringify(coralTurn, null, 1));
-  assert.match(JSON.stringify(coralTurn).toLowerCase(), /not_described|target_unsupported/,
+  // QueryRecords executes natively in the searcher (standard-native.ts):
+  // the fresh local D1 has no org_object_catalog rows and the live
+  // /sobjects/ fallback (2.7MB on test2) exceeds the sf-auth 1.8MB
+  // inspection cap, so discovery fails closed as standard_native_no_catalog.
+  // Equally explicit, equally stub-free.
+  assert.match(JSON.stringify(coralTurn).toLowerCase(), /not_described|target_unsupported|tool_upstream_http_404|standard_native_no_catalog/,
     'turn must carry the explicit dispatch error, see turn-coral.json');
   assert.deepEqual(turnProvenances(coralTurn), [], 'no stub or live invocation may be recorded for undescribed targets');
   console.log('phase 2 passed (coral fail-closed, explicit error).');
