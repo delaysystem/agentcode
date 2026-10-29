@@ -1,7 +1,7 @@
 import { expect, test } from 'bun:test';
 import {
   IntegrationPipeline, defaultIntegrations, integrationSettings,
-  TRUST_FAST_NER_MODEL, TRUST_FAST_NER_MAX_TOKENS, fastStreetNet, fastDobNet, parseFastNerEntities, groundFastNerEntities, mergeFastNerSpans, fastNerOutputTruncated,
+  TRUST_FAST_NER_MODEL, TRUST_FAST_NER_MAX_TOKENS, fastStreetNet, fastDobNet, parseFastNerEntities, groundFastNerEntities, mergeFastNerSpans, fastNerOutputTruncated, isJunkFastNerEntity,
 } from '../cli/integrations.ts';
 import { NerSpanCache, splitNerLines, regroundNerEntities, remapBatchedSpans, NER_BATCH_DELIMITER } from '../cli/ner-span-cache.ts';
 import type { Session } from '../cli/store.ts';
@@ -697,4 +697,41 @@ test('truncation detector trusts finish metadata and clean unclosed ends', () =>
   expect(fastNerOutputTruncated('No entities here, just prose.')).toBe(false);
   expect(fastNerOutputTruncated('')).toBe(false);
   expect(fastNerOutputTruncated([])).toBe(false);
+});
+
+test('junk entity predicate flags function words and singles, keeps names', () => {
+  // Observed live junk mode: the 3B model emitted "the"/"at" as ORG, fanning
+  // to 119 spans and corrupting the model input. Closed-class words can never
+  // satisfy the prompt's entity types (names/places/orgs/dates are content
+  // words), so they always route to the legacy backfill.
+  for (const text of ['the', 'The', 'at', 'AT', 'an', 'a', 'of', 'and', 'it', 'x', '', 'Dr', '  to  ']) {
+    expect(isJunkFastNerEntity({ text, type: 'ORG' })).toBe(true);
+  }
+  // Open-class words and short names keep the fast path (recall-safe: short
+  // surnames like Li/Al are not English function words).
+  for (const text of ['Ada Lovelace', 'Li', 'Al', 'MEM-1001', 'Contact', '1990-04-12', 'Acme Corp']) {
+    expect(isJunkFastNerEntity({ text, type: 'PERSON' })).toBe(false);
+  }
+});
+
+test('junk semantic entity fails closed to full server NER for the chunk', async () => {
+  const s = session();
+  const email = 'ada@example.com';
+  const trust = studio((chunk, options) => {
+    if (options.useLlama) {
+      const at = chunk.indexOf(email);
+      return { spans: [{ text: email, type: 'EMAIL', start: at, end: at + email.length }], count: 1 };
+    }
+    return { spans: [], count: 0 };
+  });
+  // Semantic leg mixes one junk entity with one legit value; the whole
+  // semantic layer is discarded and the server decides the chunk.
+  const ai = aiStudio({ response: `[{"text":"the","type":"ORG"},{"text":"${email}","type":"EMAIL"}]` });
+  const pipe = new IntegrationPipeline({ ...trust, ...ai } as any);
+  begin(pipe, s);
+  const out = await pipe.protect(s, { msg: `mail ${email}, the expert` }, 'input');
+  expect(trust.calls.map((c) => c.useLlama)).toEqual([false, true]);
+  expect(out.msg).not.toContain(email);
+  expect(out.msg).toContain('the');
+  expect(s.piiMap!.map((e) => e.original)).toEqual([email]);
 });
