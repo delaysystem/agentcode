@@ -1050,6 +1050,7 @@ export class Runtime {
       catch(e){
         const reason=(e as Error).message;
         this.modelRecords.at(-1).validation='REJECTED';this.modelRecords.at(-1).rejectionCode=reason;
+        try{console.log(JSON.stringify({event:'dbg-wx-synth',tag:'DBG-WX',round,attempt,reason,replyKind:(reply as any)?.reply!==undefined?'reply':(reply as any)?.action??null}));}catch{/* debug probe never fails the turn */}
         repair=reason==='UNGROUNDED_REPLY'
           ? 'The previous reply was not grounded in the supplied facts and results. Use only that evidence, report action status from returned results, and do not add facts absent from the evidence.'
           : reason==='RESULT_COVERAGE_INCOMPLETE'
@@ -1671,6 +1672,7 @@ export class Runtime {
         } catch(e) {(p5.synthesisDecisions??=[]).push({round,kind:'rejected',action:reply.action??'(reply)',arguments:clone(reply.arguments??(reply.reply!==undefined?{reply:reply.reply}:{})),rejectionCode:(e as Error).message});throw e;}
       });
       (p5.synthesisDecisions??=[]).push(reply.reply!==undefined?{round,kind:'reply'}:reply.action==='userInput'?{round,kind:'userInput',arguments:clone(reply.arguments??{})}:{round,kind:'action',action:reply.action,arguments:clone(reply.arguments??{})});
+      try{console.log(JSON.stringify({event:'dbg-wx-loop',tag:'DBG-WX',turn:s.turn,round,kind:reply.reply!==undefined?'reply':reply.action,argKeys:reply.arguments?Object.keys(reply.arguments):[],results:groundedResults.map((r:any)=>({action:r.action??null,status:r.status??null,argKeys:r.arguments?Object.keys(r.arguments):[],outputKeys:r.outputs?Object.keys(r.outputs):[],outputChars:JSON.stringify(r.outputs??null).length}))}));}catch{/* debug probe never fails the turn */}
       if(reply.reply!==undefined) {
         assert(this.grounded(reply.reply,facts,groundedResults),'UNGROUNDED_REPLY');
         assert(this.coversResults(reply.reply,groundedResults),'RESULT_COVERAGE_INCOMPLETE');
