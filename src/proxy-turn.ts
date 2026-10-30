@@ -7,7 +7,7 @@
 //
 // Wire contract (frozen on the proxy side, see
 // tubot-sf-proxy/src/contracts.ts + agent-sign.ts):
-//   agentTurn(scope, turn, signed) -> { reply, handoff, spans: { agentMs } }
+//   agentTurn(scope, turn, signed) -> { reply, handoff, spans: { agentMs, modelMs, llmCalls, toolRounds } }
 // Scope carries { teamId, orgId, channelId, agentName? } (the registration
 // config, signed), turn carries { conversationId, text, requestKey,
 // messageId?, channelId?, orgId? }. The trailing envelope is a per-org v2
@@ -72,7 +72,11 @@ export interface ProxyAgentTurn {
 export interface ProxyTurnResult {
   reply: string;
   handoff: boolean;
-  spans: { agentMs: number };
+  // Attribution breakdown (proxy passes all four to client timings):
+  // modelMs sums modelCall durations (model + its input/output guard
+  // scans), llmCalls counts them, toolRounds counts dispatched actions.
+  // agentMs - modelMs ~= dispatch + session D1 + trust gates.
+  spans: { agentMs: number; modelMs: number; llmCalls: number; toolRounds: number };
   /** Gateway session id backing this conversation (created on first turn).
    * The proxy drops unknown fields; this is for step-4/tests/operators. */
   sessionId: string;
@@ -280,7 +284,11 @@ export function shapeProxyTurnResult(
   const lastRound = Array.isArray(rounds) ? rounds[rounds.length - 1] : undefined;
   const action = typeof lastRound?.selectedAction === 'string' ? lastRound.selectedAction : null;
   const target = typeof lastRound?.invocation?.function === 'string' ? lastRound.invocation.function : null;
-  return { reply, handoff, spans: { agentMs: meta.agentMs }, sessionId: meta.sessionId, failure, action, target };
+  const calls = Array.isArray((view as { turn?: { modelCalls?: unknown } })?.turn?.modelCalls)
+    ? (view as { turn: { modelCalls: Array<{ durationMs?: unknown }> } }).turn.modelCalls : [];
+  const modelMs = calls.reduce((n, c) => n + (typeof c?.durationMs === 'number' ? c.durationMs : 0), 0);
+  const spans = { agentMs: meta.agentMs, modelMs, llmCalls: calls.length, toolRounds: Array.isArray(rounds) ? rounds.length : 0 };
+  return { reply, handoff, spans, sessionId: meta.sessionId, failure, action, target };
 }
 
 /* ---------------------------------------------------------- orchestration */

@@ -291,8 +291,19 @@ describe('result shaping (LAYA handoff surfacing)', () => {
   const meta = { agentMs: 12, sessionId: 'sess-1' };
   test('plain turn: reply text, no handoff', () => {
     expect(shapeProxyTurnResult(okView('hi back'), meta)).toEqual({
-      reply: 'hi back', handoff: false, spans: { agentMs: 12 }, sessionId: 'sess-1', failure: null, action: null, target: null,
+      reply: 'hi back', handoff: false, spans: { agentMs: 12, modelMs: 0, llmCalls: 0, toolRounds: 0 }, sessionId: 'sess-1', failure: null, action: null, target: null,
     });
+  });
+  test('spans attribute model time, call count and tool rounds', () => {
+    const view = {
+      sessionStatus: 'ACTIVE',
+      turn: {
+        turnOutput: { conversationalText: 'done' },
+        modelCalls: [{ operation: 'synthesize', durationMs: 1500 }, { operation: 'synthesize', durationMs: 250 }, { operation: 'infer' }],
+        phases: { phase5_execution_synthesis: { toolRounds: [{ selectedAction: 'A' }, { selectedAction: 'B' }] } },
+      },
+    };
+    expect(shapeProxyTurnResult(view, meta).spans).toEqual({ agentMs: 12, modelMs: 1750, llmCalls: 3, toolRounds: 2 });
   });
   test('last tool round attributes action and target', () => {
     const view = {
