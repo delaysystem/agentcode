@@ -17,3 +17,15 @@ test('unset TRUST_MODERATION still requires the trust binding', async () => {
   await expect(pipe.moderate(session, 'anything at all', 'input'))
     .rejects.toThrow('TRUST_LAYER_BINDING_REQUIRED');
 });
+
+test('LAYA_HANDOFF=off resolves false without a LAYA binding', async () => {
+  const pipe = new IntegrationPipeline({ LAYA_HANDOFF: 'off' } as any);
+  await expect(pipe.handoff(session, 'anything at all')).resolves.toBe(false);
+});
+
+test('unset LAYA_HANDOFF still requires the LAYA binding', async () => {
+  const pipe = new IntegrationPipeline({} as any);
+  const layaSession = { integrations: { ...defaultIntegrations, laya: true } } as any;
+  await expect(pipe.handoff(layaSession, 'anything at all'))
+    .rejects.toThrow('LAYA_BINDING_REQUIRED');
+});

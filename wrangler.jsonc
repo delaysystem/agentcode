@@ -100,7 +100,11 @@
 				// Staging-only: skip toxicity moderation verdicts (owner-ordered
 				// debugging escape 2026-10-30). PII detection stays on.
 				// Never copy this to production vars.
-				"TRUST_MODERATION": "off"
+				"TRUST_MODERATION": "off",
+				// Staging-only: disable the LAYA handoff verdict (owner-ordered
+				// debugging escape 2026-10-30). Bundle keyword/interrupt
+				// handoff rules still apply. Never copy to production vars.
+				"LAYA_HANDOFF": "off"
 			}
 		}
 	}

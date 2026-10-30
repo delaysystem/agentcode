@@ -26,6 +26,11 @@ export interface IntegrationBindings {
    * (both lanes, every session on this worker). PII detection is untouched.
    * Staging-only debugging escape; never set in production. */
   TRUST_MODERATION?: string;
+  /** Kill switch: '0'/'off'/'false'/'no' disables the LAYA handoff verdict
+   * (handoff() resolves false without guard scans or RPC). The bundle's own
+   * keyword/interrupt handoff rules still apply. Staging-only debugging
+   * escape; never set in production. */
+  LAYA_HANDOFF?: string;
   /** AI Gateway id for fast-NER response caching. Unset reuses the 'default' gateway. */
   CLOUDFLARE_AI_GATEWAY_ID?: string;
 }
@@ -744,6 +749,8 @@ export class IntegrationPipeline {
   // scan. FIFO-capped; eviction only re-scans.
   private static handoffGuard=new Map<string,{rules:string;guardedRules:string|null;history:Map<string,unknown>}>();
   async handoff(s:Session,message:string){
+    const handoffKill=this.env.LAYA_HANDOFF;
+    if(typeof handoffKill==='string'&&['0','off','false','no'].includes(handoffKill.trim().toLowerCase()))return false;
     if(!this.settings(s).laya)return false;
     // Guardrail scans stay fail-closed (PII never passes unprotected);
     // only the LAYA verdict degrades (defense-in-depth behind the
