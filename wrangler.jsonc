@@ -96,7 +96,11 @@
 			"routes": [],
 			"vars": {
 				"PANEL_BASE_URL": "https://staging-panel.tubot.lat",
-				"GATEWAY_PROVIDER": "google"
+				"GATEWAY_PROVIDER": "google",
+				// Staging-only: skip toxicity moderation verdicts (owner-ordered
+				// debugging escape 2026-10-30). PII detection stays on.
+				// Never copy this to production vars.
+				"TRUST_MODERATION": "off"
 			}
 		}
 	}

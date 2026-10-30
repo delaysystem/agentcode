@@ -22,6 +22,10 @@ export interface IntegrationBindings {
   TRUST_SPAN_CACHE?: string;
   /** Kill switch: '0'/'off'/'false'/'no' disables batched disjoint windows (contiguous spans). Unset selects batching. Batching engages in fast-NER mode only; legacy server NER always scans contiguous spans. */
   TRUST_NER_BATCH?: string;
+  /** Kill switch: '0'/'off'/'false'/'no' skips toxicity moderation verdicts
+   * (both lanes, every session on this worker). PII detection is untouched.
+   * Staging-only debugging escape; never set in production. */
+  TRUST_MODERATION?: string;
   /** AI Gateway id for fast-NER response caching. Unset reuses the 'default' gateway. */
   CLOUDFLARE_AI_GATEWAY_ID?: string;
 }
@@ -574,6 +578,8 @@ export class IntegrationPipeline {
     return spans;
   }
   async moderate(s:Session,text:string,lane:'input'|'output') {
+    const moderationKill=this.env.TRUST_MODERATION;
+    if(typeof moderationKill==='string'&&['0','off','false','no'].includes(moderationKill.trim().toLowerCase()))return;
     if(!this.settings(s)[lane==='input'?'inputToxicity':'outputToxicity'])return;
     assert(this.env.TRUST_LAYER,'TRUST_LAYER_BINDING_REQUIRED');
     assert(new TextEncoder().encode(text).length<=131072,'TRUST_PAYLOAD_TOO_LARGE');
