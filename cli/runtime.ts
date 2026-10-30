@@ -1050,7 +1050,6 @@ export class Runtime {
       catch(e){
         const reason=(e as Error).message;
         this.modelRecords.at(-1).validation='REJECTED';this.modelRecords.at(-1).rejectionCode=reason;
-        try{console.log(JSON.stringify({event:'dbg-wx-synth',tag:'DBG-WX',round,attempt,reason,replyKind:(reply as any)?.reply!==undefined?'reply':(reply as any)?.action??null}));}catch{/* debug probe never fails the turn */}
         repair=reason==='UNGROUNDED_REPLY'
           ? 'The previous reply was not grounded in the supplied facts and results. Use only that evidence, report action status from returned results, and do not add facts absent from the evidence.'
           : reason==='RESULT_COVERAGE_INCOMPLETE'
@@ -1672,7 +1671,6 @@ export class Runtime {
         } catch(e) {(p5.synthesisDecisions??=[]).push({round,kind:'rejected',action:reply.action??'(reply)',arguments:clone(reply.arguments??(reply.reply!==undefined?{reply:reply.reply}:{})),rejectionCode:(e as Error).message});throw e;}
       });
       (p5.synthesisDecisions??=[]).push(reply.reply!==undefined?{round,kind:'reply'}:reply.action==='userInput'?{round,kind:'userInput',arguments:clone(reply.arguments??{})}:{round,kind:'action',action:reply.action,arguments:clone(reply.arguments??{})});
-      try{console.log(JSON.stringify({event:'dbg-wx-loop',tag:'DBG-WX',turn:s.turn,round,topic:s.activeTopic,subagent:s.activeSubagent,language,model:(this.modelRecords.at(-1)?.provider??'?')+':'+(this.modelRecords.at(-1)?.model??'?'),modelMs:this.modelRecords.at(-1)?.durationMs??null,kind:reply.reply!==undefined?'reply':reply.action,argKeys:reply.arguments?Object.keys(reply.arguments):[],toolIds:tools.map((t:any)=>t.id),factKeys:Object.keys(facts),historyTurns:(s.history??[]).length,utteranceChars:message.text.length,instrCount:(activeTopic.instructions??[]).length,results:groundedResults.map((r:any)=>({action:r.action??null,status:r.status??null,argKeys:r.arguments?Object.keys(r.arguments):[],outputKeys:r.outputs?Object.keys(r.outputs):[],outputChars:JSON.stringify(r.outputs??null).length,innerKeys:r.outputs&&typeof r.outputs.weather==='object'&&r.outputs.weather?Object.keys(r.outputs.weather):null}))}));}catch{/* debug probe never fails the turn */}
       if(reply.reply!==undefined) {
         assert(this.grounded(reply.reply,facts,groundedResults),'UNGROUNDED_REPLY');
         assert(this.coversResults(reply.reply,groundedResults),'RESULT_COVERAGE_INCOMPLETE');
