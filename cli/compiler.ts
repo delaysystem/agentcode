@@ -277,9 +277,9 @@ export class Compiler {
     return {document:{planner,topics},actions};
   }
   private async validatePolicy(policy: Policy, file: string, sourceActions: Record<string,any>, sourceVars: Record<string,any>) {
-    assert(policy.executionMode==='local-live' && ['workers-ai','google','groq'].includes(policy.provider?.kind),'LIVE_POLICY_REQUIRED');
+    assert(policy.executionMode==='local-live' && ['workers-ai','google','google-direct','groq'].includes(policy.provider?.kind),'LIVE_POLICY_REQUIRED');
     if(policy.agentforceProfile)validateProfile(policy.agentforceProfile);
-    if(policy.actionMode!==undefined){assert(policy.actionMode==='console'||policy.actionMode==='real','ACTION_MODE_INVALID');if(policy.actionMode==='console'){assert(policy.executionMode==='local-live' && policy.synthetic===true && ['workers-ai','google','groq'].includes(policy.provider.kind),'CONSOLE_ACTION_POLICY_REQUIRED');for(const action of Object.values(policy.actions))assert(Object.keys(action.writes??{}).length===0,'CONSOLE_ACTION_WRITES_FORBIDDEN');}else assert(policy.executionMode==='local-live' && policy.synthetic===false && ['workers-ai','google','groq'].includes(policy.provider.kind),'REAL_ACTION_POLICY_REQUIRED');}
+    if(policy.actionMode!==undefined){assert(policy.actionMode==='console'||policy.actionMode==='real','ACTION_MODE_INVALID');if(policy.actionMode==='console'){assert(policy.executionMode==='local-live' && policy.synthetic===true && ['workers-ai','google','google-direct','groq'].includes(policy.provider.kind),'CONSOLE_ACTION_POLICY_REQUIRED');for(const action of Object.values(policy.actions))assert(Object.keys(action.writes??{}).length===0,'CONSOLE_ACTION_WRITES_FORBIDDEN');}else assert(policy.executionMode==='local-live' && policy.synthetic===false && ['workers-ai','google','google-direct','groq'].includes(policy.provider.kind),'REAL_ACTION_POLICY_REQUIRED');}
     assert(policy.simulationOnly === true && typeof policy.synthetic === 'boolean','SIMULATION_ONLY_REQUIRED');
     for(const [id,options] of Object.entries(policy.promptOptions??{})) {
       assert(policy.actions[id]?.target?.startsWith('prompt://'),'PROMPT_OPTIONS_ACTION_INVALID:'+id);

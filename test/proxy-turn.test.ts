@@ -341,6 +341,32 @@ describe('result shaping (LAYA handoff surfacing)', () => {
   test('missing text shapes to an empty reply', () => {
     expect(shapeProxyTurnResult({ sessionStatus: 'ACTIVE', turn: { turnOutput: {} } }, meta).reply).toBe('');
   });
+  test('spans carry the winning rung ids from the last model call', () => {
+    const view = {
+      sessionStatus: 'ACTIVE',
+      turn: {
+        turnOutput: { conversationalText: 'done' },
+        modelCalls: [
+          { operation: 'synthesize', durationMs: 9000, status: 'FAILURE', provider: 'google-direct', model: 'gemini-3.5-flash-lite' },
+          { operation: 'synthesize', durationMs: 1500, provider: 'cloudflare-workers-ai', model: '@cf/nvidia/nemotron-3-120b-a12b' },
+        ],
+      },
+    };
+    expect(shapeProxyTurnResult(view, meta).spans).toEqual({
+      agentMs: 12, modelMs: 10500, llmCalls: 2, toolRounds: 0,
+      provider: 'cloudflare-workers-ai', model: '@cf/nvidia/nemotron-3-120b-a12b',
+    });
+  });
+  test('junk rung ids are omitted, never leaked', () => {
+    const view = {
+      sessionStatus: 'ACTIVE',
+      turn: {
+        turnOutput: { conversationalText: 'done' },
+        modelCalls: [{ operation: 'synthesize', durationMs: 10, provider: 'has space', model: 'x'.repeat(200) }],
+      },
+    };
+    expect(shapeProxyTurnResult(view, meta).spans).toEqual({ agentMs: 12, modelMs: 10, llmCalls: 1, toolRounds: 0 });
+  });
 });
 
 describe('proxyTurn orchestration (pin + idempotency)', () => {

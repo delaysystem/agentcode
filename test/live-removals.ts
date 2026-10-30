@@ -8,6 +8,11 @@ try {
     assert.equal(result.bundle,null);
     assert.ok(JSON.stringify(result.diagnostics).includes('LIVE_POLICY_REQUIRED'));
   }
+  for(const kind of ['workers-ai','google','google-direct','groq']) {
+    const policy=structuredClone(live.policy);policy.provider.kind=kind;
+    const result=await live.harness.command('compile',{source:live.source,metadataRoot:live.root,metadata:live.metadata,policy});
+    assert.ok(result.bundle,'provider kind '+kind+' must compile');
+  }
   for(const operation of ['replay','validate-trace','compare-traces'])await assert.rejects(live.harness.command(operation,{tenant:live.tenant}),/NOT_FOUND/);
   for(const synthetic of [false,true]) {
     const policy={...live.policy,synthetic,...(synthetic?{actionMode:'console'}:{})};

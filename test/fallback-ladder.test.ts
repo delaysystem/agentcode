@@ -467,6 +467,65 @@ test('explicit L1 models override the auto alternate; unknown models fail fast',
   )).toThrow('WORKERS_AI_MODEL_REJECTED');
 });
 
+test('google-direct primary arms nemotron, groq, gemma in order', () => {
+  const ladder = liveReasoningProvider(
+    { provider: { kind: 'google-direct' } },
+    {
+      AI: gatewayAi(), GOOGLE_API_KEY: 'synthetic-google', GROQ_API_KEY: 'synthetic-groq',
+      FALLBACK_L1_MODELS: WORKERS_AI_MODEL,
+      FALLBACK_L2_PROVIDERS: 'groq,workers-ai',
+      FALLBACK_L2_WORKERS_AI_MODELS: WORKERS_AI_GEMMA_4_MODEL,
+    },
+  ) as LadderReasoningProvider;
+  expect(ladder.describe()).toEqual({
+    primary: `google-direct:${GEMINI_3_5_FLASH_LITE_MODEL}`,
+    l1: [`cloudflare-workers-ai:${WORKERS_AI_MODEL}`],
+    l2: [`cloudflare-ai-gateway/groq:${GROQ_QWEN_27B_MODEL}`, `cloudflare-workers-ai:${WORKERS_AI_GEMMA_4_MODEL}`],
+  });
+});
+
+test('missing groq key skips just the groq rung, gemma still armed', () => {
+  const ladder = liveReasoningProvider(
+    { provider: { kind: 'google-direct' } },
+    {
+      AI: gatewayAi(), GOOGLE_API_KEY: 'synthetic-google',
+      FALLBACK_L1_MODELS: WORKERS_AI_MODEL,
+      FALLBACK_L2_PROVIDERS: 'groq,workers-ai',
+      FALLBACK_L2_WORKERS_AI_MODELS: WORKERS_AI_GEMMA_4_MODEL,
+    },
+  ) as LadderReasoningProvider;
+  expect(ladder.describe().l2).toEqual([`cloudflare-workers-ai:${WORKERS_AI_GEMMA_4_MODEL}`]);
+});
+
+test('gateway google and google-direct are sibling rungs, never self-excluded', () => {
+  const viaGateway = liveReasoningProvider(
+    { provider: { kind: 'google' } },
+    { AI: gatewayAi(), GOOGLE_API_KEY: 'synthetic-google', FALLBACK_L2_PROVIDERS: 'google-direct' },
+  ) as LadderReasoningProvider;
+  expect(viaGateway.describe().l2).toEqual([`google-direct:${GEMINI_3_5_FLASH_LITE_MODEL}`]);
+  const viaDirect = liveReasoningProvider(
+    { provider: { kind: 'google-direct' } },
+    { AI: gatewayAi(), GOOGLE_API_KEY: 'synthetic-google', FALLBACK_L2_PROVIDERS: 'google' },
+  ) as LadderReasoningProvider;
+  expect(viaDirect.describe().l2).toEqual([`cloudflare-ai-gateway/google-ai-studio:${GEMINI_3_5_FLASH_LITE_MODEL}`]);
+});
+
+test('L2 workers-ai entries exclude the primary model and reject unknown models', () => {
+  const ladder = liveReasoningProvider(
+    { provider: { kind: 'workers-ai' } },
+    { AI: gatewayAi(), FALLBACK_L2_PROVIDERS: 'workers-ai', FALLBACK_L2_WORKERS_AI_MODELS: `${WORKERS_AI_MODEL},${WORKERS_AI_GEMMA_4_MODEL}` },
+  ) as LadderReasoningProvider;
+  expect(ladder.describe().l2).toEqual([`cloudflare-workers-ai:${WORKERS_AI_GEMMA_4_MODEL}`]);
+  expect(() => liveReasoningProvider(
+    { provider: { kind: 'google-direct' } },
+    { AI: gatewayAi(), GOOGLE_API_KEY: 'synthetic-google', FALLBACK_L2_PROVIDERS: 'workers-ai', FALLBACK_L2_WORKERS_AI_MODELS: '@cf/bogus/model' },
+  )).toThrow('WORKERS_AI_MODEL_REJECTED');
+});
+
+test('direct-transport failures stay in the availability class', () => {
+  expect(isAvailabilityFailure('GOOGLE_DIRECT_NETWORK_ERROR')).toBe(true);
+});
+
 // --- turn logging and metrics ---
 
 test('ladder turn log always fires on fallback, samples quiet passes', () => {

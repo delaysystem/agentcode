@@ -205,7 +205,7 @@ export type ActionMode = 'auto' | 'console' | 'live' | 'real';
 
 export async function compileFor(env: GatewayEnv, found: CorpusSource, requestedMode?: string, opts?: { metadata?: Record<string, string>; contentHash?: string; excludedReferences?: string[] }) {
   const providerKind: string = env.GATEWAY_PROVIDER ?? 'google';
-  if (providerKind !== 'google' && providerKind !== 'groq' && providerKind !== 'workers-ai') throw httpError(500, 'GATEWAY_PROVIDER_INVALID');
+  if (providerKind !== 'google' && providerKind !== 'google-direct' && providerKind !== 'groq' && providerKind !== 'workers-ai') throw httpError(500, 'GATEWAY_PROVIDER_INVALID');
   const bundled = found.policy ? structuredClone(found.policy) : undefined;
   const actionMode = (requestedMode ?? (bundled ? (bundled.actionMode === 'console' ? 'console' : bundled.actionMode === 'real' ? 'real' : 'live') : 'auto')) as ActionMode;
   if (!['auto', 'console', 'live', 'real'].includes(actionMode)) throw httpError(400, 'ACTION_MODE_INVALID');
@@ -237,9 +237,11 @@ export async function compileFor(env: GatewayEnv, found: CorpusSource, requested
   }
   policy.provider = providerKind === 'google'
     ? { ...policy.provider, kind: 'google', model: GEMINI_3_5_FLASH_LITE_MODEL }
-    : providerKind === 'groq'
-      ? { ...policy.provider, kind: 'groq', model: GROQ_QWEN_27B_MODEL }
-      : { ...policy.provider, kind: 'workers-ai' };
+    : providerKind === 'google-direct'
+      ? { ...policy.provider, kind: 'google-direct', model: GEMINI_3_5_FLASH_LITE_MODEL }
+      : providerKind === 'groq'
+        ? { ...policy.provider, kind: 'groq', model: GROQ_QWEN_27B_MODEL }
+        : { ...policy.provider, kind: 'workers-ai' };
   const compiled = await cmd(env, 'compile', { source: found.file, metadataRoot: found.root, metadata, policy, parseOptions: effectiveParseOptions });
   if (!compiled.bundle) {
     throw httpError(400, 'COMPILATION_REJECTED: ' + JSON.stringify(compiled.diagnostics?.filter((d: { severity: string }) => d.severity === 'error') ?? []));

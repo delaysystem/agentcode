@@ -120,7 +120,7 @@ export class GoogleProvider extends JsonReasoningProvider {
     const transport={request:body,response:null as any,status:null as number|null};
     if(this.lastExchange)this.lastExchange.transport=transport;
     let response:Response;
-    try{response=await this.ai!.gateway(this.gatewayId).run({provider:'google-ai-studio',endpoint:'v1beta/models/'+this.model+':generateContent',headers:{'x-goog-api-key':this.apiKey!,'Content-Type':'application/json'},query:body},{gateway:{id:this.gatewayId,skipCache:true,collectLog:false},signal:AbortSignal.timeout(60000)});}catch(e){throw new Error((e as Error).name==='TimeoutError'?'GOOGLE_TIMEOUT':'GOOGLE_GATEWAY_NETWORK_ERROR');}
+    try{response=await this.deliver(body);}catch(e){throw new Error((e as Error).name==='TimeoutError'?'GOOGLE_TIMEOUT':this.deliveryError());}
     transport.status=response.status;
     if(!response.ok){const failure=await response.json().catch(()=>null) as any;transport.response=failure;const message=String(failure?.error?.message??'');const category=/country|location|region/i.test(message)?'_LOCATION_RESTRICTED':/leaked/i.test(message)?'_KEY_REVOKED':/API.?key|referer|referrer/i.test(message)?'_KEY_RESTRICTED':/schema|responseMimeType|responseJsonSchema/i.test(message)?'_SCHEMA_REJECTED':/system.?instruction/i.test(message)?'_SYSTEM_INSTRUCTION_REJECTED':'';throw new Error('GOOGLE_HTTP_'+response.status+category);}
     const data=await response.json() as any,candidate=data.candidates?.[0];transport.response=data;
@@ -132,6 +132,29 @@ export class GoogleProvider extends JsonReasoningProvider {
     assert(content.trim(),'GOOGLE_RESPONSE_MISSING');
     return {choices:[{message:{content}}],usage:{prompt_tokens:data.usageMetadata?.promptTokenCount,completion_tokens:data.usageMetadata?.candidatesTokenCount}};
   }
+  /** Transport seam: AI Gateway here, direct REST in the subclass.
+   * Request-building, parsing, and the GOOGLE_* taxonomy stay shared. */
+  protected deliver(body:any):Promise<Response>{
+    return this.ai!.gateway(this.gatewayId).run({provider:'google-ai-studio',endpoint:'v1beta/models/'+this.model+':generateContent',headers:{'x-goog-api-key':this.apiKey!,'Content-Type':'application/json'},query:body},{gateway:{id:this.gatewayId,skipCache:true,collectLog:false},signal:AbortSignal.timeout(60000)});
+  }
+  protected deliveryError():string{return 'GOOGLE_GATEWAY_NETWORK_ERROR';}
+  protected apiKeyValue():string{return this.apiKey!;}
+}
+/** Direct Google REST (no AI Gateway hop). Bake-off 2026-10-30: p50 1229ms
+ * vs 1474ms via gateway on the identical prompt, with no observed tails.
+ * Shares the base request shape, parsing, and error taxonomy; only the
+ * transport differs. Needs no AI binding. */
+const DIRECT_GATEWAY_STUB={gateway:()=>{throw new Error('GOOGLE_DIRECT_NO_GATEWAY');}};
+export class GoogleDirectProvider extends GoogleProvider {
+  provider='google-direct';
+  constructor(apiKey:string|undefined,model=GEMINI_3_5_FLASH_LITE_MODEL){super(apiKey,model,DIRECT_GATEWAY_STUB as unknown as Ai);}
+  protected deliver(body:any):Promise<Response>{
+    return fetch('https://generativelanguage.googleapis.com/v1beta/models/'+this.model+':generateContent',{
+      method:'POST',headers:{'x-goog-api-key':this.apiKeyValue(),'Content-Type':'application/json'},
+      body:JSON.stringify(body),signal:AbortSignal.timeout(60000),
+    });
+  }
+  protected deliveryError():string{return 'GOOGLE_DIRECT_NETWORK_ERROR';}
 }
 export class GroqProvider extends JsonReasoningProvider {
   provider='cloudflare-ai-gateway/groq';
@@ -154,6 +177,7 @@ export class GroqProvider extends JsonReasoningProvider {
   }
 }
 export function liveProvider(policy:any,env:{AI?:Ai;GOOGLE_API_KEY?:string;GROQ_API_KEY?:string;CLOUDFLARE_AI_GATEWAY_ID?:string}){
+  if(policy.provider.kind==='google-direct')return new GoogleDirectProvider(env.GOOGLE_API_KEY,policy.provider.model??GEMINI_3_5_FLASH_LITE_MODEL);
   if(policy.provider.kind==='google')return new GoogleProvider(env.GOOGLE_API_KEY,policy.provider.model??GEMINI_3_5_FLASH_LITE_MODEL,env.AI,env.CLOUDFLARE_AI_GATEWAY_ID??'default');
   if(policy.provider.kind==='groq')return new GroqProvider(env.GROQ_API_KEY,policy.provider.model??GROQ_QWEN_27B_MODEL,env.AI,env.CLOUDFLARE_AI_GATEWAY_ID??'default');
   assert(policy.provider.kind==='workers-ai','REASONING_PROVIDER_UNSUPPORTED');

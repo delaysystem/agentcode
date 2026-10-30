@@ -2,7 +2,7 @@ import { assert } from './common.ts';
 import { recordGlobalAttempt } from './ai-meter.ts';
 import {
   GEMINI_3_5_FLASH_LITE_MODEL, GROQ_QWEN_27B_MODEL, WORKERS_AI_MODELS,
-  GoogleProvider, GroqProvider, WorkersAiProvider, liveProvider, type ModelOperation, type ReasoningProvider,
+  GoogleDirectProvider, GoogleProvider, GroqProvider, WorkersAiProvider, liveProvider, type ModelOperation, type ReasoningProvider,
 } from './providers.ts';
 
 /** Workers AI fallback ladder: ordered rungs over the `runAiModel` choke point.
@@ -90,8 +90,12 @@ export interface LadderConfig {
   order: ('L1' | 'L2')[];
   /** Explicit L1 model list (FALLBACK_L1_MODELS); null = auto alternate. */
   l1Models: string[] | null;
-  /** L2 provider kinds in try order (FALLBACK_L2_PROVIDERS, default groq,google). */
-  l2Providers: ('groq' | 'google')[];
+  /** L2 provider kinds in try order (FALLBACK_L2_PROVIDERS, default groq,google).
+   * 'workers-ai' expands FALLBACK_L2_WORKERS_AI_MODELS; 'google-direct' is the
+   * direct Google REST transport (a different rung from gateway 'google'). */
+  l2Providers: ('groq' | 'google' | 'google-direct' | 'workers-ai')[];
+  /** Workers AI models for L2 'workers-ai' entries; null = none. */
+  l2WorkersAiModels: string[] | null;
   /** Tries per rung delegate (FALLBACK_L1_ATTEMPTS / FALLBACK_L2_ATTEMPTS, default 1). */
   l1Attempts: number; l2Attempts: number;
   /** Breaker cooldown before a half-open probe (FALLBACK_BREAKER_COOLDOWN_MS, default 5 min). */
@@ -126,15 +130,16 @@ function csv(raw: unknown): string[] {
 
 export const LADDER_DEFAULTS: LadderConfig = {
   enabled: true, l1: true, l2: true, l3: true, order: ['L1', 'L2'], l1Models: null,
-  l2Providers: ['groq', 'google'], l1Attempts: 1, l2Attempts: 1,
+  l2Providers: ['groq', 'google'], l2WorkersAiModels: null, l1Attempts: 1, l2Attempts: 1,
   breakerCooldownMs: 300_000, minRungMs: 1000, logSample: 0.05,
 };
 
 export function ladderConfigFromEnv(env: unknown): LadderConfig {
   const get = (key: string): unknown => (env as Record<string, unknown> | null)?.[key];
   const order = csv(get('FALLBACK_ORDER')).filter((t) => t === 'L1' || t === 'L2') as ('L1' | 'L2')[];
-  const l2 = csv(get('FALLBACK_L2_PROVIDERS')).filter((t) => t === 'groq' || t === 'google') as ('groq' | 'google')[];
+  const l2 = csv(get('FALLBACK_L2_PROVIDERS')).filter((t) => t === 'groq' || t === 'google' || t === 'google-direct' || t === 'workers-ai') as ('groq' | 'google' | 'google-direct' | 'workers-ai')[];
   const l1Models = csv(get('FALLBACK_L1_MODELS'));
+  const l2WorkersAiModels = csv(get('FALLBACK_L2_WORKERS_AI_MODELS'));
   return {
     enabled: !switchOff(get('FALLBACK_LADDER')),
     l1: !switchOff(get('FALLBACK_L1')),
@@ -143,6 +148,7 @@ export function ladderConfigFromEnv(env: unknown): LadderConfig {
     order: order.length ? [...new Set(order)] : [...LADDER_DEFAULTS.order],
     l1Models: l1Models.length ? [...new Set(l1Models)] : null,
     l2Providers: l2.length ? [...new Set(l2)] : [...LADDER_DEFAULTS.l2Providers],
+    l2WorkersAiModels: l2WorkersAiModels.length ? [...new Set(l2WorkersAiModels)] : null,
     l1Attempts: num(get('FALLBACK_L1_ATTEMPTS'), 1, 1, 3),
     l2Attempts: num(get('FALLBACK_L2_ATTEMPTS'), 1, 1, 3),
     breakerCooldownMs: num(get('FALLBACK_BREAKER_COOLDOWN_MS'), 300_000, 1_000, 3_600_000),
@@ -499,7 +505,9 @@ function hasKey(env: unknown, name: string): boolean {
 /** Builds the live reasoning provider: primary wrapped in the ordered
  * ladder, or the bare primary when FALLBACK_LADDER=0. L1 = alternate
  * Workers AI models (auto or FALLBACK_L1_MODELS, primary excluded); L2 =
- * gateway providers with configured keys (primary kind excluded). */
+ * FALLBACK_L2_PROVIDERS in order — gateway providers with configured keys,
+ * direct Google REST, and FALLBACK_L2_WORKERS_AI_MODELS (exact transport
+ * id excluded when it is the primary). */
 export function liveReasoningProvider(policy: any, env: unknown): ReasoningProvider {
   const primary = liveProvider(policy, env as { AI?: Ai; GOOGLE_API_KEY?: string; GROQ_API_KEY?: string; CLOUDFLARE_AI_GATEWAY_ID?: string });
   const config = ladderConfigFromEnv(env);
@@ -517,18 +525,30 @@ export function liveReasoningProvider(policy: any, env: unknown): ReasoningProvi
     }
   }
   const l2: ReasoningProvider[] = [];
-  if (config.l2 && hasGateway(ai)) {
+  if (config.l2) {
+    const canRun = ai && typeof (ai as { run?: unknown }).run === 'function';
     for (const kind of config.l2Providers) {
-      if (kind === 'groq' && hasKey(env, 'GROQ_API_KEY') && !isPrimaryKind(primary, 'groq')) {
+      if (kind === 'groq' && hasGateway(ai) && hasKey(env, 'GROQ_API_KEY') && !isPrimaryKind(primary, 'groq')) {
         l2.push(new GroqProvider((env as { GROQ_API_KEY?: string }).GROQ_API_KEY, GROQ_QWEN_27B_MODEL, ai, gatewayId));
-      } else if (kind === 'google' && hasKey(env, 'GOOGLE_API_KEY') && !isPrimaryKind(primary, 'google')) {
+      } else if (kind === 'google' && hasGateway(ai) && hasKey(env, 'GOOGLE_API_KEY') && !isPrimaryKind(primary, 'google')) {
         l2.push(new GoogleProvider((env as { GOOGLE_API_KEY?: string }).GOOGLE_API_KEY, GEMINI_3_5_FLASH_LITE_MODEL, ai, gatewayId));
+      } else if (kind === 'google-direct' && hasKey(env, 'GOOGLE_API_KEY') && !isPrimaryKind(primary, 'google-direct')) {
+        l2.push(new GoogleDirectProvider((env as { GOOGLE_API_KEY?: string }).GOOGLE_API_KEY, GEMINI_3_5_FLASH_LITE_MODEL));
+      } else if (kind === 'workers-ai' && canRun) {
+        for (const model of config.l2WorkersAiModels ?? []) {
+          if (model === (primary as ReasoningProvider).model) continue;
+          l2.push(new WorkersAiProvider(ai as Pick<Ai, 'run'>, model));
+        }
       }
     }
   }
   return new LadderReasoningProvider(primary, l1, l2, config);
 }
 
-function isPrimaryKind(primary: ReasoningProvider, kind: 'groq' | 'google'): boolean {
+/** Exact transport-id exclusion: gateway 'google' and 'google-direct' are
+ * different rungs, so a direct primary keeps gateway google eligible (and
+ * vice versa) instead of excluding its sibling transport. */
+function isPrimaryKind(primary: ReasoningProvider, kind: 'groq' | 'google' | 'google-direct'): boolean {
+  if (kind === 'google-direct') return primary.provider === 'google-direct';
   return primary.provider === `cloudflare-ai-gateway/${kind === 'groq' ? 'groq' : 'google-ai-studio'}`;
 }

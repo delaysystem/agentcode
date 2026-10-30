@@ -7,7 +7,7 @@
 //
 // Wire contract (frozen on the proxy side, see
 // tubot-sf-proxy/src/contracts.ts + agent-sign.ts):
-//   agentTurn(scope, turn, signed) -> { reply, handoff, spans: { agentMs, modelMs, llmCalls, toolRounds } }
+//   agentTurn(scope, turn, signed) -> { reply, handoff, spans: { agentMs, modelMs, llmCalls, toolRounds, provider?, model? } }
 // Scope carries { teamId, orgId, channelId, agentName? } (the registration
 // config, signed), turn carries { conversationId, text, requestKey,
 // messageId?, channelId?, orgId? }. The trailing envelope is a per-org v2
@@ -76,7 +76,7 @@ export interface ProxyTurnResult {
   // modelMs sums modelCall durations (model + its input/output guard
   // scans), llmCalls counts them, toolRounds counts dispatched actions.
   // agentMs - modelMs ~= dispatch + session D1 + trust gates.
-  spans: { agentMs: number; modelMs: number; llmCalls: number; toolRounds: number };
+  spans: { agentMs: number; modelMs: number; llmCalls: number; toolRounds: number; provider?: string; model?: string };
   /** Gateway session id backing this conversation (created on first turn).
    * The proxy drops unknown fields; this is for step-4/tests/operators. */
   sessionId: string;
@@ -285,9 +285,17 @@ export function shapeProxyTurnResult(
   const action = typeof lastRound?.selectedAction === 'string' ? lastRound.selectedAction : null;
   const target = typeof lastRound?.invocation?.function === 'string' ? lastRound.invocation.function : null;
   const calls = Array.isArray((view as { turn?: { modelCalls?: unknown } })?.turn?.modelCalls)
-    ? (view as { turn: { modelCalls: Array<{ durationMs?: unknown }> } }).turn.modelCalls : [];
+    ? (view as { turn: { modelCalls: Array<{ durationMs?: unknown; provider?: unknown; model?: unknown }> } }).turn.modelCalls : [];
   const modelMs = calls.reduce((n, c) => n + (typeof c?.durationMs === 'number' ? c.durationMs : 0), 0);
-  const spans = { agentMs: meta.agentMs, modelMs, llmCalls: calls.length, toolRounds: Array.isArray(rounds) ? rounds.length : 0 };
+  // Winning rung: the last model call served the final pass. Short validated
+  // strings only; anything else omits the fields rather than leaking shape.
+  const last = calls.length ? calls[calls.length - 1] : undefined;
+  const rungString = (v: unknown) => typeof v === 'string' && v.length > 0 && v.length <= 96 && /^[A-Za-z0-9_.:@/-]+$/.test(v) ? v : undefined;
+  const rung = { provider: rungString(last?.provider), model: rungString(last?.model) };
+  const spans = {
+    agentMs: meta.agentMs, modelMs, llmCalls: calls.length, toolRounds: Array.isArray(rounds) ? rounds.length : 0,
+    ...(rung.provider ? { provider: rung.provider } : {}), ...(rung.model ? { model: rung.model } : {}),
+  };
   return { reply, handoff, spans, sessionId: meta.sessionId, failure, action, target };
 }
 
@@ -395,12 +403,12 @@ export async function proxyTurn(
   // One compact span line per turn (ops + durations only, no PII): attributes
   // agent latency (model vs session overhead) for the 15s-reply budget.
   try {
-    const calls = ((view as { turn?: { modelCalls?: unknown } })?.turn?.modelCalls ?? []) as Array<{ operation?: unknown; durationMs?: unknown; status?: unknown }>;
+    const calls = ((view as { turn?: { modelCalls?: unknown } })?.turn?.modelCalls ?? []) as Array<{ operation?: unknown; durationMs?: unknown; status?: unknown; provider?: unknown }>;
     console.log(JSON.stringify({
       event: 'agent_turn_spans', agentMs: Date.now() - started, turnMs: (view as { turn?: { durationMs?: unknown } })?.turn?.durationMs ?? null,
       modelMs: calls.reduce((n, c) => n + (typeof c?.durationMs === 'number' ? c.durationMs : 0), 0),
       calls: calls.map((c) => `${String(c?.operation)}:${typeof c?.durationMs === 'number' ? Math.round(c.durationMs) : '?'}${c?.status === 'FAILURE' ? '!' : ''}`).join(','),
-      handoff: result.handoff,
+      handoff: result.handoff, provider: result.spans.provider ?? null, model: result.spans.model ?? null,
     }));
   } catch { /* span logging never fails the turn */ }
   await env.STATE.prepare(
