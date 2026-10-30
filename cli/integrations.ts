@@ -31,6 +31,11 @@ export interface IntegrationBindings {
    * keyword/interrupt handoff rules still apply. Staging-only debugging
    * escape; never set in production. */
   LAYA_HANDOFF?: string;
+  /** Kill switch: '0'/'off'/'false'/'no' skips PII detection/substitution
+   * (protect() returns the value untouched; restore() is then identity).
+   * Raw chat text reaches the model. Staging-only debugging escape; never
+   * set in production. */
+  TRUST_PII?: string;
   /** AI Gateway id for fast-NER response caching. Unset reuses the 'default' gateway. */
   CLOUDFLARE_AI_GATEWAY_ID?: string;
 }
@@ -625,6 +630,8 @@ export class IntegrationPipeline {
     return replaceMapped(value,(s.piiMap??[]).map(item=>({from:item.original,to:item.synthetic})));
   }
   async protect(s:Session,value:unknown,lane:'input'|'output'):Promise<any> {
+    const piiKill=this.env.TRUST_PII;
+    if(typeof piiKill==='string'&&['0','off','false','no'].includes(piiKill.trim().toLowerCase()))return value;
     if(!this.settings(s)[lane==='input'?'inputPii':'outputPii'])return value;
     assert(this.env.TRUST_LAYER,'TRUST_LAYER_BINDING_REQUIRED');
     assert(new TextEncoder().encode(JSON.stringify(value)).length<=131072,'TRUST_PAYLOAD_TOO_LARGE');

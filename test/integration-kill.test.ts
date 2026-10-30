@@ -29,3 +29,16 @@ test('unset LAYA_HANDOFF still requires the LAYA binding', async () => {
   await expect(pipe.handoff(layaSession, 'anything at all'))
     .rejects.toThrow('LAYA_BINDING_REQUIRED');
 });
+
+test('TRUST_PII=off returns values untouched without a trust binding', async () => {
+  const pipe = new IntegrationPipeline({ TRUST_PII: 'off' } as any);
+  const value = { userMessage: 'call me at 555-0100' };
+  await expect(pipe.protect(session, value, 'input')).resolves.toBe(value);
+  await expect(pipe.protect(session, value, 'output')).resolves.toBe(value);
+});
+
+test('unset TRUST_PII still requires the trust binding', async () => {
+  const pipe = new IntegrationPipeline({} as any);
+  await expect(pipe.protect(session, { userMessage: 'hi' }, 'input'))
+    .rejects.toThrow('TRUST_LAYER_BINDING_REQUIRED');
+});
