@@ -41,21 +41,23 @@ better-auth (endpoints allowlisted + length-capped), patchright
 (scripts-only, not in worker bundle). Recommend `bun audit fix` +
 better-auth ≥1.7.7 at next maintenance (defense in depth, not urgency).
 
-## Accepted risks and follow-ups
+## Accepted risks and follow-ups (all 5 done 2026-11-02)
 
-1. Prod/staging release skew (proxy+agentcode prod predate the agent-RPC
-   keys): agent turns fail closed on prod until cutover provisions
-   AGENT_RPC_KEY/PROXY_AGENT_CALLER_KEY. Fail-closed by design; no action
-   except provisioning at cutover.
-2. Trust-layer and searcher HTTP surfaces exceed their binding-only
-   callers but are credential-gated; consider `workers_dev: false`
-   hardening where no HTTP caller will ever exist.
-3. sfge DevPreview: pin analyzer version for CI; gate on `pmd:Security`
-   (verified 0); re-evaluate on sfge GA.
-4. `panel-test-secret-staging.txt` (workspace root): high-entropy file,
-   gitignored + untracked — local hygiene note, rotate + delete when done.
-5. Local `wrangler d1 execute` (non-remote) fails workerd startup here;
-   all D1 evidence used `--remote`.
+1. DONE: `AGENT_RPC_KEY` (proxy prod) + `PROXY_AGENT_CALLER_KEY`
+   (agentcode prod) provisioned blind (64-char, never displayed);
+   both prod workers verified serving after the secret-triggered redeploy.
+2. DONE: searcher + trust locked to binding-only (`workers_dev: false`;
+   searcher workers.dev → 404, trust → edge 1042). No HTTP callers existed.
+3. DONE: analyzer pinned (`code-analyzer 5.16.0 (5.16.0)`); deterministic
+   gate `pmd:Security` (=0) recorded in the sf-app delta report.
+4. DONE: `TEST_AUTH_SECRET` rotated blind on staging; `panel-test-secret-
+   staging.txt` deleted (no code referenced it); anon test-login → 401.
+5. DONE: panel `better-auth` 1.6.29 → 1.7.15 (critical gone) + in-range
+   `bun audit fix` (31 → 19, residuals dev-only or unreachable-transitive);
+   418/418 green; staging + prod deployed and smoke-tested.
+
+Standing notes: local `wrangler d1 execute` (non-remote) fails workerd
+startup here — all D1 evidence used `--remote`.
 
 ## Re-run commands
 
