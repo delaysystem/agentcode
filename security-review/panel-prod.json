@@ -1,0 +1,729 @@
+{
+	"@programName": "ZAP",
+	"@version": "2.17.0",
+	"@generated": "Wed, 4 Nov 2026 17:58:16",
+	"created": "2026-11-04T17:58:16.045082041Z",
+	"insights":[
+		{
+			"level": "Low",
+			"reason": "Warning",
+			"site": "",
+			"key": "insight.log.warn",
+			"description": "ZAP warnings logged - see the zap.log file for details",
+			"statistic": "1"
+		},
+		{
+			"level": "Info",
+			"reason": "Informational",
+			"site": "https://panel.tubot.lat",
+			"key": "insight.code.2xx",
+			"description": "Percentage of responses with status code 2xx",
+			"statistic": "90"
+		},
+		{
+			"level": "Info",
+			"reason": "Informational",
+			"site": "https://panel.tubot.lat",
+			"key": "insight.code.3xx",
+			"description": "Percentage of responses with status code 3xx",
+			"statistic": "10"
+		},
+		{
+			"level": "Info",
+			"reason": "Informational",
+			"site": "https://panel.tubot.lat",
+			"key": "insight.endpoint.ctype.image/vnd.microsoft.icon",
+			"description": "Percentage of endpoints with content type image/vnd.microsoft.icon",
+			"statistic": "11"
+		},
+		{
+			"level": "Info",
+			"reason": "Informational",
+			"site": "https://panel.tubot.lat",
+			"key": "insight.endpoint.ctype.text/css",
+			"description": "Percentage of endpoints with content type text/css",
+			"statistic": "11"
+		},
+		{
+			"level": "Info",
+			"reason": "Informational",
+			"site": "https://panel.tubot.lat",
+			"key": "insight.endpoint.ctype.text/html",
+			"description": "Percentage of endpoints with content type text/html",
+			"statistic": "33"
+		},
+		{
+			"level": "Info",
+			"reason": "Informational",
+			"site": "https://panel.tubot.lat",
+			"key": "insight.endpoint.ctype.text/javascript",
+			"description": "Percentage of endpoints with content type text/javascript",
+			"statistic": "33"
+		},
+		{
+			"level": "Info",
+			"reason": "Informational",
+			"site": "https://panel.tubot.lat",
+			"key": "insight.endpoint.ctype.text/plain",
+			"description": "Percentage of endpoints with content type text/plain",
+			"statistic": "11"
+		},
+		{
+			"level": "Info",
+			"reason": "Informational",
+			"site": "https://panel.tubot.lat",
+			"key": "insight.endpoint.method.GET",
+			"description": "Percentage of endpoints with method GET",
+			"statistic": "100"
+		},
+		{
+			"level": "Info",
+			"reason": "Informational",
+			"site": "https://panel.tubot.lat",
+			"key": "insight.endpoint.total",
+			"description": "Count of total endpoints",
+			"statistic": "9"
+		},
+		{
+			"level": "Info",
+			"reason": "Informational",
+			"site": "https://panel.tubot.lat",
+			"key": "insight.response.slow",
+			"description": "Percentage of slow responses",
+			"statistic": "80"
+		}
+	],
+	"site":[ 
+		{
+			"@name": "https://panel.tubot.lat",
+			"@host": "panel.tubot.lat",
+			"@port": "443",
+			"@ssl": "true",
+			"alerts": [ 
+				{
+					"pluginid": "10055",
+					"alertRef": "10055-4",
+					"alert": "CSP: Wildcard Directive",
+					"name": "CSP: Wildcard Directive",
+					"riskcode": "2",
+					"confidence": "3",
+					"riskdesc": "Medium (High)",
+					"desc": "<p>Content Security Policy (CSP) is an added layer of security that helps to detect and mitigate certain types of attacks. Including (but not limited to) Cross Site Scripting (XSS), and data injection attacks. These attacks are used for everything from data theft to site defacement or distribution of malware. CSP provides a set of standard HTTP headers that allow website owners to declare approved sources of content that browsers should be allowed to load on that page \u2014 covered types are JavaScript, CSS, HTML frames, fonts, images and embeddable objects such as Java applets, ActiveX, audio and video files.</p>",
+					"instances":[ 
+						{
+							"id": "25",
+							"uri": "https://panel.tubot.lat/",
+							"nodeName": "https:\/\/panel.tubot.lat\/",
+							"method": "GET",
+							"param": "Content-Security-Policy",
+							"attack": "",
+							"evidence": "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: https:; connect-src 'self' https://tubot.kinde.com wss:; frame-ancestors 'none'; base-uri 'self'; object-src 'none'; form-action 'self' https://tubot.kinde.com; upgrade-insecure-requests;",
+							"otherinfo": "The following directives either allow wildcard sources (or ancestors), are not defined, or are overly broadly defined:\nimg-src, connect-src"
+						},
+						{
+							"id": "35",
+							"uri": "https://panel.tubot.lat/account",
+							"nodeName": "https:\/\/panel.tubot.lat\/account",
+							"method": "GET",
+							"param": "Content-Security-Policy",
+							"attack": "",
+							"evidence": "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: https:; connect-src 'self' https://tubot.kinde.com wss:; frame-ancestors 'none'; base-uri 'self'; object-src 'none'; form-action 'self' https://tubot.kinde.com; upgrade-insecure-requests;",
+							"otherinfo": "The following directives either allow wildcard sources (or ancestors), are not defined, or are overly broadly defined:\nimg-src, connect-src"
+						},
+						{
+							"id": "27",
+							"uri": "https://panel.tubot.lat/sitemap.xml",
+							"nodeName": "https:\/\/panel.tubot.lat\/sitemap.xml",
+							"method": "GET",
+							"param": "Content-Security-Policy",
+							"attack": "",
+							"evidence": "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: https:; connect-src 'self' https://tubot.kinde.com wss:; frame-ancestors 'none'; base-uri 'self'; object-src 'none'; form-action 'self' https://tubot.kinde.com; upgrade-insecure-requests;",
+							"otherinfo": "The following directives either allow wildcard sources (or ancestors), are not defined, or are overly broadly defined:\nimg-src, connect-src"
+						}
+					],
+					"count": "3",
+					"systemic": false,
+					"solution": "<p>Ensure that your web server, application server, load balancer, etc. is properly configured to set the Content-Security-Policy header.</p>",
+					"otherinfo": "<p>The following directives either allow wildcard sources (or ancestors), are not defined, or are overly broadly defined:</p><p>img-src, connect-src</p>",
+					"reference": "<p>https://www.w3.org/TR/CSP/</p><p>https://caniuse.com/#search=content+security+policy</p><p>https://content-security-policy.com/</p><p>https://github.com/HtmlUnit/htmlunit-csp</p><p>https://web.dev/articles/csp#resource-options</p>",
+					"cweid": "693",
+					"wascid": "15",
+					"sourceid": "1"
+				},
+				{
+					"pluginid": "10055",
+					"alertRef": "10055-6",
+					"alert": "CSP: style-src unsafe-inline",
+					"name": "CSP: style-src unsafe-inline",
+					"riskcode": "2",
+					"confidence": "3",
+					"riskdesc": "Medium (High)",
+					"desc": "<p>Content Security Policy (CSP) is an added layer of security that helps to detect and mitigate certain types of attacks. Including (but not limited to) Cross Site Scripting (XSS), and data injection attacks. These attacks are used for everything from data theft to site defacement or distribution of malware. CSP provides a set of standard HTTP headers that allow website owners to declare approved sources of content that browsers should be allowed to load on that page \u2014 covered types are JavaScript, CSS, HTML frames, fonts, images and embeddable objects such as Java applets, ActiveX, audio and video files.</p>",
+					"instances":[ 
+						{
+							"id": "26",
+							"uri": "https://panel.tubot.lat/",
+							"nodeName": "https:\/\/panel.tubot.lat\/",
+							"method": "GET",
+							"param": "Content-Security-Policy",
+							"attack": "",
+							"evidence": "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: https:; connect-src 'self' https://tubot.kinde.com wss:; frame-ancestors 'none'; base-uri 'self'; object-src 'none'; form-action 'self' https://tubot.kinde.com; upgrade-insecure-requests;",
+							"otherinfo": "style-src includes unsafe-inline."
+						},
+						{
+							"id": "36",
+							"uri": "https://panel.tubot.lat/account",
+							"nodeName": "https:\/\/panel.tubot.lat\/account",
+							"method": "GET",
+							"param": "Content-Security-Policy",
+							"attack": "",
+							"evidence": "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: https:; connect-src 'self' https://tubot.kinde.com wss:; frame-ancestors 'none'; base-uri 'self'; object-src 'none'; form-action 'self' https://tubot.kinde.com; upgrade-insecure-requests;",
+							"otherinfo": "style-src includes unsafe-inline."
+						},
+						{
+							"id": "29",
+							"uri": "https://panel.tubot.lat/sitemap.xml",
+							"nodeName": "https:\/\/panel.tubot.lat\/sitemap.xml",
+							"method": "GET",
+							"param": "Content-Security-Policy",
+							"attack": "",
+							"evidence": "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: https:; connect-src 'self' https://tubot.kinde.com wss:; frame-ancestors 'none'; base-uri 'self'; object-src 'none'; form-action 'self' https://tubot.kinde.com; upgrade-insecure-requests;",
+							"otherinfo": "style-src includes unsafe-inline."
+						}
+					],
+					"count": "3",
+					"systemic": false,
+					"solution": "<p>Ensure that your web server, application server, load balancer, etc. is properly configured to set the Content-Security-Policy header.</p>",
+					"otherinfo": "<p>style-src includes unsafe-inline.</p>",
+					"reference": "<p>https://www.w3.org/TR/CSP/</p><p>https://caniuse.com/#search=content+security+policy</p><p>https://content-security-policy.com/</p><p>https://github.com/HtmlUnit/htmlunit-csp</p><p>https://web.dev/articles/csp#resource-options</p>",
+					"cweid": "693",
+					"wascid": "15",
+					"sourceid": "1"
+				},
+				{
+					"pluginid": "10094",
+					"alertRef": "10094-3",
+					"alert": "Base64 Disclosure",
+					"name": "Base64 Disclosure",
+					"riskcode": "0",
+					"confidence": "2",
+					"riskdesc": "Informational (Medium)",
+					"desc": "<p>Base64 encoded data was disclosed by the application/web server. Note: in the interests of performance not all base64 strings in the response were analyzed individually, the entire response should be looked at by the analyst/security team/developer(s).</p>",
+					"instances":[ 
+						{
+							"id": "0",
+							"uri": "https://panel.tubot.lat/",
+							"nodeName": "https:\/\/panel.tubot.lat\/",
+							"method": "GET",
+							"param": "",
+							"attack": "",
+							"evidence": "SWQSbmRr0u9wOlTkYsvpcOimHjeNUTZV",
+							"otherinfo": "Id\\x0012ndk\uFFFD\uFFFDp:T\uFFFDb\uFFFD\uFFFDp\uFFFD\\x001e7\uFFFDQ6U"
+						},
+						{
+							"id": "32",
+							"uri": "https://panel.tubot.lat/account",
+							"nodeName": "https:\/\/panel.tubot.lat\/account",
+							"method": "GET",
+							"param": "",
+							"attack": "",
+							"evidence": "2Fjy9HSmdvlRxbpOL0LOkMm2qk02qSQ",
+							"otherinfo": "\uFFFDX\uFFFD\uFFFDt\uFFFDv\uFFFDQ\u017AN/B\u0390\u0276\uFFFDM6\uFFFD$"
+						},
+						{
+							"id": "42",
+							"uri": "https://panel.tubot.lat/assets/i18n-P4Ji4PQ0.js",
+							"nodeName": "https:\/\/panel.tubot.lat\/assets\/i18n-P4Ji4PQ0.js",
+							"method": "GET",
+							"param": "",
+							"attack": "",
+							"evidence": "2B6baptyXW6JLiQ4KUY3abDIosPPcmNzHutgfnLMrtOGZen",
+							"otherinfo": "\uFFFD\\x001e\uFFFDj\uFFFDr]n\uFFFD.$8)F7i\uFFFD\u0222\uFFFD\uFFFDrcs\\x001e\uFFFD`~r\u032E\u04C6e\uFFFD"
+						},
+						{
+							"id": "44",
+							"uri": "https://panel.tubot.lat/assets/solid-compat-BWgqp09s.js",
+							"nodeName": "https:\/\/panel.tubot.lat\/assets\/solid-compat-BWgqp09s.js",
+							"method": "GET",
+							"param": "",
+							"attack": "",
+							"evidence": "2BKsojOfMkWShA6RsNpZ6F8q5pwHHJwldQ8O",
+							"otherinfo": "\uFFFD\\x0012\uFFFD\uFFFD3\uFFFD2E\uFFFD\uFFFD\\x000e\uFFFD\uFFFD\uFFFDY\uFFFD_*\uFFFD\\x0007\\x001c\uFFFD%u\\x000f\\x000e"
+						},
+						{
+							"id": "46",
+							"uri": "https://panel.tubot.lat/assets/virtual_solid-ssr-entry-client-CoMFM1Ic.js",
+							"nodeName": "https:\/\/panel.tubot.lat\/assets\/virtual_solid-ssr-entry-client-CoMFM1Ic.js",
+							"method": "GET",
+							"param": "",
+							"attack": "",
+							"evidence": "2FQC9LYCxdcPJwr08TtzlNNndEk7cv",
+							"otherinfo": "\uFFFDT\\x0002\uFFFD\uFFFD\\x0002\uFFFD\uFFFD\\x000f'\n\uFFFD\uFFFD;s\uFFFD\uFFFDgtI;r"
+						},
+						{
+							"id": "40",
+							"uri": "https://panel.tubot.lat/assets/virtual_solid-ssr-entry-client-Cy5_7C7s.css",
+							"nodeName": "https:\/\/panel.tubot.lat\/assets\/virtual_solid-ssr-entry-client-Cy5_7C7s.css",
+							"method": "GET",
+							"param": "",
+							"attack": "",
+							"evidence": "H9ChOm5PctRevDKrSDHDFHqxTLaaLQwEUTsd0U7EpfzFT5vmWcWjsyVN81ZYhCbHq4",
+							"otherinfo": "\\x001f\u0421:nOr\uFFFD^\uFFFD2\uFFFDH1\uFFFD\\x0014z\uFFFDL\uFFFD\uFFFD-\\x000c\\x0004Q;\\x001d\uFFFDN\u0125\uFFFD\uFFFDO\uFFFD\uFFFDY\u0163\uFFFD%M\uFFFDVX\uFFFD&\u01EB"
+						},
+						{
+							"id": "38",
+							"uri": "https://panel.tubot.lat/favicon.ico",
+							"nodeName": "https:\/\/panel.tubot.lat\/favicon.ico",
+							"method": "GET",
+							"param": "",
+							"attack": "",
+							"evidence": "2F9Zak4ZoqDcLJZcJdAYmllyU43Rxsm34Nxf9Jy7mkL7Cu8IHI",
+							"otherinfo": "\uFFFD_YjN\\x0019\uFFFD\uFFFD\uFFFD,\uFFFD\\%\uFFFD\\x0018\uFFFDYrS\uFFFD\uFFFD\uFFFD\u0277\uFFFD\uFFFD_\uFFFD\uFFFD\uFFFD\uFFFDB\uFFFD\n\uFFFD\\x0008\\x001c"
+						},
+						{
+							"id": "10",
+							"uri": "https://panel.tubot.lat/robots.txt",
+							"nodeName": "https:\/\/panel.tubot.lat\/robots.txt",
+							"method": "GET",
+							"param": "",
+							"attack": "",
+							"evidence": "2FUeqG7E3tpfpODmu1i0KFYomUYg5HNAdi",
+							"otherinfo": "\uFFFDU\\x001e\uFFFDn\uFFFD\uFFFD\uFFFD_\uFFFD\uFFFD\uFFFDX\uFFFD(V(\uFFFDF \uFFFDs@v"
+						},
+						{
+							"id": "12",
+							"uri": "https://panel.tubot.lat/sitemap.xml",
+							"nodeName": "https:\/\/panel.tubot.lat\/sitemap.xml",
+							"method": "GET",
+							"param": "",
+							"attack": "",
+							"evidence": "2FWFcjzXkAvKpaJT4X2eLkLrn8QR8yD34zD7L1a",
+							"otherinfo": "\uFFFDU\uFFFDr<\u05D0\\x000b\u02A5\uFFFDS\uFFFD}\uFFFD.B\uFFFD\uFFFD\\x0011\uFFFD \uFFFD\uFFFD0\uFFFD/V"
+						}
+					],
+					"count": "9",
+					"systemic": false,
+					"solution": "<p>Manually confirm that the Base64 data does not leak sensitive information, and that the data cannot be aggregated/used to exploit other vulnerabilities.</p>",
+					"otherinfo": "<p>Id\\x0012ndk\uFFFD\uFFFDp:T\uFFFDb\uFFFD\uFFFDp\uFFFD\\x001e7\uFFFDQ6U</p>",
+					"reference": "<p>https://projects.webappsec.org/w/page/13246936/Information%20Leakage</p>",
+					"cweid": "319",
+					"wascid": "13",
+					"sourceid": "1"
+				},
+				{
+					"pluginid": "10109",
+					"alertRef": "10109",
+					"alert": "Modern Web Application",
+					"name": "Modern Web Application",
+					"riskcode": "0",
+					"confidence": "2",
+					"riskdesc": "Informational (Medium)",
+					"desc": "<p>The application appears to be a modern web application. If you need to explore it automatically then the Client Spider may well be more effective than the standard one.</p>",
+					"instances":[ 
+						{
+							"id": "28",
+							"uri": "https://panel.tubot.lat/",
+							"nodeName": "https:\/\/panel.tubot.lat\/",
+							"method": "GET",
+							"param": "",
+							"attack": "",
+							"evidence": "<script type=\"module\" src=\"/assets/virtual_solid-ssr-entry-client-CoMFM1Ic.js\"></script>",
+							"otherinfo": "No links have been found while there are scripts, which is an indication that this is a modern web application."
+						},
+						{
+							"id": "37",
+							"uri": "https://panel.tubot.lat/account",
+							"nodeName": "https:\/\/panel.tubot.lat\/account",
+							"method": "GET",
+							"param": "",
+							"attack": "",
+							"evidence": "<script type=\"module\" src=\"/assets/virtual_solid-ssr-entry-client-CoMFM1Ic.js\"></script>",
+							"otherinfo": "No links have been found while there are scripts, which is an indication that this is a modern web application."
+						},
+						{
+							"id": "31",
+							"uri": "https://panel.tubot.lat/sitemap.xml",
+							"nodeName": "https:\/\/panel.tubot.lat\/sitemap.xml",
+							"method": "GET",
+							"param": "",
+							"attack": "",
+							"evidence": "<script type=\"module\" src=\"/assets/virtual_solid-ssr-entry-client-CoMFM1Ic.js\"></script>",
+							"otherinfo": "No links have been found while there are scripts, which is an indication that this is a modern web application."
+						}
+					],
+					"count": "3",
+					"systemic": false,
+					"solution": "<p>This is an informational alert and so no changes are required.</p>",
+					"otherinfo": "<p>No links have been found while there are scripts, which is an indication that this is a modern web application.</p>",
+					"reference": "",
+					"cweid": "-1",
+					"wascid": "-1",
+					"sourceid": "1"
+				},
+				{
+					"pluginid": "10049",
+					"alertRef": "10049-1",
+					"alert": "Non-Storable Content",
+					"name": "Non-Storable Content",
+					"riskcode": "0",
+					"confidence": "2",
+					"riskdesc": "Informational (Medium)",
+					"desc": "<p>The response contents are not storable by caching components such as proxy servers. If the response does not contain sensitive, personal or user-specific information, it may benefit from being stored and cached, to improve performance.</p>",
+					"instances":[ 
+						{
+							"id": "15",
+							"uri": "https://panel.tubot.lat/",
+							"nodeName": "https:\/\/panel.tubot.lat\/",
+							"method": "GET",
+							"param": "",
+							"attack": "",
+							"evidence": "302",
+							"otherinfo": ""
+						}
+					],
+					"count": "1",
+					"systemic": false,
+					"solution": "<p>The content may be marked as storable by ensuring that the following conditions are satisfied:</p><p>The request method must be understood by the cache and defined as being cacheable (\"GET\", \"HEAD\", and \"POST\" are currently defined as cacheable)</p><p>The response status code must be understood by the cache (one of the 1XX, 2XX, 3XX, 4XX, or 5XX response classes are generally understood)</p><p>The \"no-store\" cache directive must not appear in the request or response header fields</p><p>For caching by \"shared\" caches such as \"proxy\" caches, the \"private\" response directive must not appear in the response</p><p>For caching by \"shared\" caches such as \"proxy\" caches, the \"Authorization\" header field must not appear in the request, unless the response explicitly allows it (using one of the \"must-revalidate\", \"public\", or \"s-maxage\" Cache-Control response directives)</p><p>In addition to the conditions above, at least one of the following conditions must also be satisfied by the response:</p><p>It must contain an \"Expires\" header field</p><p>It must contain a \"max-age\" response directive</p><p>For \"shared\" caches such as \"proxy\" caches, it must contain a \"s-maxage\" response directive</p><p>It must contain a \"Cache Control Extension\" that allows it to be cached</p><p>It must have a status code that is defined as cacheable by default (200, 203, 204, 206, 300, 301, 404, 405, 410, 414, 501).</p>",
+					"otherinfo": "",
+					"reference": "<p>https://datatracker.ietf.org/doc/html/rfc7234</p><p>https://datatracker.ietf.org/doc/html/rfc7231</p><p>https://www.w3.org/Protocols/rfc2616/rfc2616-sec13.html</p>",
+					"cweid": "524",
+					"wascid": "13",
+					"sourceid": "6"
+				},
+				{
+					"pluginid": "10015",
+					"alertRef": "10015",
+					"alert": "Re-examine Cache-control Directives",
+					"name": "Re-examine Cache-control Directives",
+					"riskcode": "0",
+					"confidence": "1",
+					"riskdesc": "Informational (Low)",
+					"desc": "<p>The cache-control header has not been set properly or is missing, allowing the browser and proxies to cache content. For static assets like css, js, or image files this might be intended, however, the resources should be reviewed to ensure that no sensitive content will be cached.</p>",
+					"instances":[ 
+						{
+							"id": "21",
+							"uri": "https://panel.tubot.lat/",
+							"nodeName": "https:\/\/panel.tubot.lat\/",
+							"method": "GET",
+							"param": "cache-control",
+							"attack": "",
+							"evidence": "public, max-age=0, must-revalidate",
+							"otherinfo": ""
+						},
+						{
+							"id": "34",
+							"uri": "https://panel.tubot.lat/account",
+							"nodeName": "https:\/\/panel.tubot.lat\/account",
+							"method": "GET",
+							"param": "cache-control",
+							"attack": "",
+							"evidence": "public, max-age=0, must-revalidate",
+							"otherinfo": ""
+						},
+						{
+							"id": "30",
+							"uri": "https://panel.tubot.lat/robots.txt",
+							"nodeName": "https:\/\/panel.tubot.lat\/robots.txt",
+							"method": "GET",
+							"param": "cache-control",
+							"attack": "",
+							"evidence": "public, max-age=0, must-revalidate",
+							"otherinfo": ""
+						},
+						{
+							"id": "24",
+							"uri": "https://panel.tubot.lat/sitemap.xml",
+							"nodeName": "https:\/\/panel.tubot.lat\/sitemap.xml",
+							"method": "GET",
+							"param": "cache-control",
+							"attack": "",
+							"evidence": "public, max-age=0, must-revalidate",
+							"otherinfo": ""
+						}
+					],
+					"count": "4",
+					"systemic": false,
+					"solution": "<p>For secure content, ensure the cache-control HTTP header is set with \"no-cache, no-store, must-revalidate\". If an asset should be cached consider setting the directives \"public, max-age, immutable\".</p>",
+					"otherinfo": "",
+					"reference": "<p>https://cheatsheetseries.owasp.org/cheatsheets/Session_Management_Cheat_Sheet.html#web-content-caching</p><p>https://developer.mozilla.org/en-US/docs/Web/HTTP/Reference/Headers/Cache-Control</p><p>https://grayduck.mn/2021/09/13/cache-control-recommendations/</p>",
+					"cweid": "525",
+					"wascid": "13",
+					"sourceid": "1"
+				},
+				{
+					"pluginid": "90005",
+					"alertRef": "90005-3",
+					"alert": "Sec-Fetch-Dest Header is Missing",
+					"name": "Sec-Fetch-Dest Header is Missing",
+					"riskcode": "0",
+					"confidence": "3",
+					"riskdesc": "Informational (High)",
+					"desc": "<p>Specifies how and where the data would be used. For instance, if the value is audio, then the requested resource must be audio data and not any other type of resource.</p>",
+					"instances":[ 
+						{
+							"id": "4",
+							"uri": "https://panel.tubot.lat/",
+							"nodeName": "https:\/\/panel.tubot.lat\/",
+							"method": "GET",
+							"param": "Sec-Fetch-Dest",
+							"attack": "",
+							"evidence": "",
+							"otherinfo": ""
+						},
+						{
+							"id": "17",
+							"uri": "https://panel.tubot.lat/robots.txt",
+							"nodeName": "https:\/\/panel.tubot.lat\/robots.txt",
+							"method": "GET",
+							"param": "Sec-Fetch-Dest",
+							"attack": "",
+							"evidence": "",
+							"otherinfo": ""
+						},
+						{
+							"id": "19",
+							"uri": "https://panel.tubot.lat/sitemap.xml",
+							"nodeName": "https:\/\/panel.tubot.lat\/sitemap.xml",
+							"method": "GET",
+							"param": "Sec-Fetch-Dest",
+							"attack": "",
+							"evidence": "",
+							"otherinfo": ""
+						}
+					],
+					"count": "3",
+					"systemic": false,
+					"solution": "<p>Ensure that Sec-Fetch-Dest header is included in request headers.</p>",
+					"otherinfo": "",
+					"reference": "<p>https://developer.mozilla.org/en-US/docs/Web/HTTP/Reference/Headers/Sec-Fetch-Dest</p>",
+					"cweid": "352",
+					"wascid": "9",
+					"sourceid": "1"
+				},
+				{
+					"pluginid": "90005",
+					"alertRef": "90005-2",
+					"alert": "Sec-Fetch-Mode Header is Missing",
+					"name": "Sec-Fetch-Mode Header is Missing",
+					"riskcode": "0",
+					"confidence": "3",
+					"riskdesc": "Informational (High)",
+					"desc": "<p>Allows to differentiate between requests for navigating between HTML pages and requests for loading resources like images, audio etc.</p>",
+					"instances":[ 
+						{
+							"id": "2",
+							"uri": "https://panel.tubot.lat/",
+							"nodeName": "https:\/\/panel.tubot.lat\/",
+							"method": "GET",
+							"param": "Sec-Fetch-Mode",
+							"attack": "",
+							"evidence": "",
+							"otherinfo": ""
+						},
+						{
+							"id": "14",
+							"uri": "https://panel.tubot.lat/robots.txt",
+							"nodeName": "https:\/\/panel.tubot.lat\/robots.txt",
+							"method": "GET",
+							"param": "Sec-Fetch-Mode",
+							"attack": "",
+							"evidence": "",
+							"otherinfo": ""
+						},
+						{
+							"id": "16",
+							"uri": "https://panel.tubot.lat/sitemap.xml",
+							"nodeName": "https:\/\/panel.tubot.lat\/sitemap.xml",
+							"method": "GET",
+							"param": "Sec-Fetch-Mode",
+							"attack": "",
+							"evidence": "",
+							"otherinfo": ""
+						}
+					],
+					"count": "3",
+					"systemic": false,
+					"solution": "<p>Ensure that Sec-Fetch-Mode header is included in request headers.</p>",
+					"otherinfo": "",
+					"reference": "<p>https://developer.mozilla.org/en-US/docs/Web/HTTP/Reference/Headers/Sec-Fetch-Mode</p>",
+					"cweid": "352",
+					"wascid": "9",
+					"sourceid": "1"
+				},
+				{
+					"pluginid": "90005",
+					"alertRef": "90005-1",
+					"alert": "Sec-Fetch-Site Header is Missing",
+					"name": "Sec-Fetch-Site Header is Missing",
+					"riskcode": "0",
+					"confidence": "3",
+					"riskdesc": "Informational (High)",
+					"desc": "<p>Specifies the relationship between request initiator's origin and target's origin.</p>",
+					"instances":[ 
+						{
+							"id": "1",
+							"uri": "https://panel.tubot.lat/",
+							"nodeName": "https:\/\/panel.tubot.lat\/",
+							"method": "GET",
+							"param": "Sec-Fetch-Site",
+							"attack": "",
+							"evidence": "",
+							"otherinfo": ""
+						},
+						{
+							"id": "11",
+							"uri": "https://panel.tubot.lat/robots.txt",
+							"nodeName": "https:\/\/panel.tubot.lat\/robots.txt",
+							"method": "GET",
+							"param": "Sec-Fetch-Site",
+							"attack": "",
+							"evidence": "",
+							"otherinfo": ""
+						},
+						{
+							"id": "13",
+							"uri": "https://panel.tubot.lat/sitemap.xml",
+							"nodeName": "https:\/\/panel.tubot.lat\/sitemap.xml",
+							"method": "GET",
+							"param": "Sec-Fetch-Site",
+							"attack": "",
+							"evidence": "",
+							"otherinfo": ""
+						}
+					],
+					"count": "3",
+					"systemic": false,
+					"solution": "<p>Ensure that Sec-Fetch-Site header is included in request headers.</p>",
+					"otherinfo": "",
+					"reference": "<p>https://developer.mozilla.org/en-US/docs/Web/HTTP/Reference/Headers/Sec-Fetch-Site</p>",
+					"cweid": "352",
+					"wascid": "9",
+					"sourceid": "1"
+				},
+				{
+					"pluginid": "90005",
+					"alertRef": "90005-4",
+					"alert": "Sec-Fetch-User Header is Missing",
+					"name": "Sec-Fetch-User Header is Missing",
+					"riskcode": "0",
+					"confidence": "3",
+					"riskdesc": "Informational (High)",
+					"desc": "<p>Specifies if a navigation request was initiated by a user.</p>",
+					"instances":[ 
+						{
+							"id": "5",
+							"uri": "https://panel.tubot.lat/",
+							"nodeName": "https:\/\/panel.tubot.lat\/",
+							"method": "GET",
+							"param": "Sec-Fetch-User",
+							"attack": "",
+							"evidence": "",
+							"otherinfo": ""
+						},
+						{
+							"id": "18",
+							"uri": "https://panel.tubot.lat/robots.txt",
+							"nodeName": "https:\/\/panel.tubot.lat\/robots.txt",
+							"method": "GET",
+							"param": "Sec-Fetch-User",
+							"attack": "",
+							"evidence": "",
+							"otherinfo": ""
+						},
+						{
+							"id": "20",
+							"uri": "https://panel.tubot.lat/sitemap.xml",
+							"nodeName": "https:\/\/panel.tubot.lat\/sitemap.xml",
+							"method": "GET",
+							"param": "Sec-Fetch-User",
+							"attack": "",
+							"evidence": "",
+							"otherinfo": ""
+						}
+					],
+					"count": "3",
+					"systemic": false,
+					"solution": "<p>Ensure that Sec-Fetch-User header is included in user initiated requests.</p>",
+					"otherinfo": "",
+					"reference": "<p>https://developer.mozilla.org/en-US/docs/Web/HTTP/Reference/Headers/Sec-Fetch-User</p>",
+					"cweid": "352",
+					"wascid": "9",
+					"sourceid": "1"
+				},
+				{
+					"pluginid": "10049",
+					"alertRef": "10049-2",
+					"alert": "Storable but Non-Cacheable Content",
+					"name": "Storable but Non-Cacheable Content",
+					"riskcode": "0",
+					"confidence": "2",
+					"riskdesc": "Informational (Medium)",
+					"desc": "<p>The response contents are storable by caching components such as proxy servers, but will not be retrieved directly from the cache, without validating the request upstream, in response to similar requests from other users.</p>",
+					"instances":[ 
+						{
+							"id": "7",
+							"uri": "https://panel.tubot.lat/",
+							"nodeName": "https:\/\/panel.tubot.lat\/",
+							"method": "GET",
+							"param": "",
+							"attack": "",
+							"evidence": "max-age=0",
+							"otherinfo": ""
+						},
+						{
+							"id": "33",
+							"uri": "https://panel.tubot.lat/account",
+							"nodeName": "https:\/\/panel.tubot.lat\/account",
+							"method": "GET",
+							"param": "",
+							"attack": "",
+							"evidence": "max-age=0",
+							"otherinfo": ""
+						},
+						{
+							"id": "39",
+							"uri": "https://panel.tubot.lat/favicon.ico",
+							"nodeName": "https:\/\/panel.tubot.lat\/favicon.ico",
+							"method": "GET",
+							"param": "",
+							"attack": "",
+							"evidence": "max-age=0",
+							"otherinfo": ""
+						},
+						{
+							"id": "23",
+							"uri": "https://panel.tubot.lat/robots.txt",
+							"nodeName": "https:\/\/panel.tubot.lat\/robots.txt",
+							"method": "GET",
+							"param": "",
+							"attack": "",
+							"evidence": "max-age=0",
+							"otherinfo": ""
+						},
+						{
+							"id": "22",
+							"uri": "https://panel.tubot.lat/sitemap.xml",
+							"nodeName": "https:\/\/panel.tubot.lat\/sitemap.xml",
+							"method": "GET",
+							"param": "",
+							"attack": "",
+							"evidence": "max-age=0",
+							"otherinfo": ""
+						}
+					],
+					"count": "5",
+					"systemic": true,
+					"solution": "",
+					"otherinfo": "",
+					"reference": "<p>https://datatracker.ietf.org/doc/html/rfc7234</p><p>https://datatracker.ietf.org/doc/html/rfc7231</p><p>https://www.w3.org/Protocols/rfc2616/rfc2616-sec13.html</p>",
+					"cweid": "524",
+					"wascid": "13",
+					"sourceid": "1"
+				}
+			]
+		}
+	],
+	"sequences":[
+	]
+
+}
