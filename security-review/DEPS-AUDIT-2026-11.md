@@ -33,8 +33,8 @@ with prod-reaching findings including criticals:
   image optimization) + XSS/SSRF highs in prod deps.
 - `astro-stainless` (deployed Sep-4): 90 prod-reaching high/critical
   (MCP SDK, Storybook criticals).
-- `panel` (deployed Sep-30): 68 prod-reaching (xmldom via mammoth).
-  Retired template; live Panel is `tubot-new-panel`.
+- `panel`: deprecated and unsupported per owner (2026-11-04) — out of
+  scope, findings disregarded.
 - `test-client` (deployed Sep-12): 43 prod-reaching via
   @opennextjs/cloudflare. Active repo — confirm whether the
   deployment is still needed by e2e before decommissioning.

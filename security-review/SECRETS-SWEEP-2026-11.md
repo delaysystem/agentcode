@@ -8,11 +8,9 @@ No secret values are quoted in this report.
 
 1. `panel/dev.vars.staging` + `panel/dev.vars.dev` (tracked since split
    commit 9ad7d3e, Oct-13): Stripe test key, Google OAuth client secret,
-   Brevo API key, Turnstile secret, AES master key. `panel/` is the
-   retired saas-template worker (live Panel is `tubot-new-panel`), but
-   its worker still exists on Cloudflare and the credentials may be
-   valid. Rotate all five in provider dashboards, then replace file
-   contents with placeholders.
+   Brevo API key, Turnstile secret, AES master key. NOTE (owner,
+   2026-11-04): `panel/` is deprecated and unsupported — out of scope;
+   rotate only if any key is shared with live systems.
 2. `astro-stainless` Brevo API key (81-char, high-entropy, identical
    literal in `astro.config.mjs`, `src/lib/brevo.ts`, test scripts).
    Rotate in Brevo dashboard, then remove literals.
