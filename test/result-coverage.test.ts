@@ -93,6 +93,24 @@ test('labelsMatch verifies label:value pairs against evidence', () => {
   expect(r.labelsMatch('Issued (membership number MEM-1001, credit record ID a05g500000Dg3QDAAZ).', [contactResult, issueResult])).toBe(true);
 });
 
+// Live 09 shape (2026-11-05): a sentence-medial citation must not swallow
+// the sentence period plus the next sentence's first word — "MEM-1001.
+// The ..." cites MEM-1001, not "MEM-1001. The".
+const flowCustomerResult = {
+  action: 'Get_Customer_From_Email_or_Membership_Number', status: 'SUCCESS',
+  arguments: { customerMembershipNumber: 'MEM-1001' },
+  outputs: {
+    contactId: '003g500000RnDPcAAN',
+    contactRecord: { Id: '003g500000RnDPcAAN', Name: 'Rose Gonzalez', tubot__Membership_Number__c: 'MEM-1001' },
+  },
+};
+
+test('labelsMatch accepts sentence-medial citations without swallowing the next sentence', () => {
+  const r = runtime();
+  expect(r.labelsMatch('I found the contact record with membership number MEM-1001. The Contact ID is 003g500000RnDPcAAN.', [contactResult])).toBe(true);
+  expect(r.labelsMatch('I found the contact record with membership number MEM-1001. The Contact ID is 003g500000RnDPcAAN.', [flowCustomerResult])).toBe(true);
+});
+
 test('replySyntheticLeak flags substitutes and confabulated shapes', () => {
   const r = groundedRuntime();
   r.activeState.piiMap = [{ original: 'Andy Young', synthetic: 'Person 816d89a0fe634c4a', type: 'PERSON' }];
