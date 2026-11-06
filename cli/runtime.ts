@@ -1886,7 +1886,7 @@ export class Runtime {
     const sameDigits=(a:string,b:string)=>{const x=a.replace(/\D/g,''),y=b.replace(/\D/g,'');return x.length>=7&&x===y;};
     const evidenceIds=collect(/./).filter(v=>/^[0-9A-Za-z]{15}(?:[0-9A-Za-z]{3})?$/.test(v));
     const checks:Array<{re:RegExp;expected:()=>string[];match:(cited:string,exp:string)=>boolean}>=[
-      {re:/membership\s*(?:number|id|no\.?|#)?\s*[:#]?\s*([A-Za-z0-9][\w.+-]*(?:(?<!\.)\s+[A-Z][a-z]+)?)/gi,expected:()=>collect(/member/i),match:same},
+      {re:/membership\s*(?:number|id|no\.?|#)?\s*[:#]?\s*([A-Za-z0-9][\w.+-]*(?:(?<!\.)\s+(?-i:[A-Z][a-z]+))?)/gi,expected:()=>collect(/member/i),match:same},
       {re:/email\s*(?:address)?\s*[:#]?\s*([\w.+-]+@[\w-]+(?:\.[\w-]+)+)/gi,expected:()=>collect(/email/i),match:same},
       {re:/(?:phone|mobile)\s*(?:number|no\.?)?\s*[:#]?\s*([+\d][\d\s().-]{6,})/gi,expected:()=>collect(/phone|mobile/i),match:sameDigits},
       {re:/(?:credit|contact|record)\s*(?:id|identifier|number)\s*[:#]?\s*([A-Za-z0-9][\w.+-]*)/gi,expected:()=>evidenceIds,match:same},

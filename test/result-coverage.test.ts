@@ -111,6 +111,20 @@ test('labelsMatch accepts sentence-medial citations without swallowing the next 
   expect(r.labelsMatch('I found the contact record with membership number MEM-1001. The Contact ID is 003g500000RnDPcAAN.', [flowCustomerResult])).toBe(true);
 });
 
+// Live 06 shape (2026-11-05): the two-word extension is case-sensitive —
+// "membership number 10002777 with ..." cites 10002777, while a wrong
+// capitalized name ("membership number Andy Young") is still flagged.
+test('labelsMatch never swallows lowercase prose after a numeric value', () => {
+  const r = runtime();
+  const numeric = {
+    action: 'QueryRecords', status: 'SUCCESS',
+    arguments: { membershipNumber: '10002777' },
+    outputs: { Id: '003gK000019ySPbQAM', Name: 'Aarika Jaray' },
+  };
+  expect(r.labelsMatch('issued to membership number 10002777 with credit ID a05g500000Dg3QDAAZ.', [numeric, issueResult])).toBe(true);
+  expect(r.labelsMatch('Issued to Rose Gonzalez (membership number Andy Young).', [contactResult])).toBe(false);
+});
+
 test('replySyntheticLeak flags substitutes and confabulated shapes', () => {
   const r = groundedRuntime();
   r.activeState.piiMap = [{ original: 'Andy Young', synthetic: 'Person 816d89a0fe634c4a', type: 'PERSON' }];
