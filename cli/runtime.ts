@@ -1135,7 +1135,13 @@ export class Runtime {
       const turn=s.working?.turn,p5=turn?.phases?.phase5_execution_synthesis;
       const clock=turnClock(this.clock||this.started,s.timeZone??'UTC');
       const hint=relativeDate(turn?.clientInput??'',clock);
-      const ungrounded=ungroundedValues(checkable,[turn?.clientInput??'',...(s.history??[]).map((h:any)=>h.user??''),...(p5?.toolRounds??[]).map((r:any)=>JSON.stringify(r.invocation?.result?.outputs??null)),JSON.stringify(this.sourcePolicies(s))],[clock.localDate,clock.relativeDates.tomorrow,clock.relativeDates.yesterday,...(hint?[hint.date]:[])]);
+      // Prior SUCCESS outputs+args are grounding evidence (same helper the
+      // reply checks use): a confirm turn reading back the id the previous
+      // turn verified is citing system fact, not inventing. Without this,
+      // any plan that skips re-lookup dies UNGROUNDED (observed live: the
+      // 06 confirm's GetRecordDetails for the just-issued credit id).
+      const prior=this.priorResults().map((p)=>JSON.stringify([p.outputs??null,p.args??null]));
+      const ungrounded=ungroundedValues(checkable,[turn?.clientInput??'',...(s.history??[]).map((h:any)=>h.user??''),...(p5?.toolRounds??[]).map((r:any)=>JSON.stringify(r.invocation?.result?.outputs??null)),...prior,JSON.stringify(this.sourcePolicies(s))],[clock.localDate,clock.relativeDates.tomorrow,clock.relativeDates.yesterday,...(hint?[hint.date]:[])]);
       assert(ungrounded.length===0,'ACTION_ARGUMENT_UNGROUNDED:'+ungrounded.join(','));
     }
   }

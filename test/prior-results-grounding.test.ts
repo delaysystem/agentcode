@@ -11,6 +11,7 @@ function runtimeFor() {
       actions: {
         Issue_Resort_Credit: { class: 'A', target: 'flow://x' },
         QueryRecords: { class: 'C', target: 'flow://y' },
+        GetRecordDetails: { class: 'C', target: 'standard://x', inputs: { recordId: { required: true } }, outputs: {} },
       },
     },
   };
@@ -105,4 +106,38 @@ test('grounded allows amounts evidenced only by prior success arguments', () => 
   // amount the turn acted upon lives in the success-round arguments.
   const rt = withTrace([successTurnWithArgs('Issue_Resort_Credit', { amount: 37, membership: 'E2E1' }, { creditId: 'a06x' })]);
   expect(rt.grounded('Yes, the $37 resort credit is on the record.', {}, [])).toBe(true);
+});
+
+const readbackAction = () => ({
+  id: 'GetRecordDetails',
+  inputs: { recordId: { 'lightning:type': 'lightning__recordIdType' } },
+  bindings: { recordId: { model: true } },
+});
+const confirmSession = (utterance: string) => ({
+  variables: {}, history: [],
+  working: { turn: { clientInput: utterance, phases: {} } },
+  timeZone: 'UTC',
+});
+const CONFIRM = 'Can you confirm the $37 resort credit for membership 10002777 is on the record?';
+
+test('validateArguments grounds recordId from prior SUCCESS outputs', async () => {
+  // Live 06-confirm shape: the read-back id was verified by the prior
+  // turn's Issue SUCCESS; the confirm utterance itself carries no id.
+  const rt = withTrace([successTurn('Issue_Resort_Credit', { creditId: 'a1QgK000003vQorUAE' })]);
+  await rt.validateArguments(readbackAction(), confirmSession(CONFIRM), { recordId: 'a1QgK000003vQorUAE' });
+});
+
+test('validateArguments still rejects invented recordId with no prior evidence', async () => {
+  const rt = withTrace([]);
+  await expect(rt.validateArguments(readbackAction(), confirmSession(CONFIRM), { recordId: 'a1QgK000003vQorUAE' }))
+    .rejects.toThrow('ACTION_ARGUMENT_UNGROUNDED:recordId');
+});
+
+test('validateArguments ignores prior FAILED outputs', async () => {
+  const rt = withTrace([{
+    status: 'COMPLETE',
+    phases: { phase5_execution_synthesis: { toolRounds: [{ round: 1, selectedAction: 'Issue_Resort_Credit', invocation: { function: 'flow://x', result: { status: 'ERROR', outputs: { creditId: 'a1QgK000003vQorUAE' } } } }] } },
+  }]);
+  await expect(rt.validateArguments(readbackAction(), confirmSession(CONFIRM), { recordId: 'a1QgK000003vQorUAE' }))
+    .rejects.toThrow('ACTION_ARGUMENT_UNGROUNDED:recordId');
 });
