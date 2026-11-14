@@ -96,14 +96,18 @@
 			"routes": [],
 			"vars": {
 				"PANEL_BASE_URL": "https://staging-panel.tubot.lat",
-				// Staging-only: Gemini direct-REST primary (bake-off 2026-10-30:
-				// p50 1229ms vs 1474ms via gateway, no tails). Fallbacks:
-				// Nemotron (L1), Groq (L2, needs GROQ_API_KEY secret to arm),
-				// Gemma (L2). Production stays on gateway google until
-				// staging proves out. Never copy this to production vars.
-				"GATEWAY_PROVIDER": "google-direct",
-				"FALLBACK_L1_MODELS": "@cf/nvidia/nemotron-3-120b-a12b",
-				"FALLBACK_L2_PROVIDERS": "groq,workers-ai",
+				// Staging-only: Nemotron primary (owner-ordered 2026-10-31:
+				// google-direct degraded progressively 0.7s -> 5s+/call with
+				// 14-21s spikes; Nemotron measured 0.9s/call in the live
+				// drill with quality held). Revert to "google-direct" when
+				// the provider recovers. Fallbacks: Gemma (L1), Groq (L2),
+				// Gemma (L2), google-direct last resort (slow but working).
+				// Production stays on gateway google. Never copy this to
+				// production vars. Note: already-pinned sessions keep their
+				// compiled (google-direct) bundle; new convos get Nemotron.
+				"GATEWAY_PROVIDER": "workers-ai",
+				"FALLBACK_L1_MODELS": "@cf/google/gemma-4-26b-a4b-it",
+				"FALLBACK_L2_PROVIDERS": "groq,workers-ai,google-direct",
 				"FALLBACK_L2_WORKERS_AI_MODELS": "@cf/google/gemma-4-26b-a4b-it",
 				// Staging-only: skip toxicity moderation verdicts (owner-ordered
 				// debugging escape 2026-10-30). PII detection stays on.

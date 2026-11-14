@@ -1,7 +1,7 @@
 import { expect, test } from 'bun:test';
 import {
   IntegrationPipeline, defaultIntegrations, integrationSettings,
-  TRUST_FAST_NER_MODEL, TRUST_FAST_NER_MAX_TOKENS, fastStreetNet, fastDobNet, parseFastNerEntities, groundFastNerEntities, mergeFastNerSpans, fastNerOutputTruncated, isJunkFastNerEntity,
+  TRUST_FAST_NER_MODEL, TRUST_FAST_NER_MAX_TOKENS, fastStreetNet, fastDobNet, parseFastNerEntities, groundFastNerEntities, mergeFastNerSpans, fastNerOutputTruncated, isJunkFastNerEntity, dropRecordDateSpans,
 } from '../cli/integrations.ts';
 import { NerSpanCache, splitNerLines, regroundNerEntities, remapBatchedSpans, NER_BATCH_DELIMITER } from '../cli/ner-span-cache.ts';
 import type { Session } from '../cli/store.ts';
@@ -42,6 +42,25 @@ test('dob net spans record-shaped label plus newline plus date', () => {
   const spans = fastDobNet('Birthdate\n2073-09-23');
   expect(spans).toHaveLength(1);
   expect(spans[0].text).toBe('2073-09-23');
+});
+
+test('record-metadata dates are never DOB spans', () => {
+  // Observed live 2026-11-05: semantic NER tagged Created/Modified dates
+  // as DOB; the substitute reformatted on reply and stranded (summaries
+  // rendered 1883/2077). System-labeled dates drop; birth labels keep.
+  const dob = (text: string, start: number, end: number) => ({ text, type: 'DOB', start, end });
+  const person = (text: string, start: number, end: number) => ({ text, type: 'PERSON', start, end });
+  const c1 = '**Created Date**: 2026-11-05';
+  expect(dropRecordDateSpans([dob('2026-11-05', 18, 28)], c1)).toEqual([]);
+  const c2 = 'Last Modified Date\n2026-11-05';
+  expect(dropRecordDateSpans([dob('2026-11-05', 19, 29)], c2)).toEqual([]);
+  const c3 = 'System Modstamp: 2026-11-05T03:34:03.000+0000';
+  expect(dropRecordDateSpans([dob('2026-11-05', 17, 27)], c3)).toEqual([]);
+  const k1 = 'DOB: 1990-04-12';
+  expect(dropRecordDateSpans([dob('1990-04-12', 5, 15)], k1)).toHaveLength(1);
+  const k2 = 'born 12 April 1990';
+  expect(dropRecordDateSpans([dob('12 April 1990', 5, 18)], k2)).toHaveLength(1);
+  expect(dropRecordDateSpans([person('Andy Young', 0, 10)], 'Andy Young')).toHaveLength(1);
 });
 
 test('dob net ignores unlabeled dates', () => {

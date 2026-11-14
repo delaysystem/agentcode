@@ -2,7 +2,8 @@ import { assert } from './common.ts';
 import { recordGlobalAttempt } from './ai-meter.ts';
 import {
   GEMINI_3_5_FLASH_LITE_MODEL, GROQ_QWEN_27B_MODEL, WORKERS_AI_MODELS,
-  GoogleDirectProvider, GoogleProvider, GroqProvider, WorkersAiProvider, liveProvider, type ModelOperation, type ReasoningProvider,
+  GoogleDirectProvider, GoogleProvider, GroqProvider, WorkersAiProvider, buildTeamProvider, liveProvider,
+  teamAiFromEnv, type ModelOperation, type ReasoningProvider,
 } from './providers.ts';
 
 /** Workers AI fallback ladder: ordered rungs over the `runAiModel` choke point.
@@ -20,7 +21,9 @@ import {
  * later passes skip same-account rungs and jump to L2/L3, and a half-open
  * probe per cooldown window re-checks. Total turn budget is enforced across
  * rungs: every attempt races the remaining turn budget, so fallback never
- * multiplies timeouts. Metrics are in-memory + sampled log only; nothing here
+ * multiplies timeouts; the primary additionally races a shorter tail cap
+ * (FALLBACK_PRIMARY_TAIL_MS) so a degraded-but-answering primary yields to
+ * L1/L2 fast. Metrics are in-memory + sampled log only; nothing here
  * writes D1. Provider keys come from worker secrets/env and are never logged
  * (only key presence per provider kind).
  */
@@ -66,12 +69,12 @@ export function isAccountExhaustion(error: unknown): boolean {
  * failures and keep the legacy failure path. */
 export function isAvailabilityFailure(code: string): boolean {
   if (typeof code !== 'string' || !code) return false;
-  if (code === 'PROVIDER_TIMEOUT' || code === 'PROVIDER_RATE_LIMIT') return true;
+  if (code === 'PROVIDER_TIMEOUT' || code === 'PRIMARY_TAIL_TIMEOUT' || code === 'PROVIDER_RATE_LIMIT') return true;
   if (code.startsWith('WORKERS_AI_')) return true;
-  if (code.startsWith('GOOGLE_') || code.startsWith('GROQ_')) {
+  if (code.startsWith('GOOGLE_') || code.startsWith('GROQ_') || code.startsWith('BYOK_')) {
     // Construction-time key/binding codes never reach a turn, but exclude
     // them anyway: they are operator config, not provider availability.
-    return !/_(KEY_REQUIRED|KEY_REJECTED|KEY_RESTRICTED|KEY_REVOKED|BINDING_REQUIRED|MODEL_INVALID|SCHEMA_REJECTED|LOCATION_RESTRICTED)$/.test(code);
+    return !/_(KEY_REQUIRED|KEY_REJECTED|KEY_RESTRICTED|KEY_REVOKED|BINDING_REQUIRED|MODEL_INVALID|MODEL_REQUIRED|SCHEMA_REJECTED|LOCATION_RESTRICTED|PROVIDER_UNSUPPORTED|TRANSPORT_INVALID)$/.test(code);
   }
   return false;
 }
@@ -102,6 +105,13 @@ export interface LadderConfig {
   breakerCooldownMs: number;
   /** Minimum remaining turn budget to start a rung (FALLBACK_MIN_RUNG_MS, default 1s). */
   minRungMs: number;
+  /** Primary tail budget (FALLBACK_PRIMARY_TAIL_MS, default 8s): the primary
+   * rung races this cap instead of the whole remaining turn budget, so a
+   * degraded-but-answering primary falls through to L1/L2 instead of burning
+   * the turn. Fallback rungs keep the full remainder (unmeasured, outage-
+   * grade). Grounded: primary p90 1.1s/call, healthy max 1.8s (n=36, Oct
+   * 2026); observed spikes 4-21s. */
+  primaryTailMs: number;
   /** Sample rate for uneventful per-turn ladder logs (FALLBACK_LOG_SAMPLE, default 0.05). */
   logSample: number;
 }
@@ -131,7 +141,7 @@ function csv(raw: unknown): string[] {
 export const LADDER_DEFAULTS: LadderConfig = {
   enabled: true, l1: true, l2: true, l3: true, order: ['L1', 'L2'], l1Models: null,
   l2Providers: ['groq', 'google'], l2WorkersAiModels: null, l1Attempts: 1, l2Attempts: 1,
-  breakerCooldownMs: 300_000, minRungMs: 1000, logSample: 0.05,
+  breakerCooldownMs: 300_000, minRungMs: 1000, logSample: 0.05, primaryTailMs: 8_000,
 };
 
 export function ladderConfigFromEnv(env: unknown): LadderConfig {
@@ -154,6 +164,7 @@ export function ladderConfigFromEnv(env: unknown): LadderConfig {
     breakerCooldownMs: num(get('FALLBACK_BREAKER_COOLDOWN_MS'), 300_000, 1_000, 3_600_000),
     minRungMs: num(get('FALLBACK_MIN_RUNG_MS'), 1_000, 0, 30_000),
     logSample: fraction(get('FALLBACK_LOG_SAMPLE'), 0.05),
+    primaryTailMs: num(get('FALLBACK_PRIMARY_TAIL_MS'), 8_000, 1_000, 120_000),
   };
 }
 
@@ -265,11 +276,13 @@ export function resetWorkersAiBreaker(): void {
 const ladderMetrics = {
   passes: 0, primaryWins: 0, l1Wins: 0, l2Wins: 0, exhausted: 0,
   unavailableTurns: 0, degradedTurns: 0, degradedChunks: 0, budgetSkips: 0,
+  primaryTailTimeouts: 0,
 };
 
 export interface LadderMetricsSnapshot {
   passes: number; primaryWins: number; l1Wins: number; l2Wins: number; exhausted: number;
   unavailableTurns: number; degradedTurns: number; degradedChunks: number; budgetSkips: number;
+  primaryTailTimeouts: number;
 }
 
 export function ladderMetricsSnapshot(): LadderMetricsSnapshot & { breaker: BreakerSnapshot } {
@@ -411,10 +424,16 @@ export class LadderReasoningProvider implements ReasoningProvider {
           let timer: ReturnType<typeof setTimeout> | undefined;
           try {
             const budgetLeft = deadline() - Date.now();
+            // Primary-only tail cap: a degraded-but-answering primary must
+            // yield to L1/L2 after primaryTailMs instead of sitting on the
+            // whole remainder. Fallbacks keep the full remainder.
+            const raced = group.id === 'primary' ? Math.min(budgetLeft, this.config.primaryTailMs) : budgetLeft;
+            const raceCode = group.id === 'primary' && this.config.primaryTailMs < budgetLeft
+              ? 'PRIMARY_TAIL_TIMEOUT' : 'TURN_TIME_BUDGET_EXHAUSTED';
             const value = await Promise.race([
               delegate.call(operation, input, turn, round),
               new Promise<never>((_, reject) => {
-                timer = setTimeout(() => reject(new Error('TURN_TIME_BUDGET_EXHAUSTED')), Math.max(0, budgetLeft));
+                timer = setTimeout(() => reject(new Error(raceCode)), Math.max(0, raced));
               }),
             ]);
             if (gated) this.breaker.record('success');
@@ -434,8 +453,12 @@ export class LadderReasoningProvider implements ReasoningProvider {
             return value;
           } catch (error) {
             const code = error instanceof Error && error.message ? error.message : 'ERROR';
-            if (code === 'TURN_TIME_BUDGET_EXHAUSTED') {
-              ladderMetrics.budgetSkips++;
+            if (code === 'TURN_TIME_BUDGET_EXHAUSTED' || code === 'PRIMARY_TAIL_TIMEOUT') {
+              if (code === 'TURN_TIME_BUDGET_EXHAUSTED') ladderMetrics.budgetSkips++;
+              else {
+                ladderMetrics.primaryTailTimeouts++;
+                this.recordLadder(operation, delegate, false, null, code);
+              }
               trace.push({ rung: group.id, provider: delegate.provider, model: delegate.model, ok: false, tries, errorCode: code, durationMs: Date.now() - started });
               lastError = error;
               break;
@@ -509,6 +532,10 @@ function hasKey(env: unknown, name: string): boolean {
  * direct Google REST, and FALLBACK_L2_WORKERS_AI_MODELS (exact transport
  * id excluded when it is the primary). */
 export function liveReasoningProvider(policy: any, env: unknown): ReasoningProvider {
+  // Team BYOK override (free tier must, paid may): bare primary, never the
+  // platform ladder — team-keyed turns must not spend platform inference.
+  const team = teamAiFromEnv(env);
+  if (team) return buildTeamProvider(team, env as { AI?: Ai; CLOUDFLARE_AI_GATEWAY_ID?: string });
   const primary = liveProvider(policy, env as { AI?: Ai; GOOGLE_API_KEY?: string; GROQ_API_KEY?: string; CLOUDFLARE_AI_GATEWAY_ID?: string });
   const config = ladderConfigFromEnv(env);
   if (!config.enabled) return primary;

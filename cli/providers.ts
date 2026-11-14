@@ -51,7 +51,7 @@ abstract class JsonReasoningProvider implements ReasoningProvider {
     this.lastExchange={parameters,raw:null};
     try {data=await Promise.race([this.request(parameters),timeout]);}catch(e){
       this.lastExchange={...this.lastExchange,parameters,raw:null};
-      if(e instanceof Error && /^(GOOGLE|GROQ)_[A-Z_0-9]+$/.test(e.message))throw e;
+      if(e instanceof Error && /^(GOOGLE|GROQ|BYOK)_[A-Z_0-9]+$/.test(e.message))throw e;
       const error=e as {name?:string;status?:number;code?:string|number;message?:string};
       if(error.message==='PROVIDER_TIMEOUT' || error.name==="TimeoutError" || /^(3007|3008):/.test(error.message??""))throw new Error("PROVIDER_TIMEOUT");
       // Daily neuron allocation exhausted (observed REST shape: HTTP 429 with
@@ -176,12 +176,164 @@ export class GroqProvider extends JsonReasoningProvider {
     return {choices:[{message:{content}}],usage:{prompt_tokens:data.usage?.prompt_tokens,completion_tokens:data.usage?.completion_tokens}};
   }
 }
-export function liveProvider(policy:any,env:{AI?:Ai;GOOGLE_API_KEY?:string;GROQ_API_KEY?:string;CLOUDFLARE_AI_GATEWAY_ID?:string}){
-  if(policy.provider.kind==='google-direct')return new GoogleDirectProvider(env.GOOGLE_API_KEY,policy.provider.model??GEMINI_3_5_FLASH_LITE_MODEL);
-  if(policy.provider.kind==='google')return new GoogleProvider(env.GOOGLE_API_KEY,policy.provider.model??GEMINI_3_5_FLASH_LITE_MODEL,env.AI,env.CLOUDFLARE_AI_GATEWAY_ID??'default');
-  if(policy.provider.kind==='groq')return new GroqProvider(env.GROQ_API_KEY,policy.provider.model??GROQ_QWEN_27B_MODEL,env.AI,env.CLOUDFLARE_AI_GATEWAY_ID??'default');
-  assert(policy.provider.kind==='workers-ai','REASONING_PROVIDER_UNSUPPORTED');
-  return new WorkersAiProvider(env.AI,policy.provider.model??WORKERS_AI_MODEL);
+export function liveProvider(policy:any,env:{AI?:Ai;GOOGLE_API_KEY?:string;GROQ_API_KEY?:string;CLOUDFLARE_AI_GATEWAY_ID?:string}&Record<string,unknown>){
+  const team=teamAiFromEnv(env);
+  if(team)return buildTeamProvider(team,env);
+  // Team platform-model pin (trial/paid without a key override): the pin
+  // wins over the policy model; unknown ids were already filtered out.
+  const pin=platformPinFromEnv(env);
+  const kind=pin?pin.kind:policy.provider.kind;
+  const model=pin?.model??policy.provider.model;
+  if(kind==='google-direct')return new GoogleDirectProvider(env.GOOGLE_API_KEY,model??GEMINI_3_5_FLASH_LITE_MODEL);
+  if(kind==='google')return new GoogleProvider(env.GOOGLE_API_KEY,model??GEMINI_3_5_FLASH_LITE_MODEL,env.AI,env.CLOUDFLARE_AI_GATEWAY_ID??'default');
+  if(kind==='groq')return new GroqProvider(env.GROQ_API_KEY,model??GROQ_QWEN_27B_MODEL,env.AI,env.CLOUDFLARE_AI_GATEWAY_ID??'default');
+  assert(kind==='workers-ai','REASONING_PROVIDER_UNSUPPORTED');
+  return new WorkersAiProvider(env.AI,model??WORKERS_AI_MODEL);
+}
+/** Team BYOK override (free tier must, paid may): the gateway resolves the
+ * team's stored key per turn and threads it here via TEAM_AI_* env fields.
+ * Null unless a provider id AND a non-empty key are both present. */
+export interface TeamAiOverride{provider:string;apiKey:string;model?:string;baseUrl?:string;schema?:Record<string,unknown>}
+export function teamAiFromEnv(env:unknown):TeamAiOverride|null{
+  const e=env as Record<string,unknown>|null;
+  const provider=e?.TEAM_AI_PROVIDER,apiKey=e?.TEAM_AI_KEY;
+  if(typeof provider!=='string'||!provider||typeof apiKey!=='string'||!apiKey.trim())return null;
+  const model=e?.TEAM_AI_MODEL,baseUrl=e?.TEAM_AI_BASE_URL,rawSchema=e?.TEAM_AI_SCHEMA;
+  let schema:Record<string,unknown>|undefined;
+  if(typeof rawSchema==='string'&&rawSchema){
+    try{const parsed=JSON.parse(rawSchema) as unknown;if(parsed&&typeof parsed==='object'&&!Array.isArray(parsed))schema=parsed as Record<string,unknown>;}catch{/* unparseable schema => buildTeamProvider fails loud below */}
+  }
+  return {provider,apiKey,model:typeof model==='string'&&model?model:undefined,baseUrl:typeof baseUrl==='string'&&baseUrl?baseUrl:undefined,schema};
+}
+/** Team platform-model pins (ids mirror the platform constants; unknown ids
+ * are ignored so a stale pin can never break the ladder). */
+const PLATFORM_PIN:Record<string,{kind:'workers-ai'|'google'|'groq';model:string}>={};
+PLATFORM_PIN[WORKERS_AI_MODEL]={kind:'workers-ai',model:WORKERS_AI_MODEL};
+PLATFORM_PIN[WORKERS_AI_GEMMA_4_MODEL]={kind:'workers-ai',model:WORKERS_AI_GEMMA_4_MODEL};
+PLATFORM_PIN[GEMINI_3_5_FLASH_LITE_MODEL]={kind:'google',model:GEMINI_3_5_FLASH_LITE_MODEL};
+PLATFORM_PIN[GROQ_QWEN_27B_MODEL]={kind:'groq',model:GROQ_QWEN_27B_MODEL};
+export function platformPinFromEnv(env:unknown):{kind:'workers-ai'|'google'|'groq';model:string}|null{
+  const id=(env as Record<string,unknown>|null)?.TEAM_PLATFORM_MODEL;
+  return typeof id==='string'?PLATFORM_PIN[id]??null:null;
+}
+/** AI Gateway provider ids for the OpenAI-compatible BYOK set. xAI and
+ * custom go direct (no validated gateway mapping); google reuses the
+ * existing GoogleProvider class with the team key. */
+const TEAM_GATEWAY_PROVIDER:Record<string,string>={openrouter:'openrouter',openai:'openai',mistral:'mistral',deepseek:'deepseek'};
+const TEAM_DIRECT_BASE:Record<string,string>={xai:'https://api.x.ai/v1'};
+export class OpenAiCompatProvider extends JsonReasoningProvider {
+  provider='byok/openai-compat';
+  readonly model:string;
+  private gatewayProvider:string|null;
+  private directBase:string|null;
+  constructor(private apiKey:string|undefined,model:string,baseUrl:string|null,gatewayProvider:string|null,private ai?:Ai,private gatewayId='default'){super();assert(apiKey&&apiKey.trim(),'BYOK_KEY_REQUIRED');assert(/^[a-zA-Z0-9._/:~-]{1,128}$/.test(model),'BYOK_MODEL_INVALID');assert(gatewayProvider||baseUrl,'BYOK_TRANSPORT_INVALID');if(gatewayProvider){assert(ai&&typeof ai.gateway==='function','AI_GATEWAY_BINDING_REQUIRED');assert(/^[a-zA-Z0-9_-]{1,64}$/.test(gatewayId),'AI_GATEWAY_ID_INVALID');}this.model=model;this.gatewayProvider=gatewayProvider;this.directBase=baseUrl;}
+  protected async request(parameters:any){
+    const body={model:this.model,messages:parameters.messages,temperature:parameters.temperature,max_completion_tokens:parameters.max_completion_tokens,response_format:parameters.response_format};
+    const transport={request:body,response:null as any,status:null as number|null};
+    if(this.lastExchange)this.lastExchange.transport=transport;
+    let response:Response;
+    try{
+      response=this.gatewayProvider
+        ?await this.ai!.gateway(this.gatewayId).run({provider:this.gatewayProvider,endpoint:'chat/completions',headers:{'Authorization':'Bearer '+this.apiKey!,'Content-Type':'application/json'},query:body},{gateway:{id:this.gatewayId,skipCache:true,collectLog:false},signal:AbortSignal.timeout(60000)})
+        :await fetch(this.directBase!+'/chat/completions',{method:'POST',headers:{'Authorization':'Bearer '+this.apiKey!,'Content-Type':'application/json'},body:JSON.stringify(body),signal:AbortSignal.timeout(60000)});
+    }catch(e){throw new Error((e as Error).name==='TimeoutError'?'BYOK_TIMEOUT':'BYOK_NETWORK_ERROR');}
+    transport.status=response.status;
+    if(!response.ok){const failure=await response.json().catch(()=>null) as any;transport.response=failure;const message=String(failure?.error?.message??'');const category=/json[\s_-]*schema|response_format/i.test(message)?'_SCHEMA_REJECTED':/invalid api key|authentication|unauthorized/i.test(message)?'_KEY_REJECTED':/model/i.test(message)&&/not found|does not exist|decommissioned/i.test(message)?'_MODEL_REJECTED':/rate.?limit|quota|429/i.test(message)?'_RATE_LIMIT':'';throw new Error('BYOK_HTTP_'+response.status+category);}
+    const data=await response.json() as any,choice=data.choices?.[0];transport.response=data;
+    const finish=String(choice?.finish_reason??'MISSING_FINISH_REASON').toUpperCase();
+    if(finish!=='STOP')throw new Error('BYOK_GENERATION_INCOMPLETE_'+(/^[A-Z_0-9]+$/.test(finish)?finish:'UNKNOWN'));
+    const content=choice?.message?.content;
+    assert(typeof content==='string'&&content.trim(),'BYOK_RESPONSE_MISSING');
+    return {choices:[{message:{content}}],usage:{prompt_tokens:data.usage?.prompt_tokens,completion_tokens:data.usage?.completion_tokens}};
+  }
+}
+/** Template renderer + dot-path extractor (mirror of the panel resolve
+ * module — keep the slot set and path grammar in sync). */
+function renderSchemaTemplate(template:unknown,vars:Record<string,unknown>):unknown{
+  if(typeof template==='string'){
+    const exact=template.match(/^\{\{\s*([A-Za-z0-9_]+)\s*\}\}$/);
+    if(exact)return vars[exact[1]]??null;
+    return template.replace(/\{\{\s*([A-Za-z0-9_]+)\s*\}\}/g,(_m,slot:string)=>{
+      const value=vars[slot];
+      if(value===undefined||value===null)return '';
+      return typeof value==='string'?value:JSON.stringify(value);
+    });
+  }
+  if(Array.isArray(template))return template.map((item)=>renderSchemaTemplate(item,vars));
+  if(template!==null&&typeof template==='object'){
+    const out:Record<string,unknown>={};
+    for(const [key,value] of Object.entries(template as Record<string,unknown>))out[key]=renderSchemaTemplate(value,vars);
+    return out;
+  }
+  return template;
+}
+function extractSchemaPath(payload:unknown,path:string):unknown{
+  let current:unknown=payload;
+  for(const segment of path.split('.')){
+    if(current===null||current===undefined)return undefined;
+    if(Array.isArray(current)){
+      if(!/^\d+$/.test(segment))return undefined;
+      current=current[Number(segment)];
+    }else if(typeof current==='object'){current=(current as Record<string,unknown>)[segment];}
+    else return undefined;
+  }
+  return current;
+}
+export interface TeamCustomSchema{transport:{baseUrl:string;path:string;timeoutMs:number};auth:{type:string;name?:string;param?:string};request:{bodyTemplate:unknown;headers?:Record<string,string>};response:{replyPath:string;errorPath?:string};model:string}
+/** Schema-driven provider for unique team APIs: templates the request,
+ * fetches the custom endpoint direct, and reshapes the extracted reply
+ * into the OpenAI result shape the runtime already parses. */
+export class SchemaDrivenProvider extends JsonReasoningProvider {
+  provider='byok/custom';
+  readonly model:string;
+  constructor(private schema:TeamCustomSchema,private teamKey:string|undefined){super();assert(teamKey&&teamKey.trim(),'BYOK_KEY_REQUIRED');assert(schema&&typeof schema==='object','BYOK_SCHEMA_REQUIRED');assert(typeof schema.model==='string'&&schema.model,'BYOK_MODEL_REQUIRED');this.model=schema.model;}
+  protected async request(parameters:any){
+    const vars={model:this.model,messages:parameters.messages,temperature:parameters.temperature,maxTokens:parameters.max_completion_tokens,responseFormat:parameters.response_format};
+    const body=renderSchemaTemplate(this.schema.request.bodyTemplate,vars as unknown as Record<string,unknown>);
+    const headers:Record<string,string>={'Content-Type':'application/json',...(this.schema.request.headers??{})};
+    let url=this.schema.transport.baseUrl+this.schema.transport.path;
+    if(this.schema.auth.type==='bearer')headers.Authorization='Bearer '+this.teamKey!;
+    else if(this.schema.auth.type==='header')headers[this.schema.auth.name as string]=this.teamKey!;
+    else url+=(url.includes('?')?'&':'?')+encodeURIComponent(this.schema.auth.param as string)+'='+encodeURIComponent(this.teamKey!);
+    const transport={request:body,response:null as any,status:null as number|null};
+    if(this.lastExchange)this.lastExchange.transport=transport;
+    let response:Response;
+    try{response=await fetch(url,{method:'POST',headers,body:JSON.stringify(body),signal:AbortSignal.timeout(this.schema.transport.timeoutMs??60000)});}
+    catch(e){throw new Error((e as Error).name==='TimeoutError'?'BYOK_TIMEOUT':'BYOK_NETWORK_ERROR');}
+    transport.status=response.status;
+    const data=await response.json().catch(()=>null) as any;transport.response=data;
+    if(!response.ok||(!data||typeof data!=='object')){
+      let detail='';
+      if(this.schema.response.errorPath&&data&&typeof data==='object'){
+        const found=extractSchemaPath(data,this.schema.response.errorPath);
+        if(typeof found==='string'&&found.trim())detail='_'+found.slice(0,40).toUpperCase().replace(/[^A-Z0-9]+/g,'_').replace(/^_|_$/g,'');
+      }
+      throw new Error('BYOK_HTTP_'+response.status+(detail||''));
+    }
+    const content=extractSchemaPath(data,this.schema.response.replyPath);
+    if(typeof content!=='string'||!content.trim())throw new Error('BYOK_EXTRACTION_EMPTY');
+    return {choices:[{finish_reason:'stop',message:{content}}],usage:{prompt_tokens:data?.usage?.prompt_tokens,completion_tokens:data?.usage?.completion_tokens}};
+  }
+}
+/** Builds the team-keyed provider. A carried schema always wins (BYOM
+ * custom path); otherwise the provider id selects the class. Throws BYOK_*
+ * codes on unknown providers or missing models (fail-loud:
+ * misconfiguration must never silently fall back to platform keys and
+ * spend platform money). */
+export function buildTeamProvider(o:TeamAiOverride,env:{AI?:Ai;CLOUDFLARE_AI_GATEWAY_ID?:string}):ReasoningProvider{
+  if(o.schema!==undefined){
+    const schema=o.schema as unknown as TeamCustomSchema;
+    if(!schema||typeof schema!=='object')throw new Error('BYOK_SCHEMA_REQUIRED');
+    return new SchemaDrivenProvider(schema,o.apiKey);
+  }
+  if(!o.model)throw new Error('BYOK_MODEL_REQUIRED');
+  if(o.provider==='google')return new GoogleProvider(o.apiKey,o.model,env.AI,env.CLOUDFLARE_AI_GATEWAY_ID??'default');
+  if(o.provider==='groq')return new GroqProvider(o.apiKey,o.model,env.AI,env.CLOUDFLARE_AI_GATEWAY_ID??'default');
+  const gatewayProvider=TEAM_GATEWAY_PROVIDER[o.provider]??null;
+  const rawBase=o.provider==='custom'?o.baseUrl??null:(TEAM_DIRECT_BASE[o.provider]??null);
+  const directBase=rawBase?rawBase.replace(/\/+$/,''):null;
+  if(!gatewayProvider&&!directBase)throw new Error('BYOK_PROVIDER_UNSUPPORTED');
+  return new OpenAiCompatProvider(o.apiKey,o.model,directBase,gatewayProvider,env.AI,env.CLOUDFLARE_AI_GATEWAY_ID??'default');
 }
 export const inferenceSchema={type:'object',additionalProperties:false,required:['topicCandidates','slotOps','flags'],properties:{topicCandidates:{type:'array',minItems:1,maxItems:3,items:{type:'object',additionalProperties:false,required:['topicId','selfScore'],properties:{topicId:{type:'string'},selfScore:{type:'number',minimum:0,maximum:1}}}},secondaryIntents:{type:'array',maxItems:3,items:{type:'string'}},slotOps:{type:'array',maxItems:32,items:{type:'object',additionalProperties:false,required:['variable','op','evidence'],properties:{topicId:{type:'string'},variable:{type:'string'},op:{enum:['fill','overwrite','clear','append']},value:{},evidence:{type:'string',minLength:1}}}},flags:{type:'object',additionalProperties:false,required:['needsClarification','language'],properties:{needsClarification:{type:'boolean'},language:{type:'string'},retractedIntents:{type:'array',maxItems:3,items:{type:'string'}},affirmationOfPendingConfirmation:{type:'boolean'},escalationRequest:{type:'boolean'}}}}};
 export const synthesisSchema={type:'object',additionalProperties:false,properties:{action:{type:'string'},arguments:{type:'object'},reply:{type:'string'}},oneOf:[{required:['action']},{required:['reply']}]};

@@ -22,7 +22,15 @@ export function validateSchemaSubset(schema:any,depth=0):void {
 export function ungroundedValues(values:any,texts:string[],isoDates:string[]=[]):string[] {
   const blob=texts.join('\n').toLowerCase();
   const alnumBlob=blob.replace(/[^a-z0-9]/g,'');
-  const numbers=new Set((blob.match(/-?\d+(?:\.\d+)?/g)??[]).map(Number));
+  // Number evidence must be standalone: ISO datetimes, clock times, and
+  // record IDs donate digit runs ("000" in timestamps coerces to 0) that
+  // would otherwise ground any invented amount (observed live 2026-11-05:
+  // amount 0 dispatched on timestamp evidence, orphaning $0 rows; same
+  // hole grounded a repair-spiraled 15 from a clock time). Strip temporal
+  // shapes and thousands separators, then accept only numbers that are
+  // not embedded in longer alphanumerics.
+  const temporalScrubbed=blob.replace(/\d{4}-\d{2}-\d{2}t\d{2}:\d{2}:\d{2}(\.\d+)?(\+\d+|z)?/g,' ').replace(/\b\d{4}-\d{2}-\d{2}\b/g,' ').replace(/\b\d{1,2}:\d{2}(:\d{2})?(\.\d+)?\b/g,' ').replace(/(\d),(\d)/g,'$1$2');
+  const numbers=new Set([...temporalScrubbed.matchAll(/(?:^|[^a-z0-9_.-])(-?\d+(?:\.\d+)?)(?![a-z0-9_])/g)].map(m=>Number(m[1])));
   const bad=new Set<string>();
   const wordHit=(w:string)=>blob.includes(w)||blob.includes(w+'s')||(w.endsWith('s')&&blob.includes(w.slice(0,-1)))||alnumBlob.includes(w.replace(/[^a-z0-9]/g,''));
   const scalarGrounded=(value:any):boolean=>{

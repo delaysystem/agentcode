@@ -122,7 +122,7 @@ test('account exhaustion matches mapped and raw 4006 shapes only', () => {
 
 test('availability class covers provider-side failures, never verdicts or budgets', () => {
   for (const code of [
-    'PROVIDER_TIMEOUT', 'PROVIDER_RATE_LIMIT', 'WORKERS_AI_ERROR_4006', 'WORKERS_AI_HTTP_429',
+    'PROVIDER_TIMEOUT', 'PRIMARY_TAIL_TIMEOUT', 'PROVIDER_RATE_LIMIT', 'WORKERS_AI_ERROR_4006', 'WORKERS_AI_HTTP_429',
     'WORKERS_AI_CALL_FAILED_TIMEOUT', 'WORKERS_AI_JSON_SCHEMA_REJECTED', 'WORKERS_AI_MODEL_REJECTED',
     'GOOGLE_HTTP_429', 'GOOGLE_HTTP_400', 'GOOGLE_TIMEOUT', 'GOOGLE_GATEWAY_NETWORK_ERROR',
     'GOOGLE_RESPONSE_MISSING', 'GOOGLE_GENERATION_INCOMPLETE_MAX_TOKENS',
@@ -347,6 +347,31 @@ test('spent turn budget skips rungs without starting attempts', async () => {
     { rung: 'L2', skipped: true, skipReason: 'no-delegates' },
   ]);
   expect(ladderMetricsSnapshot().budgetSkips).toBeGreaterThan(0);
+});
+
+test('a slow primary falls through to L1 on the tail budget, not the turn budget', async () => {
+  const primary: any = { ...fakeProvider(), call: () => new Promise((resolve) => setTimeout(() => resolve({ reply: 'slow' }), 1500)) };
+  const l1 = fakeProvider({ value: { reply: 'fast' } });
+  const { ladder } = ladderOf(primary, [l1], [], { FALLBACK_PRIMARY_TAIL_MS: '1000' });
+  ladder.setLadderContext({ deadline: () => Date.now() + 60_000 });
+  const started = Date.now();
+  await expect(ladder.call('infer', {}, 1, 0)).resolves.toEqual({ reply: 'fast' });
+  // The 1500ms primary never gets to win: the 1000ms tail cap moves on.
+  expect(Date.now() - started).toBeLessThan(5000);
+  expect(ladder.lastLadderTrace).toMatchObject([
+    { rung: 'primary', ok: false, errorCode: 'PRIMARY_TAIL_TIMEOUT' },
+    { rung: 'L1', ok: true },
+  ]);
+});
+
+test('a primary inside the tail budget wins without fallthrough', async () => {
+  const primary = fakeProvider({ value: { reply: 'quick' } });
+  const l1 = fakeProvider({ value: { reply: 'unused' } });
+  const { ladder } = ladderOf(primary, [l1], [], { FALLBACK_PRIMARY_TAIL_MS: '30' });
+  ladder.setLadderContext({ deadline: () => Date.now() + 60_000 });
+  await expect(ladder.call('infer', {}, 1, 0)).resolves.toEqual({ reply: 'quick' });
+  expect(l1.calls).toHaveLength(0);
+  expect(ladder.lastLadderTrace).toMatchObject([{ rung: 'primary', ok: true }]);
 });
 
 test('a hung rung races the remaining budget instead of multiplying timeouts', async () => {

@@ -35,7 +35,7 @@ function missingVerbatimValues(text:string,requirements:VerbatimMergeRequirement
 export function maxToolRounds(policy:any):number {const v=policy?.budgets?.maxToolRounds;return Math.min(3,Number.isInteger(v)?v:3);}
 function appendVerbatimValues(text:string,requirements:VerbatimMergeRequirement[]) {return text.trimEnd()+'\n'+requirements.filter(requirement=>requirement.visibility==='natural').map(requirement=>requirement.value).join('\n');}
 const internalMergeDisclosure=/\b(?:raw|database|observations?|serialized|json|variables?|merge fields?|templates?|providers?|queries?)\b/i;
-import { buildAgentforceInput, actionFunction, expandRecordInfos, normalizeDateArguments, userInputFunction, suppliedAgentforceProfile } from './agentforce-input.ts';
+import { buildAgentforceInput, actionFunction, expandRecordInfos, normalizeDateArguments, normalizeNumericArguments, userInputFunction, suppliedAgentforceProfile } from './agentforce-input.ts';
 
 const ajv=new Ajv({strict:false,allErrors:true});
 const inferValid=ajv.compile(inferenceSchema),synthesisValid=ajv.compile(synthesisSchema),planValid=ajv.compile(planSchema),fusedValid=ajv.compile(fusedSchema);
@@ -105,7 +105,7 @@ export function modelRetryDelayMs(code:string,attempt:number,rand:()=>number=Mat
     ||/^GROQ_HTTP_(408|5\d\d)$/.test(code)
     ||code==='GROQ_TIMEOUT'||code==='GROQ_GATEWAY_NETWORK_ERROR'||code==='GROQ_RESPONSE_MISSING'
     ||code.startsWith('GROQ_GENERATION_INCOMPLETE_')
-    ||code==='PROVIDER_TIMEOUT'
+    ||code==='PROVIDER_TIMEOUT'||code==='PRIMARY_TAIL_TIMEOUT'
     ||code==='REASONING_SCHEMA_INVALID'||code==='REASONING_JSON_INVALID'
     ||/^WORKERS_AI_HTTP_(400|408|5\d\d)$/.test(code)
     ||code.startsWith('WORKERS_AI_CALL_FAILED_')||code.startsWith('WORKERS_AI_ERROR_')
@@ -857,7 +857,12 @@ export class Runtime {
       const call=await this.toolProxy().invokeAgentToolCall({teamId:s.tenant,orgId:s.sfOrg},{action:a.id,target:a.target,arguments:args,idempotencyKey:hash([s.id,this.retryTurnId??s.turn,a.id,args]),apiVersion:this.bundle.policy.salesforceApiVersion,...(s.sfChannelId?{channelId:s.sfChannelId}:{})});
       assert(call.status>=200&&call.status<300,'REAL_ACTION_UPSTREAM_HTTP_'+call.status);
       await validateOutputs(a,call.outputs,this.cel,s.allowExtraOutputKeys===true);
-      return {provenance:'live',status:'SUCCESS',outputs:call.outputs};
+      // Searcher per-leg split rides to the invocation record (ops only;
+      // validated numbers, absent on older searchers).
+      const dt=call.timings as Record<string,unknown>|undefined;
+      const num=(v:unknown)=>typeof v==='number'&&Number.isFinite(v)&&v>=0?v:undefined;
+      const split=dt&&typeof dt==='object'?{orgMs:num(dt.orgMs),lookupMs:num(dt.lookupMs),describeMs:num(dt.describeMs),sfInvokeMs:num(dt.invokeMs),describeHits:num(dt.describeHits)}:undefined;
+      return {provenance:'live',status:'SUCCESS',outputs:call.outputs,...(split?{dispatchTimings:split}:{})};
     }
     throw new Error('LIVE_ACTION_ADAPTER_NOT_FOUND:'+a.target);
   }
@@ -901,6 +906,7 @@ export class Runtime {
     // Equivalent date spellings share one truth: normalize DATE params to
     // yyyy-MM-dd before the intent key, so retries in another spelling dedupe.
     args=normalizeDateArguments(schema,args,turnClock(this.clock||this.started,s.timeZone??'UTC'));
+    args=normalizeNumericArguments(schema,args);
     const key=hash([s.id,this.retryTurnId??s.turn,a.id,args]);
     const dateEvidence=this.dateEvidence(a,args,s);
     assert(await schemaMatches(schema,args,async(pattern,value)=>(await this.eval('variables.formatValue.matches('+JSON.stringify(pattern)+')',{...s,variables:{formatValue:value}})).celOutcome==='TRUE'),'ACTION_ARGUMENT_SCHEMA_INVALID');
@@ -936,8 +942,14 @@ export class Runtime {
     assert(!s.handoff,'HANDOFF_PAUSED');
     // Needle activation-only dispatch disabled.
 //     const result=s.integrations?.needle==='activate' && !a.target.startsWith('prompt://')?{status:'SUCCESS',outputs:await this.dependencyOutput(s,'action',a.id,a.target,args,outputSchema(a),operation),mode:'activation-only',provenance:'provided',verbatimMergeRequirements:[]}:await this.result(a,args,s,operation),verbatimMergeRequirements=result.verbatimMergeRequirements??[],setBindingsApplied:any[]=[];
+    const tInvoke=Date.now();
     const result=await this.result(a,args,s,operation),verbatimMergeRequirements=result.verbatimMergeRequirements??[],setBindingsApplied:any[]=[];
+    const invokeMs=Date.now()-tInvoke;
     delete result.verbatimMergeRequirements;
+    // Hoist the searcher split out of the result payload onto the invocation
+    // (ops attribution, never outputs).
+    const dispatchTimings=(result as {dispatchTimings?:unknown}).dispatchTimings;
+    delete (result as {dispatchTimings?:unknown}).dispatchTimings;
     // Needle disabled: if(s.integrations?.needle==='activate' && !a.target.startsWith('prompt://'))s.activationOutputsProvided=true;
     if(result.status==='SUCCESS') {
       const pendingWrites:any[]=[];
@@ -951,7 +963,7 @@ export class Runtime {
       }
       for(const {name,value} of pendingWrites)this.write(s,name,value,a.id,setBindingsApplied);
     }
-    const invocation={action:a.id,celRule:a.gate,celOutcome:gate.celOutcome,preDispatchGateRecheck:gate.celOutcome,workerChecks:gate.workerChecks,dispatched:true,function:a.target,arguments:args,...(dateEvidence?{dateEvidence}:{}),idempotencyKey:key,result,setBindingsApplied,...(verbatimMergeRequirements.length?{verbatimMergeRequirements}:{})};
+    const invocation={action:a.id,celRule:a.gate,celOutcome:gate.celOutcome,preDispatchGateRecheck:gate.celOutcome,workerChecks:gate.workerChecks,dispatched:true,function:a.target,arguments:args,...(dateEvidence?{dateEvidence}:{}),idempotencyKey:key,result,setBindingsApplied,...(verbatimMergeRequirements.length?{verbatimMergeRequirements}:{}),invokeMs,...(dispatchTimings?{dispatchTimings}:{})};
     if(a.class==='A' || (s.pending?.action===a.id && s.confirmed)) {
       s.pending=null;s.confirmed=false;
       if(this.bundle.policy.variables.pending_confirmation)this.write(s,'pending_confirmation',null,'worker',setBindingsApplied);
@@ -1128,6 +1140,7 @@ export class Runtime {
     let args=this.arguments(a,s,model);
     const schema=actionFunction(this.bundle,a.id).parameters;
     args=normalizeDateArguments(schema,args,turnClock(this.clock||this.started,s.timeZone??'UTC'));
+    args=normalizeNumericArguments(schema,args);
     this.dateEvidence(a,args,s);
     assert(await schemaMatches(schema,args,async(pattern,value)=>(await this.eval('variables.formatValue.matches('+JSON.stringify(pattern)+')',{...s,variables:{formatValue:value}})).celOutcome==='TRUE'),'ACTION_ARGUMENT_SCHEMA_INVALID');
     {
@@ -1347,7 +1360,7 @@ export class Runtime {
             assert(await schemaMatches(actionFunction(this.bundle,action.id).parameters,message.entry.inputs??{},async(pattern,value)=>(await this.eval('variables.formatValue.matches('+JSON.stringify(pattern)+')',{...s,variables:{formatValue:value}})).celOutcome==='TRUE'),'ENTRY_INPUT_SCHEMA_INVALID');
             turn.phases.phase4_action_gating=gating;
             const invocation=await this.dispatch(s,owner,action,message.entry.inputs??{});
-            turn.phases.phase5_execution_synthesis={executed:true,synthesisMode:'LLM',toolRounds:[{round:1,selectedAction:action.id,argumentsBuiltBy:'worker-from-state',arguments:invocation.arguments,preDispatchGateRecheck:invocation.preDispatchGateRecheck,idempotencyKey:invocation.idempotencyKey,invocation:{function:action.target,result:invocation.result},setBindingsApplied:invocation.setBindingsApplied}],workerStateWrites:[]};
+            turn.phases.phase5_execution_synthesis={executed:true,synthesisMode:'LLM',toolRounds:[{round:1,selectedAction:action.id,argumentsBuiltBy:'worker-from-state',arguments:invocation.arguments,preDispatchGateRecheck:invocation.preDispatchGateRecheck,idempotencyKey:invocation.idempotencyKey,invocation:{function:action.target,result:invocation.result,invokeMs:invocation.invokeMs,dispatchTimings:invocation.dispatchTimings},setBindingsApplied:invocation.setBindingsApplied}],workerStateWrites:[]};
             let text=invocation.result.status==='LOGGED'?invocation.result.message:Object.values(invocation.result.outputs).map(String).join('\n');
             const requirements=invocation.verbatimMergeRequirements?.length?invocation.verbatimMergeRequirements:this.retryMergeRequirements(s);
             if(invocation.result.status==='SUCCESS'&&missingVerbatimValues(text,requirements).length) {
@@ -1695,7 +1708,7 @@ export class Runtime {
       const invocation=await this.dispatch(s,owner,a,reply.arguments??{});
       const stubUsed=invocation.result.mockStubUsed===true;
       if(s.inputForm?.functionName===a.id)delete s.inputForm;
-      p5.toolRounds.push({round:round+1,selectedAction:a.id,argumentsBuiltBy:'worker-from-state',arguments:invocation.arguments,preDispatchGateRecheck:invocation.preDispatchGateRecheck,idempotencyKey:invocation.idempotencyKey,invocation:{function:a.target,result:invocation.result},setBindingsApplied:invocation.setBindingsApplied,...(stubUsed?{mockStubUsed:true}:{})});
+      p5.toolRounds.push({round:round+1,selectedAction:a.id,argumentsBuiltBy:'worker-from-state',arguments:invocation.arguments,preDispatchGateRecheck:invocation.preDispatchGateRecheck,idempotencyKey:invocation.idempotencyKey,invocation:{function:a.target,result:invocation.result,invokeMs:invocation.invokeMs,dispatchTimings:invocation.dispatchTimings},setBindingsApplied:invocation.setBindingsApplied,...(stubUsed?{mockStubUsed:true}:{})});
       if(invocation.result.status==='LOGGED'){
         turn.turnOutput={conversationalText:invocation.result.message+'\nNo action output was generated.',conversationalTextGenerator:'console-action',conversationalTextProvenance:'mock'};break;
       }

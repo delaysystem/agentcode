@@ -18,7 +18,13 @@ import { assertOrgId, stableJson } from '../cli/sf-auth-sign.ts';
 import { HttpError, httpError, type GatewayEnv, type PanelIdentity } from './gateway-env.ts';
 import type { CreateSessionInput, GatewaySession } from './gateway-core.ts';
 import { reportSpoofMismatch } from './spoof-mismatch-ingest.ts';
+import { checkConversationUsage, resolveTeamAi, type OvercapAction } from './team-usage.ts';
 import { encodeSpoofVerdicts, parseSuppliedLinked, verifyTurnContext } from './turn-context.ts';
+
+/** Visitor-facing copy for quota denials. No internals: the team learns the
+ * remedy (upgrade / add key / contact support) from the Panel/SF UI. */
+export const OVER_CAP_REPLY = 'Thanks for your message — we have reached our conversation limit for now. Please try again later.';
+export const KEY_REQUIRED_REPLY = 'Thanks for your message — the assistant is unavailable right now. Please try again later.';
 
 /** Caller id the proxy signs proxy->agentcode RPC with. Distinct from the
  * SF_BROKER caller id so per-org keys and envelopes never cross services. */
@@ -72,11 +78,17 @@ export interface ProxyAgentTurn {
 export interface ProxyTurnResult {
   reply: string;
   handoff: boolean;
+  /** Over-cap agentforce release: the proxy parks silently without submit
+   * and native Agentforce routing proceeds. Absent unless released. */
+  released?: boolean;
   // Attribution breakdown (proxy passes all four to client timings):
   // modelMs sums modelCall durations (model + its input/output guard
   // scans), llmCalls counts them, toolRounds counts dispatched actions.
-  // agentMs - modelMs ~= dispatch + session D1 + trust gates.
-  spans: { agentMs: number; modelMs: number; llmCalls: number; toolRounds: number; provider?: string; model?: string };
+  // layaMs/trustMs carry the trust-gate wall maxima, invokeMs the summed
+  // SF-side tool invoke durations, sf* the searcher per-leg split, and the
+  // phase spans decompose agentMs (batch+session D1, verify/create split,
+  // runMessage, idempotency write).
+  spans: { agentMs: number; modelMs: number; llmCalls: number; toolRounds: number; provider?: string; model?: string; layaMs?: number; trustMs?: number; invokeMs?: number; sfOrgMs?: number; sfLookupMs?: number; sfDescribeMs?: number; sfInvokeMs?: number; sfDescribeHits?: number; batchMs?: number; sessMs?: number; verifyMs?: number | null; createMs?: number | null; runMs?: number; idemMs?: number };
   /** Gateway session id backing this conversation (created on first turn).
    * The proxy drops unknown fields; this is for step-4/tests/operators. */
   sessionId: string;
@@ -272,7 +284,7 @@ export function wireToProxyInput(scope: unknown, turn: unknown): ProxyTurnInput 
  * so a successful turn that reports a handoff escalated on THIS turn. */
 export function shapeProxyTurnResult(
   view: { sessionStatus?: unknown; turn?: { turnOutput?: Record<string, unknown> | null; failure?: unknown; phases?: Record<string, any> } | null },
-  meta: { agentMs: number; sessionId: string },
+  meta: { agentMs: number; sessionId: string; phases?: { batchMs: number; sessMs: number; verifyMs: number | null; createMs: number | null; runMs: number; idemMs: number } },
 ): ProxyTurnResult {
   const output = view?.turn?.turnOutput ?? {};
   const reply = typeof output.conversationalText === 'string' ? output.conversationalText : '';
@@ -292,9 +304,47 @@ export function shapeProxyTurnResult(
   const last = calls.length ? calls[calls.length - 1] : undefined;
   const rungString = (v: unknown) => typeof v === 'string' && v.length > 0 && v.length <= 96 && /^[A-Za-z0-9_.:@/-]+$/.test(v) ? v : undefined;
   const rung = { provider: rungString(last?.provider), model: rungString(last?.model) };
+  // Trust-gate wall cost: moderate + LAYA race pre-turn (max wins the wall),
+  // output scans run serially post-model. Max per family; ops only.
+  const metrics = Array.isArray((view as { turn?: { integrationMetrics?: unknown } })?.turn?.integrationMetrics)
+    ? (view as { turn: { integrationMetrics: Array<{ operation?: unknown; durationMs?: unknown }> } }).turn.integrationMetrics : [];
+  const metricMax = (match: (op: string) => boolean) => {
+    let best = -1;
+    for (const m of metrics) {
+      if (typeof m?.operation !== 'string' || !match(m.operation)) continue;
+      if (typeof m?.durationMs !== 'number') continue;
+      if (m.durationMs > best) best = m.durationMs;
+    }
+    return best;
+  };
+  const layaMs = metricMax((op) => op === 'LAYA');
+  const trustMs = metricMax((op) => op.startsWith('TRUST'));
+  // Tool wall cost: sum of per-invocation SF-side invoke durations.
+  const invokeMs = (Array.isArray(rounds) ? rounds : []).reduce((n, r) => {
+    const ms = (r as { invocation?: { invokeMs?: unknown } })?.invocation?.invokeMs;
+    return n + (typeof ms === 'number' ? ms : 0);
+  }, 0);
+  const invokeSeen = (Array.isArray(rounds) ? rounds : []).some((r) =>
+    typeof (r as { invocation?: { invokeMs?: unknown } })?.invocation?.invokeMs === 'number');
+  // Searcher per-leg split: summed across rounds when the searcher reports.
+  const splitSum = (key: string) => (Array.isArray(rounds) ? rounds : []).reduce((n, r) => {
+    const ms = (r as { invocation?: { dispatchTimings?: Record<string, unknown> } })?.invocation?.dispatchTimings?.[key];
+    return n + (typeof ms === 'number' ? ms : 0);
+  }, 0);
+  const splitSeen = (Array.isArray(rounds) ? rounds : []).some((r) => {
+    const dt = (r as { invocation?: { dispatchTimings?: unknown } })?.invocation?.dispatchTimings;
+    return !!dt && typeof dt === 'object';
+  });
+  const sfSplit = splitSeen
+    ? { sfOrgMs: splitSum('orgMs'), sfLookupMs: splitSum('lookupMs'), sfDescribeMs: splitSum('describeMs'), sfInvokeMs: splitSum('sfInvokeMs'), sfDescribeHits: splitSum('describeHits') }
+    : {};
   const spans = {
     agentMs: meta.agentMs, modelMs, llmCalls: calls.length, toolRounds: Array.isArray(rounds) ? rounds.length : 0,
     ...(rung.provider ? { provider: rung.provider } : {}), ...(rung.model ? { model: rung.model } : {}),
+    ...(meta.phases ? { ...meta.phases } : {}),
+    ...(layaMs >= 0 ? { layaMs } : {}), ...(trustMs >= 0 ? { trustMs } : {}),
+    ...(invokeSeen ? { invokeMs } : {}),
+    ...sfSplit,
   };
   return { reply, handoff, spans, sessionId: meta.sessionId, failure, action, target };
 }
@@ -315,8 +365,15 @@ export async function proxyTurn(
   const input = parseProxyTurnInput(raw);
   const started = Date.now();
   const channelKey = pinChannelKey(input.channel);
+  // Phase sub-spans (ops telemetry only, same agent_turn_spans line below):
+  // batchMs = idempotency+pin read, sessMs = session resume-or-create,
+  // verifyMs/createMs = create-path split (null on pinned turns),
+  // runMs = runMessage across attempts, idemMs = idempotency write.
+  const spans: { batchMs: number; sessMs: number; verifyMs: number | null; createMs: number | null; runMs: number; idemMs: number } =
+    { batchMs: 0, sessMs: 0, verifyMs: null, createMs: null, runMs: 0, idemMs: 0 };
   // One D1 round trip for both independent per-turn reads (idempotency +
   // session pin) instead of two sequential queries; same rows either way.
+  const tBatch = Date.now();
   const [priorRes, pinRes] = await env.STATE.batch([
     env.STATE.prepare(
       'SELECT payload_hash, response FROM gateway_idempotency WHERE tenant = ? AND idem_key = ? AND endpoint = ?',
@@ -325,6 +382,7 @@ export async function proxyTurn(
       'SELECT gateway_session_id FROM gateway_conversations WHERE tenant = ? AND channel_id = ? AND subject = ?',
     ).bind(identity.teamId, channelKey, input.conversationId),
   ]);
+  spans.batchMs = Date.now() - tBatch;
   const prior = (priorRes.results[0] ?? null) as { payload_hash: string; response: string } | null;
   if (prior) {
     if (prior.payload_hash !== idemPayload(input)) throw httpError(400, 'IDEMPOTENCY_CONTENT_MISMATCH');
@@ -341,10 +399,12 @@ export async function proxyTurn(
     // recreate paths create too): live Salesforce truth overrides the
     // client-supplied map, so spoofed or stale identifiers never initialize
     // an agent. Keys the schema does not declare are dropped at create.
+    const tCreate = Date.now();
     const verified = await verifyTurnContext(env, {
       teamId: identity.teamId, orgId: input.org,
       channelId: input.channel, conversationId: input.conversationId,
     }, input.linked);
+    spans.verifyMs = (spans.verifyMs ?? 0) + (Date.now() - tCreate);
     const mismatched = Object.entries(verified.matched).filter(([, ok]) => !ok).map(([key]) => key);
     console.log(JSON.stringify({
       event: 'turn_context_verified', verified: verified.verified.length,
@@ -373,10 +433,13 @@ export async function proxyTurn(
         verifiedCount: verified.verified.length,
       });
     }
-    return deps.getGatewaySession(env, identity, created.id) as Promise<GatewaySession>;
+    const createdSession = await deps.getGatewaySession(env, identity, created.id) as GatewaySession;
+    spans.createMs = (spans.createMs ?? 0) + (Date.now() - tCreate);
+    return createdSession;
   };
   let session: GatewaySession | null = null;
   let pinned = false;
+  const tSess = Date.now();
   if (pin) {
     pinned = true;
     try {
@@ -386,11 +449,38 @@ export async function proxyTurn(
     }
   }
   if (!session) {
+    // Usage gate: unpinned means a NEW conversation (pinned turns resume and
+    // are never recounted — caps count starts, messages are unlimited). The
+    // Panel check is atomic and idempotent, so recreate paths and retries
+    // cannot double-count. Denials return here, before any session exists.
+    const usage = await checkConversationUsage(env, identity.teamId, input.conversationId);
+    if (!usage.allowed) {
+      try {
+        console.log(JSON.stringify({
+          event: 'conversation_denied', teamId: identity.teamId, channel: input.channel,
+          reason: usage.reason, action: usage.overcapAction, failOpen: usage.failOpen,
+        }));
+      } catch { /* denial telemetry never fails the turn */ }
+      return denyOverCap(input, usage.reason, usage.overcapAction, Date.now() - started);
+    }
     session = await createPinned();
     pinned = false;
   }
+  spans.sessMs = Date.now() - tSess;
+  // Pinned-turn key gate: a free team that deletes its key mid-session must
+  // not silently burn platform inference. Shaped (not thrown) so the proxy
+  // serves it without alarm retries, like every other denial.
+  const teamAi = await resolveTeamAi(env, identity.teamId).catch(() => null);
+  if (teamAi?.mode === 'byok-required') {
+    return {
+      reply: KEY_REQUIRED_REPLY, handoff: false,
+      spans: { agentMs: Date.now() - started, modelMs: 0, llmCalls: 0, toolRounds: 0 },
+      sessionId: session.id, failure: 'TEAM_KEY_REQUIRED', action: null, target: null,
+    };
+  }
   const message = { ...(input.messageId ? { id: input.messageId } : {}), text: input.message };
   let view;
+  const tRun = Date.now();
   try {
     view = await deps.runMessage(env, identity, session, message);
   } catch (e) {
@@ -399,22 +489,73 @@ export async function proxyTurn(
     session = await createPinned();
     view = await deps.runMessage(env, identity, session, message);
   }
-  const result = shapeProxyTurnResult(view, { agentMs: Date.now() - started, sessionId: session.id });
-  // One compact span line per turn (ops + durations only, no PII): attributes
-  // agent latency (model vs session overhead) for the 15s-reply budget.
-  try {
-    const calls = ((view as { turn?: { modelCalls?: unknown } })?.turn?.modelCalls ?? []) as Array<{ operation?: unknown; durationMs?: unknown; status?: unknown; provider?: unknown }>;
-    console.log(JSON.stringify({
-      event: 'agent_turn_spans', agentMs: Date.now() - started, turnMs: (view as { turn?: { durationMs?: unknown } })?.turn?.durationMs ?? null,
-      modelMs: calls.reduce((n, c) => n + (typeof c?.durationMs === 'number' ? c.durationMs : 0), 0),
-      calls: calls.map((c) => `${String(c?.operation)}:${typeof c?.durationMs === 'number' ? Math.round(c.durationMs) : '?'}${c?.status === 'FAILURE' ? '!' : ''}`).join(','),
-      handoff: result.handoff, provider: result.spans.provider ?? null, model: result.spans.model ?? null,
-    }));
-  } catch { /* span logging never fails the turn */ }
+  spans.runMs = Date.now() - tRun;
+  const result = shapeProxyTurnResult(view, { agentMs: Date.now() - started, sessionId: session.id, phases: spans });
+  const tIdem = Date.now();
   await env.STATE.prepare(
     'INSERT OR IGNORE INTO gateway_idempotency(tenant, idem_key, endpoint, payload_hash, status, response, created) VALUES(?,?,?,?,?,?,?)',
   ).bind(identity.teamId, idemKey(input.requestKey), PROXY_TURN_IDEMPOTENCY_ENDPOINT, idemPayload(input), 200, JSON.stringify(result), Date.now()).run();
+  spans.idemMs = Date.now() - tIdem;
+  // The stored idempotency row keeps idemMs 0 (shaped before the write);
+  // the live response carries the measured value.
+  result.spans.idemMs = spans.idemMs;
+  // One compact span line per turn (ops + durations only, no PII): attributes
+  // agent latency (model vs session overhead) for the 15s-reply budget.
+  // agentMs keeps its exact original meaning (through runMessage, excluding
+  // the idempotency write); the phase sub-spans decompose it + the write.
+  try {
+    const calls = ((view as { turn?: { modelCalls?: unknown } })?.turn?.modelCalls ?? []) as Array<{ operation?: unknown; durationMs?: unknown; status?: unknown; provider?: unknown }>;
+    console.log(JSON.stringify({
+      event: 'agent_turn_spans', agentMs: result.spans.agentMs, turnMs: (view as { turn?: { durationMs?: unknown } })?.turn?.durationMs ?? null,
+      modelMs: calls.reduce((n, c) => n + (typeof c?.durationMs === 'number' ? c.durationMs : 0), 0),
+      calls: calls.map((c) => `${String(c?.operation)}:${typeof c?.durationMs === 'number' ? Math.round(c.durationMs) : '?'}${c?.status === 'FAILURE' ? '!' : ''}`).join(','),
+      handoff: result.handoff, provider: result.spans.provider ?? null, model: result.spans.model ?? null,
+      batchMs: spans.batchMs, sessMs: spans.sessMs, verifyMs: spans.verifyMs, createMs: spans.createMs, runMs: spans.runMs, idemMs: spans.idemMs,
+      toolRounds: result.spans.toolRounds, invokeMs: result.spans.invokeMs ?? null,
+      sfOrgMs: result.spans.sfOrgMs ?? null, sfLookupMs: result.spans.sfLookupMs ?? null,
+      sfDescribeMs: result.spans.sfDescribeMs ?? null, sfInvokeMs: result.spans.sfInvokeMs ?? null,
+      layaMs: result.spans.layaMs ?? null, trustMs: result.spans.trustMs ?? null,
+    }));
+  } catch { /* span logging never fails the turn */ }
   return result;
+}
+
+/* ------------------------------------------------------- usage denials */
+
+/** Shapes a quota denial into a turn result. Nothing here throws: denials
+ * are final outcomes, not errors, so the proxy serves them without alarm
+ * retries. Suspended teams and missing free-tier keys get a graceful
+ * unavailable reply (the team learns the remedy in Panel/SF settings);
+ * over-cap executes the team's chosen action. Denials write no idempotency
+ * row: re-derivation is cheap and stays correct when the team upgrades. */
+export function denyOverCap(
+  input: ProxyTurnInput,
+  reason: 'suspended' | 'needs_key' | 'over_cap' | null,
+  action: OvercapAction,
+  agentMs: number,
+): ProxyTurnResult {
+  void input;
+  const spans = {
+    agentMs, modelMs: 0, llmCalls: 0, toolRounds: 0,
+    batchMs: 0, sessMs: 0, verifyMs: null, createMs: null, runMs: 0, idemMs: 0,
+  };
+  if (reason === 'suspended' || reason === 'needs_key') {
+    return { reply: KEY_REQUIRED_REPLY, handoff: false, spans, sessionId: '', failure: reason === 'suspended' ? 'ACCOUNT_SUSPENDED' : 'TEAM_KEY_REQUIRED', action: null, target: null };
+  }
+  if (action === 'human') {
+    // Handoff result reuses the proxy's handoff branch: the bot parks and
+    // the conversation stays live for humans. No LAYA escalate write runs
+    // (there is no session to stamp); queue assignment follows the
+    // subscriber's existing queue monitoring.
+    return { reply: '', handoff: true, spans, sessionId: '', failure: 'OVER_CAP_HUMAN', action: null, target: null };
+  }
+  if (action === 'agentforce') {
+    // Release: the proxy parks silently without submit and native
+    // Agentforce routing proceeds. Requires an Agentforce-routed channel;
+    // on bot-owned channels the visitor simply gets no reply.
+    return { reply: '', handoff: false, released: true, spans, sessionId: '', failure: 'OVER_CAP_RELEASED', action: null, target: null };
+  }
+  return { reply: OVER_CAP_REPLY, handoff: false, spans, sessionId: '', failure: 'OVER_CAP_LIMIT', action: null, target: null };
 }
 
 /* ------------------------------------------------------- RPC service method */

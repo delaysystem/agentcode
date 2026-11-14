@@ -120,6 +120,7 @@ test('quota exhaustion never retries at any attempt', () => {
   // Neighboring codes keep their existing behavior.
   expect(modelRetryDelayMs('WORKERS_AI_ERROR_3006', 0, () => 0)).not.toBeNull();
   expect(modelRetryDelayMs('PROVIDER_RATE_LIMIT', 0, () => 0)).not.toBeNull();
+  expect(modelRetryDelayMs('PRIMARY_TAIL_TIMEOUT', 0, () => 0)).not.toBeNull();
 });
 
 test('model call fails fast on quota exhaustion after a single attempt', async () => {

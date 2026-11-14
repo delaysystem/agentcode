@@ -48,6 +48,19 @@ test('exact synthetic echo restores to the original (control)', async () => {
   expect(restored.reply).toBe('(membership number Andy Young)');
 });
 
+test('bare substitute fragment (model-stripped prefix) restores to the original', async () => {
+  // Observed live (prod 2026-11-05): model receives "Person <hex>" but
+  // emits the bare hex into ID-shaped args (customerMembershipNumber);
+  // restore() matched only the full synthetic, so grounding rejected the
+  // arg as ACTION_ARGUMENT_UNGROUNDED and the turn failed.
+  const s = session({ trustFastNer: false });
+  const { pipe, synthetic } = await mintPerson(s);
+  const bareId = synthetic.replace(/^Person /, '');
+  expect(bareId).toMatch(/^[0-9a-f]{16}$/);
+  const restored: any = pipe.restore(s, { customerMembershipNumber: bareId });
+  expect(restored.customerMembershipNumber).toBe('Andy Young');
+});
+
 test('partial-overlap NER span must not chain a substitute over a synthetic', async () => {
   const s = session({ trustFastNer: false });
   const { synthetic } = await mintPerson(s);

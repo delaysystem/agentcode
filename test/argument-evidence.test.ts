@@ -11,6 +11,22 @@ test('pure: invented numbers and identifiers are ungrounded', () => {
   expect(ungroundedValues({ amount: 50, contactid: '003g500000RnDPdAAN' }, ['issue resort credits'])).toEqual(['amount', 'contactid']);
 });
 
+test('pure: digit runs inside timestamps and record IDs do not ground numbers', () => {
+  // Observed live 2026-11-05: amount 0 dispatched on timestamp evidence
+  // ("000" coerces to 0), orphaning $0 rows; same hole grounded the
+  // repair-spiraled amount 15 from a clock time.
+  const stampy = ['2026-11-05T03:34:03.000+0000', 'contact 003Ru000017b4rLIAQ', '21:15:14'];
+  expect(ungroundedValues({ amount: 0 }, stampy)).toEqual(['amount']);
+  expect(ungroundedValues({ amount: 15 }, stampy)).toEqual(['amount']);
+  expect(ungroundedValues({ amount: 3 }, stampy)).toEqual(['amount']);
+  expect(ungroundedValues({ amount: 2026 }, stampy)).toEqual(['amount']);
+  // Standalone numbers still ground: utterances, prior-result amounts, $ forms.
+  expect(ungroundedValues({ amount: 0 }, ['set amount 0'])).toEqual([]);
+  expect(ungroundedValues({ amount: 37 }, ['issue $37 credit'])).toEqual([]);
+  expect(ungroundedValues({ amount: 37 }, ['{"Amount__c": 37}'])).toEqual([]);
+  expect(ungroundedValues({ amount: 1000 }, ['issue 1,000 credits'])).toEqual([]);
+});
+
 test('pure: values traceable to text are grounded', () => {
   expect(ungroundedValues({ amount: 500 }, ['issue a 500 resort credit'])).toEqual([]);
   expect(ungroundedValues({ amount: 19.99 }, ['credit of 19.99'])).toEqual([]);

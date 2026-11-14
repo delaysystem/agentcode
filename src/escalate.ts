@@ -253,9 +253,23 @@ async function fieldSurface(connection: ResolvedConnection, version: string, org
   return ns;
 }
 
+/** Isolate API-version cache: Salesforce releases 3x/year, so re-discovering
+ * per session-create (~200ms SF round trip) is pure waste. Keyed by
+ * instance URL (same pod = same releases); 24h TTL; failures never cached
+ * (the throw below skips the store, so the next call retries live). */
+const API_VERSION_CACHE_TTL_MS = 24 * 60 * 60 * 1000;
+const API_VERSION_CACHE_CAP = 1000;
+const apiVersionCache = new Map<string, { version: string; expires: number }>();
+/** Test-only reset for the isolate API-version cache. */
+export const resetApiVersionCacheForTests = () => { apiVersionCache.clear(); };
+
 /** API version is resolved live from the instance (newest advertised), never
  * baked in. Exported for the turn-context verifier. */
 export async function discoverApiVersion(connection: ResolvedConnection): Promise<string> {
+  const key = connection.instanceUrl;
+  const now = Date.now();
+  const hit = apiVersionCache.get(key);
+  if (hit && hit.expires > now) return hit.version;
   const response = await sfFetch(connection, '/services/data/');
   if (!response.ok) throw httpError(502, 'SF_VERSION_DISCOVERY_FAILED');
   const body = await response.json().catch(() => null);
@@ -269,7 +283,13 @@ export async function discoverApiVersion(connection: ResolvedConnection): Promis
     if (!best || pair[0] > best[0] || (pair[0] === best[0] && pair[1] > best[1])) best = pair;
   }
   if (!best) throw httpError(502, 'SF_VERSION_DISCOVERY_FAILED');
-  return `v${best[0]}.${best[1]}`;
+  const version = `v${best[0]}.${best[1]}`;
+  if (apiVersionCache.size >= API_VERSION_CACHE_CAP) {
+    const oldest = apiVersionCache.keys().next();
+    if (!oldest.done) apiVersionCache.delete(oldest.value);
+  }
+  apiVersionCache.set(key, { version, expires: now + API_VERSION_CACHE_TTL_MS });
+  return version;
 }
 
 /** Versioned SOQL read with explicit auth mapping. Exported for the

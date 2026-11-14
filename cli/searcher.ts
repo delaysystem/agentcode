@@ -17,7 +17,11 @@ export interface ToolProxyCall {
   channelId?: string;
 }
 
-export interface ToolProxyResult { status: number; outputs: Record<string, unknown> }
+export interface ToolProxyResult {
+  status: number; outputs: Record<string, unknown>;
+  /** Per-leg dispatch timings (ops attribution, absent on older searchers). */
+  timings?: { orgMs?: unknown; lookupMs?: unknown; describeMs?: unknown; invokeMs?: unknown; describeHits?: unknown };
+}
 
 /** Wire shape of the 1action-searcher dispatch entrypoint (trailing signed envelope). */
 export interface SearcherBinding {

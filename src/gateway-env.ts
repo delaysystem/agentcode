@@ -13,6 +13,21 @@ export interface GatewaySecrets {
   PROXY_AGENT_CALLER_KEY_NEXT?: string;
   /** 1action-searcher per-caller master key for the agentcode dispatch RPC identity (secret). */
   SEARCHER_CALLER_KEY?: string;
+  /** Panel billing internal key: shared with the panel worker's
+   * BILLING_INTERNAL_KEY. Authorizes usage check-and-count + team-key reads.
+   * Absent in dev/test: usage gates fail open (loud log), key reads are platform. */
+  BILLING_INTERNAL_KEY?: string;
+  /** Team BYOK override, resolved per turn from Panel (never committed,
+   * never persisted): when set, the ladder builds the team-keyed provider
+   * bare, with no platform fallback rungs. */
+  TEAM_AI_PROVIDER?: string;
+  TEAM_AI_KEY?: string;
+  TEAM_AI_MODEL?: string;
+  TEAM_AI_BASE_URL?: string;
+  /** Serialized custom schema (BYOM) for the schema-driven provider. */
+  TEAM_AI_SCHEMA?: string;
+  /** Team platform-model pin (trial/paid ladder primary override). */
+  TEAM_PLATFORM_MODEL?: string;
   /** S1 spoof-mismatch ingest HMAC key: must equal the panel worker's SPOOF_MISMATCH_INTERNAL_KEY (secret, ≥32 chars). */
   SPOOF_MISMATCH_INTERNAL_KEY?: string;
   /** Google AI Studio key used through the AI Gateway binding (secret). */

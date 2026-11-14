@@ -8,7 +8,7 @@ import { DEFAULT_SNAPSHOT_HANDOFF_RULES, resolveCreateIntegrations } from '../cl
 import { PROXY_CONVERSATION_CHANNEL_PREFIX } from '../src/proxy-turn.ts';
 import {
   ESCALATE_FIELD_HUMAN, ESCALATE_FIELD_QUEUE, ESCALATE_FIELD_REASON,
-  conversationResolveSoql, escalateToHuman, extractHandoffDecision, resetFieldSurfaceCacheForTests,
+  conversationResolveSoql, escalateToHuman, extractHandoffDecision, resetApiVersionCacheForTests, resetFieldSurfaceCacheForTests,
   isConversationGuid, isSalesforceId, maybeEscalateHandoffTurn,
   parseResolveConversationId, parseResolveSession, parseSfAuthSourceOrg,
   sessionResolveSoql,
@@ -84,6 +84,7 @@ afterEach(() => {
   fetchCalls = [];
   fetchQueue = [];
   resetFieldSurfaceCacheForTests();
+  resetApiVersionCacheForTests();
 });
 function stubFetch() {
   globalThis.fetch = (async (url: unknown, init?: RequestInit) => {
@@ -338,6 +339,7 @@ describe('escalateToHuman live shapes (stubbed transport, real logic)', () => {
     expect(fetchCalls).toHaveLength(3);
     fetchCalls = [];
     resetFieldSurfaceCacheForTests();
+    resetApiVersionCacheForTests();
     fetchQueue.push(
       jsonOk([{ version: '68.0' }]), jsonOk({ records: [{ QualifiedApiName: 'Escalate_To_Human__c' }] }), jsonOk({ records: [{ Id: CONV_ID }] }), jsonOk({ records: [] }));
     expect(await errorOf(() => escalateToHuman(makeEnv(), scopeOf(), decisionOf())))
@@ -348,6 +350,7 @@ describe('escalateToHuman live shapes (stubbed transport, real logic)', () => {
     for (const [status, code] of [[401, 'SF_TOKEN_REJECTED'], [403, 'SF_ESCALATE_FORBIDDEN']] as const) {
       stubFetch();
       resetFieldSurfaceCacheForTests();
+      resetApiVersionCacheForTests();
       fetchQueue.push(
         jsonOk([{ version: '68.0' }]), jsonOk({ records: [{ QualifiedApiName: 'Escalate_To_Human__c' }] }), jsonOk({ records: [{ Id: CONV_ID }] }),
         jsonOk({ records: [{ Id: SESSION_ROW }] }), statusOnly(status));
@@ -515,20 +518,21 @@ describe('field surface (packaged vs unpackaged orgs)', () => {
   });
   test('surface probe caches per org (second escalate skips it)', async () => {
     stubFetch();
+    // Second escalate skips the surface probe AND version discovery (both
+    // cached per org/instance).
     fetchQueue.push(
       jsonOk([{ version: '68.0' }]),
       jsonOk({ records: [{ QualifiedApiName: 'tubot__Escalate_To_Human__c' }] }),
       jsonOk({ records: [{ Id: CONV_ID }] }),
       jsonOk({ records: [{ Id: SESSION_ROW }] }),
       noContent(),
-      jsonOk([{ version: '68.0' }]),
       jsonOk({ records: [{ Id: CONV_ID }] }),
       jsonOk({ records: [{ Id: SESSION_ROW }] }),
       noContent(),
     );
     await escalateToHuman(makeEnv(), scopeOf(), decisionOf());
     await escalateToHuman(makeEnv(), scopeOf(), decisionOf());
-    expect(fetchCalls).toHaveLength(9);
+    expect(fetchCalls).toHaveLength(8);
     expect(fetchCalls.filter((c) => c.url.includes('FieldDefinition'))).toHaveLength(1);
   });
 });

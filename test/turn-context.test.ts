@@ -2,6 +2,7 @@ import { afterEach, describe, expect, test } from 'bun:test';
 import type { GatewayEnv } from '../src/gateway-env.ts';
 import { HttpError } from '../src/gateway-env.ts';
 import { proxyTurn } from '../src/proxy-turn.ts';
+import { resetApiVersionCacheForTests } from '../src/escalate.ts';
 import { decodeSpoofVerdicts, encodeSpoofVerdicts, linkedContext, parseSuppliedLinked, verifyTurnContext } from '../src/turn-context.ts';
 
 const TEAM = 'd1_org-00Dg5000';
@@ -21,6 +22,7 @@ let fetchQueue: Array<() => Response> = [];
 afterEach(() => {
   globalThis.fetch = realFetch;
   fetchQueue = [];
+  resetApiVersionCacheForTests();
 });
 function stubFetch() {
   globalThis.fetch = (async () => {
@@ -89,9 +91,10 @@ describe('verifyTurnContext', () => {
 
   test('server truth overrides forged supplied values; verdicts recorded', async () => {
     stubFetch();
+    // Folded fast path: version + one session query (no nested end-user on
+    // this row, so @MessagingEndUser.* stay supplied, as before).
     fetchQueue = [
       jsonOk([{ version: '68.0' }]),
-      jsonOk({ records: [{ Id: CONV_ID }] }),
       jsonOk({ records: [{ Id: SESSION_ID, ConversationId: CONV_ID, MessagingEndUserId: ENDUSER_ID }] }),
     ];
     const out = await verifyTurnContext(makeEnv(), scopeOf(), {
@@ -104,24 +107,28 @@ describe('verifyTurnContext', () => {
     expect(out.verified).toContain('EndUserId');
     expect(out.matched['EndUserId']).toBe(false);
     expect(out.verified).not.toContain('ClientOnly');
+    expect(fetchQueue).toHaveLength(0);
   });
 
   test('matching supplied values verify clean; unknown conversation fails open', async () => {
     stubFetch();
     fetchQueue = [
       jsonOk([{ version: '68.0' }]),
-      jsonOk({ records: [{ Id: CONV_ID }] }),
       jsonOk({ records: [{ Id: SESSION_ID, MessagingEndUserId: ENDUSER_ID }] }),
     ];
     const out = await verifyTurnContext(makeEnv(), scopeOf(), { EndUserId: ENDUSER_ID });
     expect(out.matched['EndUserId']).toBe(true);
     expect(out.verified).toContain('EndUserId');
+    expect(fetchQueue).toHaveLength(0);
 
     stubFetch();
+    resetApiVersionCacheForTests();
     fetchQueue = [jsonOk([{ version: '68.0' }]), jsonOk({ records: [] })];
     const miss = await verifyTurnContext(makeEnv(), scopeOf(), { EndUserId: ENDUSER_ID });
     expect(miss.linked).toEqual({ EndUserId: ENDUSER_ID });
     expect(miss.verified).toEqual([]);
+    // Empty fold passes through without firing the legacy fallback.
+    expect(fetchQueue).toHaveLength(0);
   });
 
   test('SF/auth failures fail open on supplied values, never throw', async () => {
@@ -170,12 +177,13 @@ describe('verifyTurnContext dotted sources (W2)', () => {
     Id: SESSION_ID, MessagingChannelId: CHANNEL, MessagingEndUserId: ENDUSER_ID,
     EndUserContactId: CONTACT_ID, EndUserAccountId: ACCOUNT_ID,
     EndUserLanguage: 'en_US', ChannelType: 'Embedded', Status: 'Active',
+    MessagingEndUser: { ContactId: CONTACT_ID },
   });
+  // Folded fast path: version + one session query carrying the nested
+  // end-user ContactId (was: conv + session + enduser queries).
   const fullQueue = () => [
     jsonOk([{ version: '68.0' }]),
-    jsonOk({ records: [{ Id: CONV_ID }] }),
     jsonOk({ records: [sessionRow()] }),
-    jsonOk({ records: [{ Id: ENDUSER_ID, ContactId: CONTACT_ID }] }),
   ];
   const coolAgentVars = () => ({
     EndUserId: { kind: 'linked', type: 'string', tier: 0, linkedTo: '@MessagingSession.MessagingEndUserId' },
@@ -239,9 +247,7 @@ describe('verifyTurnContext dotted sources (W2)', () => {
     stubFetch();
     fetchQueue = [
       jsonOk([{ version: '68.0' }]),
-      jsonOk({ records: [{ Id: CONV_ID }] }),
-      jsonOk({ records: [{ ...sessionRow(), EndUserContactId: null, EndUserAccountId: null }] }),
-      jsonOk({ records: [{ Id: ENDUSER_ID, ContactId: null }] }),
+      jsonOk({ records: [{ ...sessionRow(), EndUserContactId: null, EndUserAccountId: null, MessagingEndUser: { ContactId: null } }] }),
     ];
     const out = await verifyTurnContext(makeEnv(), scopeOf(), undefined);
     expect(out.linked['@MessagingEndUser.ContactId']).toBeNull();
@@ -259,9 +265,7 @@ describe('verifyTurnContext dotted sources (W2)', () => {
     stubFetch();
     fetchQueue = [
       jsonOk([{ version: '68.0' }]),
-      jsonOk({ records: [{ Id: CONV_ID }] }),
-      jsonOk({ records: [{ ...sessionRow(), EndUserContactId: null }] }),
-      jsonOk({ records: [{ Id: ENDUSER_ID, ContactId: null }] }),
+      jsonOk({ records: [{ ...sessionRow(), EndUserContactId: null, MessagingEndUser: { ContactId: null } }] }),
     ];
     const out = await verifyTurnContext(makeEnv(), scopeOf(), {
       EndUserId: ENDUSER_ID, ContactId: CONTACT_ID,
@@ -275,9 +279,7 @@ describe('verifyTurnContext dotted sources (W2)', () => {
     stubFetch();
     fetchQueue = [
       jsonOk([{ version: '68.0' }]),
-      jsonOk({ records: [{ Id: CONV_ID }] }),
-      jsonOk({ records: [sessionRow()] }),
-      () => { throw new Error('socket hangup'); },
+      jsonOk({ records: [{ ...sessionRow(), MessagingEndUser: null }] }),
     ];
     const out = await verifyTurnContext(makeEnv(), scopeOf(), undefined);
     expect(out.linked['@MessagingSession.MessagingEndUserId']).toBe(ENDUSER_ID);
@@ -289,14 +291,53 @@ describe('verifyTurnContext dotted sources (W2)', () => {
   });
 });
 
+describe('verifyTurnContext folded fast path + legacy fallback', () => {
+  test('fold throw falls back to the legacy 3-query sequence with identical truth', async () => {
+    stubFetch();
+    fetchQueue = [
+      jsonOk([{ version: '68.0' }]),
+      () => { throw new Error('socket hangup'); },
+      jsonOk({ records: [{ Id: CONV_ID }] }),
+      jsonOk({ records: [{ Id: SESSION_ID, MessagingChannelId: CHANNEL, MessagingEndUserId: ENDUSER_ID }] }),
+      jsonOk({ records: [{ Id: ENDUSER_ID, ContactId: CONTACT_ID }] }),
+    ];
+    const out = await verifyTurnContext(makeEnv(), scopeOf(), undefined);
+    expect(out.linked['SessionId']).toBe(SESSION_ID);
+    expect(out.linked['ContactId']).toBe(CONTACT_ID);
+    expect(out.verified).toContain('@MessagingEndUser.ContactId');
+    expect(fetchQueue).toHaveLength(0);
+  });
+  test('auth failure on the fold skips the legacy fallback and fails open', async () => {
+    stubFetch();
+    fetchQueue = [
+      jsonOk([{ version: '68.0' }]),
+      () => { throw new HttpError(401, 'SF_TOKEN_REJECTED'); },
+    ];
+    const out = await verifyTurnContext(makeEnv(), scopeOf(), { EndUserId: ENDUSER_ID });
+    expect(out.linked).toEqual({ EndUserId: ENDUSER_ID });
+    expect(out.verified).toEqual([]);
+    expect(fetchQueue).toHaveLength(0);
+  });
+  test('API version is discovered once per instance across verifies', async () => {
+    stubFetch();
+    const row = { records: [{ Id: SESSION_ID, MessagingEndUserId: ENDUSER_ID }] };
+    fetchQueue = [jsonOk([{ version: '68.0' }]), jsonOk(row), jsonOk(row)];
+    const one = await verifyTurnContext(makeEnv(), scopeOf(), undefined);
+    const two = await verifyTurnContext(makeEnv(), scopeOf(), undefined);
+    expect(one.linked['SessionId']).toBe(SESSION_ID);
+    expect(two.linked['SessionId']).toBe(SESSION_ID);
+    // One version fetch serving two verifies (queue would misalign on a
+    // second discovery).
+    expect(fetchQueue).toHaveLength(0);
+  });
+});
+
 describe('spoof verdict persistence payload (B5)', () => {
   test('round-trips verified names + matched booleans, never values', async () => {
     stubFetch();
     fetchQueue = [
       jsonOk([{ version: '68.0' }]),
-      jsonOk({ records: [{ Id: CONV_ID }] }),
-      jsonOk({ records: [{ Id: SESSION_ID, MessagingChannelId: CHANNEL, MessagingEndUserId: ENDUSER_ID }] }),
-      jsonOk({ records: [{ Id: ENDUSER_ID, ContactId: CONTACT_ID }] }),
+      jsonOk({ records: [{ Id: SESSION_ID, MessagingChannelId: CHANNEL, MessagingEndUserId: ENDUSER_ID, MessagingEndUser: { ContactId: CONTACT_ID } }] }),
     ];
     const out = await verifyTurnContext(makeEnv(), scopeOf(), {
       EndUserId: '0Pa000000000009EAA', ContactId: '003000000000009EAA',

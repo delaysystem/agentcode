@@ -18,7 +18,32 @@ import type { CorpusSource } from '../web/corpora.gen.ts';
 const loadCorpus = () => import('../web/corpora.gen.ts');
 import { HttpError, httpError, type GatewayEnv, type PanelIdentity } from './gateway-env.ts';
 import { linkedContext } from './turn-context.ts';
+import { resolveTeamAi, throwKeyRequired } from './team-usage.ts';
 import { maybeEscalateHandoffTurn, unpauseSessionAfterHookFailure } from './escalate.ts';
+
+/** Resolve the team's inference credentials for one turn and thread them
+ * into the command env (TEAM_AI_*): BYOK teams run on their stored key or
+ * custom schema (bare primary, no platform ladder); platform teams
+ * optionally pin the ladder primary. Free teams without a key are denied
+ * here (keyless sessions cannot burn platform inference); transport
+ * failures fail open to platform. */
+async function envWithTeamAi(env: GatewayEnv, teamId: string): Promise<GatewayEnv> {
+  const resolved = await resolveTeamAi(env, teamId).catch(() => null);
+  if (!resolved) return env;
+  if (resolved.mode === 'byok-required') throwKeyRequired();
+  if (resolved.mode === 'byok') {
+    return {
+      ...env,
+      TEAM_AI_PROVIDER: resolved.schema ? 'custom' : resolved.credentials.provider,
+      TEAM_AI_KEY: resolved.credentials.apiKey,
+      TEAM_AI_MODEL: resolved.credentials.model ?? undefined,
+      TEAM_AI_BASE_URL: resolved.credentials.baseUrl ?? undefined,
+      TEAM_AI_SCHEMA: resolved.schema ? JSON.stringify(resolved.schema) : undefined,
+    };
+  }
+  if (resolved.platformModel) return { ...env, TEAM_PLATFORM_MODEL: resolved.platformModel };
+  return env;
+}
 import { parseSfAuthSelector, sfSnapshotSource, signedAuthBinding, type SfAgentSummary, type SfAuthBinding } from '../cli/sf-auth.ts';
 import { assertOrgId } from '../cli/sf-auth-sign.ts';
 
@@ -402,7 +427,7 @@ export async function runMessage(env: GatewayEnv, identity: PanelIdentity, sessi
     entry = { kind: e.kind, target: e.target, inputs: (e.inputs as Record<string, unknown>) ?? {} };
   }
   if (input.callSaving !== undefined && typeof input.callSaving !== 'boolean') throw httpError(400, 'CALL_SAVING_FLAG_INVALID');
-  const result = await cmd(env, 'run', {
+  const result = await cmd(await envWithTeamAi(env, identity.teamId), 'run', {
     ...session.request, resume: session.workerSession,
     messages: [{ id, text: input.text, ...(entry ? { entry } : {}), ...(input.retryOf ? { retryOf: input.retryOf } : {}), ...(typeof input.callSaving === 'boolean' ? { callSaving: input.callSaving } : {}) }],
   });
@@ -425,7 +450,7 @@ export async function runMessage(env: GatewayEnv, identity: PanelIdentity, sessi
 
 export async function continueStub(env: GatewayEnv, identity: PanelIdentity, session: GatewaySession, input: { pendingId: unknown; output?: unknown }) {
   if (typeof input.pendingId !== 'string' || !input.pendingId) throw httpError(400, 'CONTINUATION_REQUIRED');
-  const result = await cmd(env, 'continue', {
+  const result = await cmd(await envWithTeamAi(env, identity.teamId), 'continue', {
     ...session.request, resume: session.workerSession, pendingId: input.pendingId,
     ...(Object.hasOwn(input, 'output') ? { output: input.output } : {}),
   });
@@ -466,7 +491,7 @@ export async function deliverEvent(env: GatewayEnv, identity: PanelIdentity, inp
     channel: typeof input.channel === 'string' && input.channel.trim() ? input.channel.trim().slice(0, 128) : 'curl',
     timeZone: 'UTC', initialVariables: {}, linked: linkedContext(description.variables, input.linked), promptContext: {},
   };
-  const result = await cmd(env, 'event', { bundle, tenant: identity.teamId, context, event: input.event, ...(input.trigger ? { trigger: input.trigger } : {}) });
+  const result = await cmd(await envWithTeamAi(env, identity.teamId), 'event', { bundle, tenant: identity.teamId, context, event: input.event, ...(input.trigger ? { trigger: input.trigger } : {}) });
   return { matched: result.matched, deliveries: result.deliveries.map((d: any) => ({ trigger: d.trigger, turn: d.turn })) };
 }
 

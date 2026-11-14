@@ -16,6 +16,8 @@ import {
   shapeProxyTurnResult, verifyAgentEnvelope, wireToProxyInput,
   type ProxyTurnDeps,
 } from '../src/proxy-turn.ts';
+import { resetApiVersionCacheForTests } from '../src/escalate.ts';
+import { resetTeamAiCacheForTests } from '../src/team-usage.ts';
 
 const KEY = 'test-proxy-agent-key-0123456789abcdef';
 const NEXT_KEY = 'test-proxy-agent-next-0123456789abcdef';
@@ -79,6 +81,7 @@ let fetchQueue: Array<() => Response> = [];
 afterEach(() => {
   globalThis.fetch = realFetch;
   fetchQueue = [];
+  resetApiVersionCacheForTests();
 });
 function stubFetch() {
   globalThis.fetch = (async () => {
@@ -357,6 +360,29 @@ describe('result shaping (LAYA handoff surfacing)', () => {
       provider: 'cloudflare-workers-ai', model: '@cf/nvidia/nemotron-3-120b-a12b',
     });
   });
+  test('spans attribute trust gates, invokes and phases when present', () => {
+    const view = {
+      sessionStatus: 'ACTIVE',
+      turn: {
+        turnOutput: { conversationalText: 'done' },
+        integrationMetrics: [
+          { operation: 'LAYA', status: 'success', durationMs: 900 },
+          { operation: 'TRUST_DETECTION', lane: 'input', status: 'success', durationMs: 120 },
+        ],
+        phases: { phase5_execution_synthesis: { toolRounds: [{ selectedAction: 'A', invocation: { function: 'flow://A', invokeMs: 1500, dispatchTimings: { orgMs: 100, lookupMs: 0, describeMs: 50, sfInvokeMs: 900, describeHits: 1 } } }] } },
+      },
+    };
+    const phased = { ...meta, phases: { batchMs: 30, sessMs: 40, verifyMs: null, createMs: null, runMs: 3000, idemMs: 20 } };
+    expect(shapeProxyTurnResult(view, phased).spans).toEqual({
+      agentMs: 12, modelMs: 0, llmCalls: 0, toolRounds: 1,
+      batchMs: 30, sessMs: 40, verifyMs: null, createMs: null, runMs: 3000, idemMs: 20,
+      layaMs: 900, trustMs: 120, invokeMs: 1500,
+      sfOrgMs: 100, sfLookupMs: 0, sfDescribeMs: 50, sfInvokeMs: 900, sfDescribeHits: 1,
+    });
+  });
+  test('absent gates and invokes leave spans lean', () => {
+    expect(shapeProxyTurnResult(okView('hi'), meta).spans).toEqual({ agentMs: 12, modelMs: 0, llmCalls: 0, toolRounds: 0 });
+  });
   test('junk rung ids are omitted, never leaked', () => {
     const view = {
       sessionStatus: 'ACTIVE',
@@ -404,7 +430,12 @@ describe('proxyTurn orchestration (pin + idempotency)', () => {
       .bind(TEAM, 'requestKey:rk-1', PROXY_TURN_IDEMPOTENCY_ENDPOINT)
       .first<{ payload_hash: string; response: string }>();
     expect(stored).toBeTruthy();
-    expect(JSON.parse(stored!.response)).toEqual(result);
+    // Stored row matches the live result except idemMs: the row is shaped
+    // before its own write, so it keeps the 0 placeholder while the live
+    // response carries the measured write duration.
+    const storedResult = JSON.parse(stored!.response);
+    expect(storedResult.spans.idemMs).toBe(0);
+    expect({ ...storedResult, spans: { ...storedResult.spans, idemMs: result.spans.idemMs } }).toEqual(result);
   });
 
   test('proxy-created sfAuth sessions run tools live, never console dry-run', async () => {
@@ -543,16 +574,15 @@ describe('proxyTurn orchestration (pin + idempotency)', () => {
     stubFetch();
     fetchQueue = [
       jsonOk([{ version: '68.0' }]),
-      jsonOk({ records: [{ Id: '0Mw000000000001EAA' }] }),
       jsonOk({
         records: [{
           Id: '0Mw000000000002EAA', MessagingChannelId: CHANNEL,
           MessagingEndUserId: '0Pa000000000001EAA', EndUserContactId: '003000000000001EAA',
           EndUserAccountId: '001000000000001EAA', EndUserLanguage: 'en_US',
           ChannelType: 'Embedded', Status: 'Active',
+          MessagingEndUser: { ContactId: '003000000000001EAA' },
         }],
       }),
-      jsonOk({ records: [{ Id: '0Pa000000000001EAA', ContactId: '003000000000001EAA' }] }),
     ];
     const { db } = makeD1();
     const env = makeVerifyEnv(db);
@@ -591,16 +621,15 @@ describe('proxyTurn orchestration (pin + idempotency)', () => {
     }) as typeof fetch;
     fetchQueue = [
       jsonOk([{ version: '68.0' }]),
-      jsonOk({ records: [{ Id: '0Mw000000000001EAA' }] }),
       jsonOk({
         records: [{
           Id: '0Mw000000000002EAA', MessagingChannelId: CHANNEL,
           MessagingEndUserId: '0Pa000000000001EAA', EndUserContactId: '003000000000001EAA',
           EndUserAccountId: '001000000000001EAA', EndUserLanguage: 'en_US',
           ChannelType: 'Embedded', Status: 'Active',
+          MessagingEndUser: { ContactId: '003000000000001EAA' },
         }],
       }),
-      jsonOk({ records: [{ Id: '0Pa000000000001EAA', ContactId: '003000000000001EAA' }] }),
     ];
     const SPOOF_KEY = 'test-spoof-mismatch-key-0123456789abcdef';
     const { db } = makeD1();
@@ -660,22 +689,21 @@ describe('proxyTurn orchestration (pin + idempotency)', () => {
     stubFetch();
     fetchQueue = [
       jsonOk([{ version: '68.0' }]),
-      jsonOk({ records: [{ Id: '0Mw000000000001EAA' }] }),
       jsonOk({
         records: [{
           Id: '0Mw000000000002EAA', MessagingChannelId: CHANNEL,
           MessagingEndUserId: '0Pa000000000001EAA', EndUserContactId: '003000000000001EAA',
           EndUserAccountId: '001000000000001EAA', EndUserLanguage: 'en_US',
           ChannelType: 'Embedded', Status: 'Active',
+          MessagingEndUser: { ContactId: '003000000000001EAA' },
         }],
       }),
-      jsonOk({ records: [{ Id: '0Pa000000000001EAA', ContactId: '003000000000001EAA' }] }),
     ];
     const { db } = makeD1();
     const env = makeVerifyEnv(db);
     const { deps } = makeDeps();
     const guid = '33333333-4444-4555-8666-777777777777';
-    // No SPOOF_MISMATCH_INTERNAL_KEY: a 5th fetch (the POST) would exhaust
+    // No SPOOF_MISMATCH_INTERNAL_KEY: a 3rd fetch (the POST) would exhaust
     // the queue and fail; the turn itself must still succeed.
     const result = await proxyTurn(env, IDENTITY, inputOf({
       conversationId: guid,
@@ -739,4 +767,112 @@ describe('AgentTurnBroker entrypoint', () => {
     const broker = new AgentTurnBroker({} as never, makeEnv() as never);
     expect((broker as unknown as { env: unknown }).env).toBeTruthy();
   });
+});
+
+describe('usage gate (check-and-count on session-create)', () => {
+  const BILLING_KEY = 'test-billing-internal-key-0123456789abcdef';
+  // Team-key cache is module-global: reset between cases so stubbed 404s
+  // cannot leak across tests sharing TEAM.
+  afterEach(() => resetTeamAiCacheForTests());
+  const inputOf = (over: Record<string, unknown> = {}) => ({
+    teamId: TEAM, org: ORG_A, agent: AGENT, channel: CHANNEL,
+    conversationId: 'conv-1', message: 'hello', messageId: 'm-1', requestKey: 'rk-1', ...over,
+  });
+  const usageEnv = () => makeEnv({ PANEL_BASE_URL: 'https://panel.test', BILLING_INTERNAL_KEY: BILLING_KEY });
+  // Panel-only stub: usage/key URLs answered from the queue, anything else
+  // throws (proves the gate is the only new fetch on these paths). Queue
+  // entries are bodies (200), Errors (throw), or {status, body} tuples.
+  const stubPanel = (...entries: unknown[]) => {
+    const queue = [...entries];
+    globalThis.fetch = (async (url: unknown) => {
+      if (!String(url).startsWith('https://panel.test/')) throw new Error('unexpected fetch ' + String(url));
+      const next = queue.shift();
+      if (next === undefined) throw new Error('panel fetch queue exhausted');
+      if (next instanceof Error) throw next;
+      const tuple = next as { status?: unknown; body?: unknown };
+      if (tuple && typeof tuple === 'object' && typeof tuple.status === 'number' && 'body' in tuple) {
+        return new Response(JSON.stringify(tuple.body), { status: tuple.status });
+      }
+      return Response.json(next);
+    }) as typeof fetch;
+  };
+
+  test('over_cap reply action returns the limit copy without creating', async () => {
+    const env = usageEnv();
+    const { calls, deps } = makeDeps();
+    stubPanel({ allowed: false, reason: 'over_cap', overcapAction: 'reply' });
+    const result = await proxyTurn(env, IDENTITY, inputOf(), deps);
+    expect(result.handoff).toBe(false);
+    expect(result.reply).toContain('conversation limit');
+    expect(result.failure).toBe('OVER_CAP_LIMIT');
+    expect(calls.filter(([k]) => k === 'create')).toHaveLength(0);
+    expect(calls.filter(([k]) => k === 'run')).toHaveLength(0);
+    expect(await pinRow(env, 'conv-1')).toBeNull();
+  });
+
+  test('over_cap human action returns handoff; agentforce returns released', async () => {
+    const env = usageEnv();
+    const { deps } = makeDeps();
+    stubPanel({ allowed: false, reason: 'over_cap', overcapAction: 'human' });
+    const human = await proxyTurn(env, IDENTITY, inputOf(), deps);
+    expect(human.handoff).toBe(true);
+    expect(human.failure).toBe('OVER_CAP_HUMAN');
+    stubPanel({ allowed: false, reason: 'over_cap', overcapAction: 'agentforce' });
+    const released = await proxyTurn(env, IDENTITY, inputOf({ conversationId: 'conv-2', requestKey: 'rk-2' }), deps);
+    expect(released.released).toBe(true);
+    expect(released.failure).toBe('OVER_CAP_RELEASED');
+  });
+
+  test('suspended and keyless teams get the unavailable reply', async () => {
+    const env = usageEnv();
+    const { deps } = makeDeps();
+    stubPanel({ allowed: false, reason: 'suspended', overcapAction: 'reply' });
+    const suspended = await proxyTurn(env, IDENTITY, inputOf(), deps);
+    expect(suspended.failure).toBe('ACCOUNT_SUSPENDED');
+    expect(suspended.reply).toContain('unavailable');
+    stubPanel({ allowed: false, reason: 'needs_key', overcapAction: 'reply' });
+    const keyless = await proxyTurn(env, IDENTITY, inputOf({ conversationId: 'conv-2', requestKey: 'rk-2' }), deps);
+    expect(keyless.failure).toBe('TEAM_KEY_REQUIRED');
+  });
+
+  test('duplicate Panel verdicts create exactly one session', async () => {
+    const env = usageEnv();
+    const { calls, deps } = makeDeps();
+    stubPanel({ allowed: true, duplicate: true });
+    const result = await proxyTurn(env, IDENTITY, inputOf(), deps);
+    expect(result.reply).toBe('reply:hello');
+    expect(calls.filter(([k]) => k === 'create')).toHaveLength(1);
+  });
+
+  test('pinned turns skip the Panel check; fail-open transports create', async () => {
+    const env = usageEnv();
+    const { calls, deps } = makeDeps();
+    stubPanel({ allowed: true });
+    await proxyTurn(env, IDENTITY, inputOf(), deps);
+    // Pin exists now: no Panel fetch may fire (queue would throw).
+    stubPanel();
+    const second = await proxyTurn(env, IDENTITY, inputOf({ message: 'again', messageId: 'm-2', requestKey: 'rk-2' }), deps);
+    expect(second.reply).toBe('reply:again');
+    stubPanel(new Error('boom'));
+    const third = await proxyTurn(env, IDENTITY, inputOf({ conversationId: 'conv-3', messageId: 'm-3', requestKey: 'rk-3' }), deps);
+    expect(third.reply).toBe('reply:hello');
+    expect(calls.filter(([k]) => k === 'create')).toHaveLength(2);
+  });
+
+  test('mid-session key delete shapes unavailable without running inference', async () => {
+    const env = usageEnv();
+    const { calls, deps } = makeDeps();
+    stubPanel({ allowed: true });
+    await proxyTurn(env, IDENTITY, inputOf(), deps);
+    stubPanel({ status: 404, body: { configured: false, state: 'free' } });
+    const second = await proxyTurn(env, IDENTITY, inputOf({ message: 'again', messageId: 'm-2', requestKey: 'rk-2' }), deps);
+    expect(second.failure).toBe('TEAM_KEY_REQUIRED');
+    expect(second.reply).toContain('unavailable');
+    expect(calls.filter(([k]) => k === 'run')).toHaveLength(1);
+  });
+
+  const pinRow = (env: GatewayEnv, subject: string) =>
+    env.STATE.prepare('SELECT gateway_session_id FROM gateway_conversations WHERE tenant = ? AND channel_id = ? AND subject = ?')
+      .bind(TEAM, PROXY_CONVERSATION_CHANNEL_PREFIX + CHANNEL, subject)
+      .first<{ gateway_session_id: string }>();
 });

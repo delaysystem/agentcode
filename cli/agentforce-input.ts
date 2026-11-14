@@ -151,6 +151,46 @@ export function normalizeDateArguments(parameters:any,args:any,clock?:Pick<TurnC
   };
   return walk(parameters,args);
 }
+export function isNumericInputSchema(node:any):boolean {
+  if(!node||typeof node!=='object')return false;
+  if(node['lightning:type']==='lightning__numberType'||node['lightning:type']==='lightning__integerType')return true;
+  if(node.type==='number'||node.type==='integer')return true;
+  if(typeof node.$ref==='string'&&(node.$ref.endsWith('lightning__numberType')||node.$ref.endsWith('lightning__integerType')))return true;
+  return ['allOf','anyOf','oneOf'].some(key=>Array.isArray(node[key])&&node[key].some(isNumericInputSchema));
+}
+export function normalizeNumericValue(value:string,integer:boolean):number|null {
+  const text=value.trim();
+  if(integer){
+    if(!/^-?\d+$/.test(text))return null;
+    const n=Number(text);
+    return Number.isSafeInteger(n)?n:null;
+  }
+  if(!/^-?\d+(\.\d+)?$/.test(text))return null;
+  const n=Number(text);
+  return Number.isFinite(n)?n:null;
+}
+// Models routinely quote numbers ("61" for a DOUBLE param); the value is
+// unambiguous, so bind it as a number instead of failing the turn on
+// ACTION_ARGUMENT_SCHEMA_INVALID (observed live 2026-11-05: Gemini quoted
+// Issue_Resort_Credit.amount twice, then spiraled to a wrong amount on
+// repair). Non-numeric strings pass through untouched and still fail loud.
+export function normalizeNumericArguments(parameters:any,args:any):any {
+  const walk=(schema:any,value:any):any=>{
+    if(value===null||value===undefined)return value;
+    if(typeof value==='string'&&isNumericInputSchema(schema)){
+      const integer=schema?.type==='integer'||schema?.['lightning:type']==='lightning__integerType';
+      return normalizeNumericValue(value,integer)??value;
+    }
+    if(schema?.type==='array'&&Array.isArray(value))return value.map(item=>walk(schema.items,item));
+    if(value&&typeof value==='object'&&!Array.isArray(value)&&schema?.properties&&typeof schema.properties==='object'){
+      const out:any={...value};
+      for(const [name,item] of Object.entries(value))out[name]=walk(schema.properties[name],item);
+      return out;
+    }
+    return value;
+  };
+  return walk(parameters,args);
+}
 export function actionFunction(bundle:Bundle,id:string) {
   const a:any=bundle.policy.actions[id];assert(a,'ACTION_NOT_FOUND');
   const schema=(fields:any)=>({type:'object',additionalProperties:false,properties:Object.fromEntries(Object.entries<any>(fields).map(([n,{required,visible,...f}])=>[n,f])),required:Object.entries<any>(fields).filter(([,f])=>f.required).map(([n])=>n)});

@@ -95,6 +95,19 @@ function substitute(type:string,id:string,original:string) {
     default:return type.toLowerCase().replaceAll('_','-')+'-'+id;
   }
 }
+// Inverse of substitute() affixes: models strip affixes when re-emitting
+// substitutes into ID-shaped args ("Person <hex>" -> bare "<hex>").
+// restore() matches the bare fragment so grounding still succeeds
+// (observed live 2026-11-05: bare-hex membershipNumber rejected as
+// ACTION_ARGUMENT_UNGROUNDED, killing prod action turns). Derived shapes
+// (numeric/phone/DOB/IP) carry no verbatim fragment and return null.
+function syntheticFragment(synthetic:string):string|null {
+  const m=/^(?:Person |Organization )([0-9a-f]{16})$/.exec(synthetic)
+    ??/^email-([0-9a-f]{16})@example\.invalid$/.exec(synthetic)
+    ??/^([0-9a-f]{16}) Example Street$/.exec(synthetic)
+    ??/^[a-z0-9-]+-([0-9a-f]{16})$/.exec(synthetic);
+  return m?m[1]:null;
+}
 /** Fast semantic NER model: small instruction model benchmarked at ~10x the
  * legacy 8B NER speed with equal-or-better extraction recall. */
 export const TRUST_FAST_NER_MODEL='@cf/meta/llama-3.2-3b-instruct';
@@ -171,6 +184,18 @@ export function fastDobNet(text:string):Span[] {
   const spans:Span[]=[];const re=new RegExp(FAST_DOB_SOURCE,'g');let match:RegExpExecArray|null;
   while((match=re.exec(text))!==null){const date=match[1];const start=match.index+match[0].indexOf(date);spans.push({text:date,type:'DOB',start,end:start+date.length});}
   return spans;
+}
+/** Record-metadata dates are never human birthdates: the semantic NER tags
+ * "Created Date: 2026-11-05" as DOB, the substitute reformats on reply, and
+ * restore() strands it (observed live 2026-11-05: summaries rendered
+ * 1883/2077). Drop DOB spans carrying system labels; birth labels keep. */
+const RECORD_DATE_LABEL_RE=/(?:^|[^a-z])(created|last\s+modified|modified|system\s+modstamp|last\s+(viewed|referenced))\s*(date|time|stamp)?\s*:?\s*$/i;
+export function dropRecordDateSpans(spans:Span[],combined:string):Span[] {
+  return spans.filter(span=>{
+    if(span.type!=='DOB')return true;
+    const before=combined.slice(Math.max(0,span.start-32),span.start).replace(/[^a-z\s]/gi,'');
+    return !RECORD_DATE_LABEL_RE.test(before);
+  });
 }
 /** Extracts the raw generation text from Workers AI binding/gateway shapes. */
 export function fastNerRawString(raw:unknown):string {
@@ -615,12 +640,19 @@ export class IntegrationPipeline {
     // Same live cap as protect(): standalone callers (LAYA handoff) must not
     // scan a bloated map either. Eviction only strands synthetic substitutes.
     if(s.piiMap && s.piiMap.length>PII_MAP_LIVE_CAP)s.piiMap.splice(0,s.piiMap.length-PII_MAP_LIVE_CAP);
+    // Full synthetics plus their bare fragments: replaceMapped sorts
+    // longest-first, so "Person <hex>" wins where present and the bare
+    // "<hex>" re-emission still unwinds everywhere else.
+    const entries=(s.piiMap??[]).flatMap(item=>{
+      const frag=syntheticFragment(item.synthetic);
+      return frag?[{from:item.synthetic,to:item.original},{from:frag,to:item.original}]:[{from:item.synthetic,to:item.original}];
+    });
     // Bounded fixpoint: one pass can reassemble a chained synthetic from its
     // fragments without rescanning it, so iterate until stable (3 unwinds any
     // chain the overlap guard above now prevents from forming).
     let out=value;
     for(let i=0;i<3;i++){
-      const next=replaceMapped(out,(s.piiMap??[]).map(item=>({from:item.synthetic,to:item.original})));
+      const next=replaceMapped(out,entries);
       if(next===out)return out;
       out=next;
     }
@@ -684,6 +716,7 @@ export class IntegrationPipeline {
     if(!combined.length)spans=[];
     else if(this.spanCache())spans=await this.cachedDetect(s,combined,lane);
     else spans=await this.detectCombined(s,combined,lane);
+    spans=dropRecordDateSpans(spans,combined);
     const replacements=new Map<string,string>();let offset=0;
     for(const text of unique){
       const matching=spans.filter(span=>span.end>offset && span.start<offset+text.length).map(span=>{
@@ -707,12 +740,16 @@ export class IntegrationPipeline {
         let item=mapping.find(item=>item.original===span.text);
         if(!item){
           assert(mapping.length<2048,'PII_MAPPING_BUDGET_EXHAUSTED');
-          let synthetic='',attempts=0;
+          let synthetic='',attempts=0,fragment:string|null=null;
           do{
             assert(++attempts<=128,'PII_SUBSTITUTE_COLLISION');
             const id=crypto.randomUUID().replaceAll('-','').slice(0,16);
             synthetic=/^\d{4,16}$/.test(span.text)?String(10n**BigInt(span.text.length-1)+BigInt('0x'+id)%(8n*10n**BigInt(span.text.length-1))):substitute(span.type,id,span.text);
-          }while(combined.includes(synthetic)||(staticHay.length>0&&staticHay.includes(synthetic))||mapping.some(item=>item.synthetic===synthetic));
+            // The bare fragment restores too, so it must be payload-unique
+            // like the full synthetic or restore() would corrupt a real
+            // occurrence.
+            fragment=syntheticFragment(synthetic);
+          }while(combined.includes(synthetic)||(fragment!==null&&combined.includes(fragment))||(staticHay.length>0&&staticHay.includes(synthetic))||(fragment!==null&&staticHay.length>0&&staticHay.includes(fragment))||mapping.some(item=>item.synthetic===synthetic));
           item={original:span.text,synthetic,type:span.type};mapping.push(item);
           assert(mapping.reduce((size,entry)=>size+entry.original.length+entry.synthetic.length,0)<=131072,'PII_MAPPING_BUDGET_EXHAUSTED');
         }
