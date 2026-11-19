@@ -43,6 +43,9 @@ export interface SfAuthBinding {
   getAgentSnapshot(scope: SfAuthScope, agentName: string, signed: RpcSignedEnvelope): Promise<SfAgentSnapshot>;
   /** Scopeless inventory: the envelope org selects the org, wire arity is just (signed). */
   listConnectedOrgs(signed: RpcSignedEnvelope): Promise<Array<{ teamId: string; orgId: string; channelId: string }>>;
+  /** Scopeless snapshot-team inventory: distinct teams holding ready
+   * snapshots for the envelope org (covers teams with no channel row). */
+  listSnapshotTeams(signed: RpcSignedEnvelope): Promise<string[]>;
 }
 export interface SfAuthBindings { SF_AUTH?: SfAuthBinding }
 
@@ -92,25 +95,36 @@ export function signedAuthBinding(binding: SfAuthBinding, key: string, opts?: { 
       }
     }
   };
-  /** Distinct teams owning one org (sandbox tenant picker). Scopeless wire
-   * call: the org rides only in the signed envelope, like sf-warmup's
-   * channel resolution. Same timeout-only retry discipline as scoped calls. */
-  const listOrgTeams = async (org: unknown): Promise<string[]> => {
-    const checked = normalizeOrgId(org);
+  /** One scopeless inventory call with timeout-only retries (fresh envelope
+   * per attempt, like scoped calls). Application errors never retry. */
+  const fetchScopeless = async (method: string, org: string): Promise<unknown> => {
     for (let attempt = 0; ; attempt++) {
-      const signed = await signRpcArgs(key, checked, 'listConnectedOrgs', []);
+      const signed = await signRpcArgs(key, org, method, []);
       try {
-        const rows = await withTimeout(() => wire.listConnectedOrgs(signed) as Promise<unknown>, timeoutMs);
-        if (!Array.isArray(rows)) throw new Error('SF_AUTH_RESPONSE_INVALID');
-        const teams = rows.filter((r): r is { teamId: string; orgId: string } =>
-          !!r && typeof r === 'object' && (r as { orgId: unknown }).orgId === checked &&
-          typeof (r as { teamId: unknown }).teamId === 'string' && ((r as { teamId: string }).teamId.length > 0));
-        return [...new Set(teams.map((t) => t.teamId))].sort();
+        return await withTimeout(() => wire[method](signed) as Promise<unknown>, timeoutMs);
       } catch (error) {
         if (!(error instanceof Error) || error.message !== 'SF_AUTH_RPC_TIMEOUT' || attempt >= 2) throw error;
         await new Promise(resolve => setTimeout(resolve, Math.floor(250 * (attempt + 1) * (0.5 + Math.random()))));
       }
     }
+  };
+  /** Distinct teams owning one org (sandbox tenant picker): channel teams
+   * union snapshot-holding teams, so snapshots under a team with no
+   * channel row stay discoverable. Scopeless wire calls: the org rides
+   * only in the signed envelope, like sf-warmup's channel resolution. */
+  const listOrgTeams = async (org: unknown): Promise<string[]> => {
+    const checked = normalizeOrgId(org);
+    const rows = await fetchScopeless('listConnectedOrgs', checked);
+    if (!Array.isArray(rows)) throw new Error('SF_AUTH_RESPONSE_INVALID');
+    const channelTeams = (rows as unknown[]).filter((r): r is { teamId: string; orgId: string } =>
+      !!r && typeof r === 'object' && (r as { orgId: unknown }).orgId === checked &&
+      typeof (r as { teamId: unknown }).teamId === 'string' && ((r as { teamId: string }).teamId.length > 0))
+      .map((t) => t.teamId);
+    const snapshotTeams = await fetchScopeless('listSnapshotTeams', checked);
+    if (!Array.isArray(snapshotTeams)) throw new Error('SF_AUTH_RESPONSE_INVALID');
+    const validSnapshotTeams = (snapshotTeams as unknown[]).filter((t): t is string =>
+      typeof t === 'string' && t.length > 0 && t.length <= 128);
+    return [...new Set([...channelTeams, ...validSnapshotTeams])].sort();
   };
   return {
     listAgentSnapshots: (scope: SfAuthScope) => call<SfAgentSummary[]>('listAgentSnapshots', [scope]),

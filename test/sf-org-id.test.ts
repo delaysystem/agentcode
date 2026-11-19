@@ -59,9 +59,25 @@ test('listOrgTeams returns distinct teams for the normalized org only', async ()
       { teamId: 'team-b', orgId: '00DjV000007hXcbUAE', channelId: 'c3' },
       { teamId: 'team-other', orgId: '00Dxxxxxxxxxxxxxxxxx'.slice(0, 18), channelId: 'c4' },
     ],
+    listSnapshotTeams: async () => [],
   };
   const teams = await signedAuthBinding(fake as never, KEY).listOrgTeams('00DjV000007hXcb');
   expect(teams).toEqual(['team-a', 'team-b']);
+});
+
+test('listOrgTeams unions snapshot-holding teams with channel teams', async () => {
+  // Live staging shape: 00Dg500000FHRCsEAP snapshots sit under a team with
+  // no channel row; channel-only discovery would hide them from the picker.
+  const fake = {
+    listAgentSnapshots: async () => { throw new Error('unused'); },
+    getAgentSnapshot: async () => { throw new Error('unused'); },
+    listConnectedOrgs: async () => [
+      { teamId: 'team-channel', orgId: '00Dg500000FHRCsEAP', channelId: 'c1' },
+    ],
+    listSnapshotTeams: async () => ['team-channel', 'team-orphan', '', 42],
+  };
+  const teams = await signedAuthBinding(fake as never, KEY).listOrgTeams('00Dg500000FHRCsEAP');
+  expect(teams).toEqual(['team-channel', 'team-orphan']);
 });
 
 test('listOrgTeams rejects malformed org without calling the binding', async () => {
@@ -70,6 +86,7 @@ test('listOrgTeams rejects malformed org without calling the binding', async () 
     listAgentSnapshots: async () => { throw new Error('unused'); },
     getAgentSnapshot: async () => { throw new Error('unused'); },
     listConnectedOrgs: async () => { called++; return []; },
+    listSnapshotTeams: async () => { called++; return []; },
   };
   await expect(signedAuthBinding(fake as never, KEY).listOrgTeams('bad')).rejects.toThrow('rpc_org_not_configured');
   expect(called).toBe(0);
