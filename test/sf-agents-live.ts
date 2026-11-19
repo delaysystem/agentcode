@@ -16,6 +16,8 @@ const root = resolve(project, '..');
 // Fixed scope: seeded rows, panel team, and gateway/web tenants must agree.
 const TEAM = 'sfsel-team';
 const ORG = '00DgK00000bWYCYUA4';
+// Users paste the 15-char form from Setup; every selector must canonicalize it.
+const ORG15 = ORG.slice(0, 15);
 const CHANNEL = 'sfsel-channel-01';
 const SEED_FILES: Record<string, string[]> = {
   CoolAgent: [
@@ -226,6 +228,7 @@ function seedSql(): string {
       seeded: true, seedSource: 'agentcode/agents-example-2/retrieved-agent-definitions',
     });
     stmts.push(`INSERT INTO sf_agent_snapshot_job(id,team_id,org_id,channel_id,agent_name,status,state_json,manifest_json,created_at,updated_at,lease_until) VALUES(${q(jobId)},${q(TEAM)},${q(ORG)},${q(CHANNEL)},${q(agent)},${q(jobStatus)},'{}',${q(manifest)},${now},${now},0);`);
+    stmts.push(`INSERT OR IGNORE INTO panel_salesforce_channels(team_id,org_id,channel_id,created_at,updated_at) VALUES(${q(TEAM)},${q(ORG)},${q(CHANNEL)},${now},${now});`);
     for (const f of files) {
       stmts.push(`INSERT INTO sf_agent_snapshot_file(team_id,org_id,channel_id,job_id,path,sha256,byte_size) VALUES(${q(TEAM)},${q(ORG)},${q(CHANNEL)},${q(jobId)},${q(f.path)},${q(f.sha)},${f.size});`);
       for (let off = 0, idx = 0; off < f.bytes.length; off += 48000, idx++) {
@@ -308,9 +311,11 @@ try {
   const unq = (v: string) => v.trim().replace(/^"|"$/g, '');
   const stateKey = unq(devVars.match(/^AGENTCODE_STATE_KEY=(.+)$/m)?.[1] ?? '');
   const googleKey = unq(devVars.match(/^GOOGLE_API_KEY=(.+)$/m)?.[1] ?? '');
+  const groqKey = unq(devVars.match(/^GROQ_API_KEY=(.+)$/m)?.[1] ?? '');
   assert.ok(/^[0-9a-f]{64}$/i.test(stateKey), 'AGENTCODE_STATE_KEY must be 64 hex in agentcode/.dev.vars');
   assert.ok(googleKey.length > 0, 'GOOGLE_API_KEY must be set in agentcode/.dev.vars');
-  const secretVars = ['--var', 'AGENTCODE_STATE_KEY:' + stateKey, '--var', 'GOOGLE_API_KEY:' + googleKey];
+  assert.ok(groqKey.length > 0, 'GROQ_API_KEY must be set in agentcode/.dev.vars');
+  const secretVars = ['--var', 'AGENTCODE_STATE_KEY:' + stateKey, '--var', 'GOOGLE_API_KEY:' + googleKey, '--var', 'GROQ_API_KEY:' + groqKey];
   await run('bunx', ['wrangler', 'd1', 'migrations', 'apply', 'DB', '--local', '--config', panelConfig, '--persist-to', panelState], join(root, 'tubot-new-panel'));
   // sf-auth shares its D1 with the panel in real envs; three tables (team,
   // oauth_token, salesforce_auth_credential) come from panel migrations. This
@@ -403,7 +408,23 @@ try {
     ['CoolAgent:complete', 'Coral_Cloud_Employee_Agent:incomplete']);
   assert.equal((await api(webBase, `/api/sf-agents?org=${ORG}`)).status, 400);
   assert.equal((await api(webBase, `/api/sf-agents?org=short&team=${TEAM}`)).status, 400);
-  console.log('Web GET /api/sf-agents passed.');
+  // 15-char org canonicalizes through the full signed chain (same rows).
+  const webList15 = await api(webBase, `/api/sf-agents?org=${ORG15}&team=${TEAM}`);
+  assert.equal(webList15.status, 200, JSON.stringify(webList15.body));
+  assert.deepEqual(
+    webList15.body.agents.map((a: { agentName: string; status: string }) => a.agentName + ':' + a.status).sort(),
+    ['CoolAgent:complete', 'Coral_Cloud_Employee_Agent:incomplete']);
+  console.log('Web GET /api/sf-agents passed (18-char, 15-char, validation).');
+  // Team resolution for the sandbox tenant picker (15-char in, canonical out).
+  const webTeams = await api(webBase, `/api/sf-org-teams?org=${ORG15}`);
+  assert.equal(webTeams.status, 200, JSON.stringify(webTeams.body));
+  assert.equal(webTeams.body.org, ORG);
+  assert.deepEqual(webTeams.body.teams, [TEAM]);
+  assert.equal((await api(webBase, `/api/sf-org-teams?org=short`)).status, 400);
+  const noTeams = await api(webBase, `/api/sf-org-teams?org=00Daa0000000001EAA`);
+  assert.equal(noTeams.status, 200, JSON.stringify(noTeams.body));
+  assert.deepEqual(noTeams.body.teams, []);
+  console.log('Web GET /api/sf-org-teams passed (resolve, 400, empty).');
   // Linked context the real agent requires, learned via source-setup (same
   // snapshot both workers read). Typed dummies mirror the setup form.
   const setup = await api(webBase, `/api/source-setup?sfOrg=${ORG}&sfAgent=CoolAgent&team=${TEAM}&actionMode=console`);
@@ -450,7 +471,10 @@ try {
     (a.status === 'complete' || a.status === 'incomplete') && typeof a.jobId === 'string' && typeof a.updatedAt === 'number'));
   const byName = Object.fromEntries(listed.body.agents.map((a: { agentName: string; status: string }) => [a.agentName, a.status]));
   assert.deepEqual(byName, { CoolAgent: 'complete', Coral_Cloud_Employee_Agent: 'incomplete' });
-  console.log('GET /v1/sf-agents passed (auth, validation, complete + incomplete seeded agents).');
+  const listed15 = await api(gatewayBase, '/v1/sf-agents?org=' + ORG15, { headers: authed(token) });
+  assert.equal(listed15.status, 200, JSON.stringify(listed15.body));
+  assert.deepEqual(listed15.body.agents.map((a: { agentName: string }) => a.agentName).sort(), ['CoolAgent', 'Coral_Cloud_Employee_Agent']);
+  console.log('GET /v1/sf-agents passed (auth, validation, 15-char, complete + incomplete seeded agents).');
 
   /* ----------------------------------------------------- create endpoint */
   const conflict = await api(gatewayBase, '/v1/sessions', {

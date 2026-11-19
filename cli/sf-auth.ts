@@ -8,10 +8,35 @@ export interface SfAgentSummary { agentName: string; jobId: string; status: stri
 export interface SfAgentFile { path: string; sha256: string; byteSize: number; content: string }
 export interface SfAgentSnapshot { agentName: string; jobId: string; sha: string; manifest: unknown; files: SfAgentFile[] }
 
+/** Canonical 15-to-18 Salesforce id suffix alphabet (checksum encoding). */
+const SF_ID_SUFFIX_CHARS = 'ABCDEFGHIJKLMNOPQRSTUVWXYZ012345';
+
+/** Canonicalizes a Salesforce org id to its 18-char form. sf-auth stores
+ * 18-char ids and matches them exactly, but Setup shows both forms and users
+ * paste the 15-char one — without this the lookup silently finds nothing.
+ * The 15-char prefix is the record identity, so the suffix is always
+ * recomputed (an 18-char input with a wrong suffix still maps correctly). */
+export function normalizeOrgId(org: unknown): string {
+  const id = assertOrgId(org);
+  const prefix = id.slice(0, 15);
+  let suffix = '';
+  for (let block = 0; block < 3; block++) {
+    let flags = 0;
+    for (let i = 0; i < 5; i++) {
+      const c = prefix.charCodeAt(block * 5 + i);
+      if (c >= 65 && c <= 90) flags += 1 << i;
+    }
+    suffix += SF_ID_SUFFIX_CHARS[flags];
+  }
+  return prefix + suffix;
+}
+
 /** Wire shape of the TubotSfAuthEntrypoint snapshot methods (trailing signed envelope). */
 export interface SfAuthBinding {
   listAgentSnapshots(scope: SfAuthScope, signed: RpcSignedEnvelope): Promise<SfAgentSummary[]>;
   getAgentSnapshot(scope: SfAuthScope, agentName: string, signed: RpcSignedEnvelope): Promise<SfAgentSnapshot>;
+  /** Scopeless inventory: the envelope org selects the org, wire arity is just (signed). */
+  listConnectedOrgs(signed: RpcSignedEnvelope): Promise<Array<{ teamId: string; orgId: string; channelId: string }>>;
 }
 export interface SfAuthBindings { SF_AUTH?: SfAuthBinding }
 
@@ -20,7 +45,7 @@ function assertScope(scope: unknown): SfAuthScope {
   if (!s || typeof s.teamId !== 'string' || s.teamId.length === 0 || s.teamId.length > 128) {
     throw new Error('rpc_scope_not_configured');
   }
-  return { teamId: s.teamId, orgId: assertOrgId(s.orgId) };
+  return { teamId: s.teamId, orgId: normalizeOrgId(s.orgId) };
 }
 
 /** Timeout-only bound: application errors (401/404/413/503 codes) pass through
@@ -61,9 +86,30 @@ export function signedAuthBinding(binding: SfAuthBinding, key: string, opts?: { 
       }
     }
   };
+  /** Distinct teams owning one org (sandbox tenant picker). Scopeless wire
+   * call: the org rides only in the signed envelope, like sf-warmup's
+   * channel resolution. Same timeout-only retry discipline as scoped calls. */
+  const listOrgTeams = async (org: unknown): Promise<string[]> => {
+    const checked = normalizeOrgId(org);
+    for (let attempt = 0; ; attempt++) {
+      const signed = await signRpcArgs(key, checked, 'listConnectedOrgs', []);
+      try {
+        const rows = await withTimeout(() => wire.listConnectedOrgs(signed) as Promise<unknown>, timeoutMs);
+        if (!Array.isArray(rows)) throw new Error('SF_AUTH_RESPONSE_INVALID');
+        const teams = rows.filter((r): r is { teamId: string; orgId: string } =>
+          !!r && typeof r === 'object' && (r as { orgId: unknown }).orgId === checked &&
+          typeof (r as { teamId: unknown }).teamId === 'string' && ((r as { teamId: string }).teamId.length > 0));
+        return [...new Set(teams.map((t) => t.teamId))].sort();
+      } catch (error) {
+        if (!(error instanceof Error) || error.message !== 'SF_AUTH_RPC_TIMEOUT' || attempt >= 2) throw error;
+        await new Promise(resolve => setTimeout(resolve, Math.floor(250 * (attempt + 1) * (0.5 + Math.random()))));
+      }
+    }
+  };
   return {
     listAgentSnapshots: (scope: SfAuthScope) => call<SfAgentSummary[]>('listAgentSnapshots', [scope]),
     getAgentSnapshot: (scope: SfAuthScope, agentName: string) => call<SfAgentSnapshot>('getAgentSnapshot', [scope, agentName]),
+    listOrgTeams,
   };
 }
 
@@ -74,7 +120,7 @@ export type SignedAuthBinding = ReturnType<typeof signedAuthBinding>;
 export function parseSfAuthSelector(input: unknown): { org: string; agent?: string } {
   if (!input || typeof input !== 'object' || Array.isArray(input)) throw new Error('sf_auth_selector_invalid');
   const { org, agent } = input as Record<string, unknown>;
-  const out = { org: assertOrgId(org), agent: undefined as string | undefined };
+  const out = { org: normalizeOrgId(org), agent: undefined as string | undefined };
   if (agent !== undefined) {
     if (typeof agent !== 'string' || agent.length === 0 || agent.length > 255 || !/^[A-Za-z0-9_.-]+$/.test(agent)) {
       throw new Error('sf_auth_agent_invalid');

@@ -1,7 +1,7 @@
 import { expect, test } from 'bun:test';
 import { parseSfAuthSelector, sfSnapshotSource, type SfAgentSnapshot } from '../cli/sf-auth.ts';
 
-const ORG = '00Dxx0000000001EAE';
+const ORG = '00Dxx0000000001EAA';
 const SHA = 'a'.repeat(64);
 
 function snapshot(files: Array<{ path: string; content?: string }>, agentName = 'ServiceAgent'): SfAgentSnapshot {

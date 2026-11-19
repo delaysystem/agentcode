@@ -101,16 +101,19 @@ test('wrapper appends trailing envelope with org from scope', async () => {
     getAgentSnapshot: async (...a: unknown[]) => { calls.push(a); return {}; },
   };
   const api = signedAuthBinding(fake as never, KEY);
+  // SCOPE's suffix is not the valid checksum: the wrapper canonicalizes the
+  // scope org to 18-char form and the envelope follows the canonical scope.
+  const canonical = { teamId: 'team-test', orgId: '00Dxx0000000001EAA' };
   await api.listAgentSnapshots(SCOPE);
   expect(calls).toHaveLength(1);
-  expect(calls[0].slice(0, 1)).toEqual([SCOPE]);
+  expect(calls[0].slice(0, 1)).toEqual([canonical]);
   const signed = calls[0][1] as Record<string, string>;
   expect(signed.caller).toBe('agentcode');
-  expect(signed.org).toBe(ORG_A);
+  expect(signed.org).toBe(canonical.orgId);
   expect(typeof signed.signature).toBe('string');
   await api.getAgentSnapshot(SCOPE, 'ServiceAgent');
-  expect(calls[1].slice(0, 2)).toEqual([SCOPE, 'ServiceAgent']);
-  expect((calls[1][2] as Record<string, string>).org).toBe(ORG_A);
+  expect(calls[1].slice(0, 2)).toEqual([canonical, 'ServiceAgent']);
+  expect((calls[1][2] as Record<string, string>).org).toBe(canonical.orgId);
 });
 
 test('wrapper throws synchronously on bad key and never sends unsigned', () => {

@@ -1,6 +1,5 @@
 import { defaultIntegrations, integrationSettings } from '../cli/integrations.ts';
-import { parseSfAuthSelector, sfSnapshotSource, signedAuthBinding, type SfAuthBinding, type SfAgentSummary } from '../cli/sf-auth.ts';
-import { assertOrgId } from '../cli/sf-auth-sign.ts';
+import { normalizeOrgId, parseSfAuthSelector, sfSnapshotSource, signedAuthBinding, type SfAuthBinding, type SfAgentSummary } from '../cli/sf-auth.ts';
 // Agent web tester worker. Same engine as the CLI tester (simulator commands
 // run in-process, CEL runs in-process, corpora are bundled at build time).
 // Local dev only: encrypted sessions and registrations persist in local D1.
@@ -16,7 +15,7 @@ import { evaluateCel, precompileCel } from '../../n-cel/src/index.ts';
 import { CEL_ENGINE_VERSION, PROMPT_FILES, SOURCES, FILES } from './corpora.gen.ts';
 import { backendRetryDelayMs, errorStatus } from './error-status.ts';
 
-type WebEnv = Omit<Env,'LAYA'|'TRUST_LAYER'|'SF_AUTH'> & import('../cli/integrations.ts').IntegrationBindings & { WEB_STAGING_UNLOCK_KEY?: string; WEB_DEBUG_LOGS?: string }
+type WebEnv = Omit<Env,'LAYA'|'TRUST_LAYER'|'SF_AUTH'> & import('../cli/integrations.ts').IntegrationBindings & { WEB_STAGING_UNLOCK_KEY?: string; WEB_DEBUG_LOGS?: string; TRUST_ACCESS_EDGE?: string }
   & import('../cli/sf-auth.ts').SfAuthBindings & { SF_AUTH_CALLER_KEY?: string }
   & import('../cli/searcher.ts').SearcherBindings & { SEARCHER_CALLER_KEY?: string };
 
@@ -103,6 +102,15 @@ async function listSfAgents(env:WebEnv,team:string,org:unknown):Promise<SfAgentS
   try {
     const { org: checked } = parseSfAuthSelector({ org });
     return await sfApi(env).listAgentSnapshots({ teamId: team, orgId: checked });
+  } catch (error) { sfWebError(error); }
+}
+/** Teams owning one org, for the sandbox tenant picker. The org is
+ * normalized (15→18 char) before the signed lookup, like every snapshot
+ * selector, so a pasted short id still resolves. */
+async function listSfOrgTeams(env:WebEnv,org:unknown):Promise<{ org:string; teams:string[] }> {
+  try {
+    const checked = normalizeOrgId(org);
+    return { org: checked, teams: await sfApi(env).listOrgTeams(checked) };
   } catch (error) { sfWebError(error); }
 }
 function sourceMetadata(found:(typeof SOURCES)[number]) {
@@ -231,7 +239,7 @@ async function createSession(env: WebEnv, input: any) {
     if (bundle.policy.actionMode === 'real') {
       const sfAuthOrg = input?.sfAuth != null ? parseSfAuthSelector(input.sfAuth).org : undefined;
       let explicitOrg: string | undefined;
-      try { explicitOrg = input?.sfOrg !== undefined ? assertOrgId(input.sfOrg) : undefined; }
+      try { explicitOrg = input?.sfOrg !== undefined ? normalizeOrgId(input.sfOrg) : undefined; }
       catch { throw new Error('SF_ORG_INVALID'); }
       if (sfAuthOrg !== undefined && explicitOrg !== undefined && sfAuthOrg !== explicitOrg) throw new Error('SF_ORG_CONFLICT');
       if (sfAuthOrg === undefined && explicitOrg === undefined) throw new Error('SF_ORG_REQUIRED_FOR_REAL_MODE');
@@ -281,12 +289,17 @@ export default {
       for(let i=0;i<stagingKey.length;i++)diff|=stagingKey.charCodeAt(i)^supplied.charCodeAt(i);
       stagingUnlock=diff===0;
     }
-    if(env.SIMULATION_LOCAL!=='true' || (!['localhost','127.0.0.1','[::1]'].includes(url.hostname) && !stagingUnlock))return failure(new Error('FORBIDDEN'),403);
+    // Sandbox sits behind a Zero Trust Access application (service-token-only
+    // policy) that authenticates at the edge, so it skips the static-key
+    // gate. Local dev and staging keep the gate below.
+    const accessOnly = env.TRUST_ACCESS_EDGE === 'true';
+    if(!accessOnly && (env.SIMULATION_LOCAL!=='true' || (!['localhost','127.0.0.1','[::1]'].includes(url.hostname) && !stagingUnlock)))return failure(new Error('FORBIDDEN'),403);
     const origin=request.headers.get('origin');
     if(origin && origin!==url.origin)return failure(new Error('FORBIDDEN_ORIGIN'),403);
     try {
       if(path==='/api/sources' && request.method==='GET')return json({sources:SOURCES.map(s=>s.id)});
       if(path==='/api/sf-agents' && request.method==='GET')return json({agents:await listSfAgents(env,url.searchParams.get('team')??'',url.searchParams.get('org'))});
+      if(path==='/api/sf-org-teams' && request.method==='GET')return json(await listSfOrgTeams(env,url.searchParams.get('org')));
       if(path==='/api/source-setup' && request.method==='GET') {
         const sfOrg=url.searchParams.get('sfOrg')??'',sfAgent=url.searchParams.get('sfAgent')??'',team=url.searchParams.get('team')??'';
         const actionMode=url.searchParams.get('actionMode')??'auto';

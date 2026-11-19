@@ -20,6 +20,7 @@ export function friendlyError(message:string) {
   if(message.startsWith('ACTION_MOCK_OUTPUT_SCHEMA_INVALID'))return 'That result does not match the required fields. Review the required fields.';
   if(message.startsWith('INVALID_JSON')||message.startsWith('REQUEST_BODY_INVALID'))return 'The submitted values are invalid.';
   if(message==='SF_AGENT_NOT_FOUND')return 'No saved agent by that name for this org and team.';
+  if(message==='SF_ORG_NOT_CONNECTED')return 'This org is not connected in this environment. Connect it via the panel first.';
   if(message==='SF_AUTH_SELECTOR_INVALID'||message==='SF_AGENT_REQUIRED')return 'Enter a valid Salesforce org id and pick a saved agent.';
   if(message==='SF_AUTH_NOT_CONFIGURED'||message==='SF_AUTH_MISCONFIGURED')return 'Salesforce auth is not configured on this worker.';
   if(message==='SF_AGENT_TOO_LARGE')return 'That saved agent exceeds the size limit.';
@@ -52,6 +53,8 @@ export const listSources = (): Promise<{ sources: string[] }> => api('/api/sourc
 export const getSourceSetup = (source:string,actionMode='auto'): Promise<SourceSetup> => api('/api/source-setup?source='+encodeURIComponent(source)+'&actionMode='+encodeURIComponent(actionMode));
 export const listSfAgents = (org:string,team:string): Promise<{ agents: SfAgentSummary[] }> =>
   api('/api/sf-agents?org='+encodeURIComponent(org)+'&team='+encodeURIComponent(team));
+export const listSfOrgTeams = (org:string): Promise<{ org: string; teams: string[] }> =>
+  api('/api/sf-org-teams?org='+encodeURIComponent(org));
 export const getSfSourceSetup = (org:string,agent:string,team:string,actionMode='auto'): Promise<SourceSetup> =>
   api('/api/source-setup?sfOrg='+encodeURIComponent(org)+'&sfAgent='+encodeURIComponent(agent)+'&team='+encodeURIComponent(team)+'&actionMode='+encodeURIComponent(actionMode));
 export const createSession = (input: CreateSessionInput): Promise<SessionUpdate> => api('/api/sessions', { method: 'POST', body: JSON.stringify(input) });

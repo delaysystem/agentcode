@@ -44,8 +44,7 @@ async function envWithTeamAi(env: GatewayEnv, teamId: string): Promise<GatewayEn
   if (resolved.platformModel) return { ...env, TEAM_PLATFORM_MODEL: resolved.platformModel };
   return env;
 }
-import { parseSfAuthSelector, sfSnapshotSource, signedAuthBinding, type SfAgentSummary, type SfAuthBinding } from '../cli/sf-auth.ts';
-import { assertOrgId } from '../cli/sf-auth-sign.ts';
+import { normalizeOrgId, parseSfAuthSelector, sfSnapshotSource, signedAuthBinding, type SfAgentSummary, type SfAuthBinding } from '../cli/sf-auth.ts';
 
 export { readBounded };
 
@@ -229,7 +228,7 @@ async function sourceMetadata(found: CorpusSource) {
 export type ActionMode = 'auto' | 'console' | 'live' | 'real';
 
 export async function compileFor(env: GatewayEnv, found: CorpusSource, requestedMode?: string, opts?: { metadata?: Record<string, string>; contentHash?: string; excludedReferences?: string[] }) {
-  const providerKind: string = env.GATEWAY_PROVIDER ?? 'google';
+  const providerKind: string = env.GATEWAY_PROVIDER ?? 'groq';
   if (providerKind !== 'google' && providerKind !== 'google-direct' && providerKind !== 'groq' && providerKind !== 'workers-ai') throw httpError(500, 'GATEWAY_PROVIDER_INVALID');
   const bundled = found.policy ? structuredClone(found.policy) : undefined;
   const actionMode = (requestedMode ?? (bundled ? (bundled.actionMode === 'console' ? 'console' : bundled.actionMode === 'real' ? 'real' : 'live') : 'auto')) as ActionMode;
@@ -377,7 +376,7 @@ export async function createSession(env: GatewayEnv, identity: PanelIdentity, in
   if (bundle.policy.actionMode === 'real') {
     const sfAuthOrg = input.sfAuth != null ? parseSfAuthSelector(input.sfAuth).org : undefined;
     let explicitOrg: string | undefined;
-    try { explicitOrg = input.sfOrg !== undefined ? assertOrgId(input.sfOrg) : undefined; }
+    try { explicitOrg = input.sfOrg !== undefined ? normalizeOrgId(input.sfOrg) : undefined; }
     catch { throw httpError(400, 'SF_ORG_INVALID'); }
     if (sfAuthOrg !== undefined && explicitOrg !== undefined && sfAuthOrg !== explicitOrg) throw httpError(400, 'SF_ORG_CONFLICT');
     if (sfAuthOrg === undefined && explicitOrg === undefined) throw httpError(400, 'SF_ORG_REQUIRED_FOR_REAL_MODE');
