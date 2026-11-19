@@ -10,6 +10,13 @@ export function canonical(value: unknown): string {
     .map(([k,v]) => JSON.stringify(k) + ':' + canonical(v)).join(',') + '}';
 }
 export const hash = (value: unknown) => 'sha256:' + createHash('sha256').update(canonical(value)).digest('hex');
+/** Compiled-bundle cache identity (web_bundles, gateway_bundles). The
+ * runtime asserts the stamped irVersion + celEngine on every load, so both
+ * ride in the key: an engine or IR bump misses (recompile) instead of
+ * serving a bundle the runtime would reject. */
+export function bundleCacheKey(parts: { scope?: string; source: string; content: string; actionMode: string; provider?: string; celEngine: string; irVersion: string }): string {
+  return hash(parts);
+}
 export const clone = <T>(v: T): T => structuredClone(v);
 export function assert(condition: unknown, code: string): asserts condition { if (!condition) throw new Error(code); }
 export interface Span { file: string; line: number; column: number; endLine?: number }

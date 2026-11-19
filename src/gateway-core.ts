@@ -6,7 +6,7 @@ import { timingSafeEqual, createHmac } from 'node:crypto';
 import { executeCommand } from '../cli/commands.ts';
 import { Store, sessionView } from '../cli/store.ts';
 import { readBounded } from '../cli/prompts.ts';
-import { assert, hash } from '../cli/common.ts';
+import { assert, bundleCacheKey, hash, IR_VERSION } from '../cli/common.ts';
 import { GEMINI_3_5_FLASH_LITE_MODEL, GROQ_QWEN_27B_MODEL, WORKERS_AI_MODELS } from '../cli/providers.ts';
 import { validateTimeZone } from '../cli/time-context.ts';
 import { evaluateCel, precompileCel } from '../../n-cel/src/index.ts';
@@ -236,7 +236,7 @@ export async function compileFor(env: GatewayEnv, found: CorpusSource, requested
   // Snapshot turns skip the corpus import entirely (contentHash + metadata
   // injected); local-script turns load it for the cache key + file map.
   const contentHash = opts?.contentHash ?? hash((await loadCorpus()).FILES[found.file] ?? '');
-  const cacheKey = hash({ source: found.id, content: contentHash, actionMode, provider: providerKind });
+  const cacheKey = bundleCacheKey({ source: found.id, content: contentHash, actionMode, provider: providerKind, celEngine: CEL_ENGINE_VERSION, irVersion: IR_VERSION });
   const cached = await env.STATE.prepare('SELECT bundle, description FROM gateway_bundles WHERE cache_key = ?').bind(cacheKey)
     .first<{ bundle: string; description: string }>().catch(() => null);
   if (cached) return { bundle: JSON.parse(cached.bundle), description: JSON.parse(cached.description), actionMode };

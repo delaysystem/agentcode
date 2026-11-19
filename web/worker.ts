@@ -5,7 +5,7 @@ import { normalizeOrgId, parseSfAuthSelector, sfSnapshotSource, signedAuthBindin
 // Local dev only: encrypted sessions and registrations persist in local D1.
 //   bun run web:corpora && bun run web:build && bun run web
 import { Store, sessionView } from '../cli/store.ts';
-import { assert, hash } from '../cli/common.ts';
+import { assert, bundleCacheKey, hash, IR_VERSION } from '../cli/common.ts';
 import { readBounded } from '../cli/prompts.ts';
 import type { SessionSnapshot, SessionUpdate } from './contracts.ts';
 import { executeCommand } from '../cli/commands.ts';
@@ -152,7 +152,7 @@ function linkedContext(variables:Record<string,any>,supplied:unknown) {
   return parsed;
 }
 
-/** Content-keyed compiled-bundle cache (see gateway_bundles). Reads and
+/** Version-pinned compiled-bundle cache (see gateway_bundles). Reads and
  * writes fail soft: a missing table or corrupt row just means recompile. */
 async function readWebBundleCache(env:WebEnv,key:string):Promise<{bundle:any;description:any;policy:any}|null> {
   try {
@@ -205,11 +205,11 @@ async function createSession(env: WebEnv, input: any) {
   if (policy && (policy.executionMode !== 'local-live' || !['workers-ai', 'google'].includes(policy.provider?.kind) || policy.synthetic !== (policy.actionMode === 'console'))) throw new Error('LIVE_POLICY_REQUIRED');
   if (policy && (actionMode === 'console') !== (policy.actionMode === 'console')) throw new Error('ACTION_MODE_POLICY_MISMATCH');
   if (policy && (actionMode === 'real') !== (policy.actionMode === 'real')) throw new Error('ACTION_MODE_POLICY_MISMATCH');
-  const bundleCacheKey = hash({ scope: 'web-v1', source: found.id, content: contentHash, actionMode });
+  const cacheKey = bundleCacheKey({ scope: 'web-v1', source: found.id, content: contentHash, actionMode, celEngine: CEL_ENGINE_VERSION, irVersion: IR_VERSION });
   try {
     let agentDescription: any = null;
     let bundle: any = null;
-    const cached = await readWebBundleCache(env, bundleCacheKey);
+    const cached = await readWebBundleCache(env, cacheKey);
     if (cached) {
       bundle = cached.bundle; agentDescription = cached.description; policy = cached.policy;
       wlog(env, '[web] ' + id + ' bundle-cache hit ' + (Date.now() - t0) + 'ms');
@@ -225,7 +225,7 @@ async function createSession(env: WebEnv, input: any) {
       if (!compiled.bundle) throw detailed('COMPILATION_REJECTED: ' + JSON.stringify(compiled.diagnostics?.filter((d: any) => d.severity === 'error') ?? []), { requestId: id, source: found.file, diagnostics: compiled.diagnostics?.filter((d: any) => d.severity === 'error') ?? [], ...(snapshotFiles ? { snapshotFiles } : {}) });
       wlog(env, '[web] ' + id + ' compile ok ' + (Date.now() - t0) + 'ms');
       bundle = compiled.bundle; agentDescription = description.description;
-      await writeWebBundleCache(env, id, bundleCacheKey, found.id, bundle, agentDescription, policy);
+      await writeWebBundleCache(env, id, cacheKey, found.id, bundle, agentDescription, policy);
     }
     if (!bundle || !agentDescription || !policy) throw new Error('BUNDLE_CACHE_INVALID');
     const context = {
