@@ -10,6 +10,12 @@ export interface SfAgentSnapshot { agentName: string; jobId: string; sha: string
 
 /** Canonical 15-to-18 Salesforce id suffix alphabet (checksum encoding). */
 const SF_ID_SUFFIX_CHARS = 'ABCDEFGHIJKLMNOPQRSTUVWXYZ012345';
+/** Checksum structure: three 5-char blocks; block bit i is set when char i
+ * is uppercase A-Z (char codes 65-90), selecting one suffix char per block. */
+const SF_ID_BLOCKS = 3;
+const SF_ID_BLOCK_SIZE = 5;
+const SF_ID_UPPER_A = 65;
+const SF_ID_UPPER_Z = 90;
 
 /** Canonicalizes a Salesforce org id to its 18-char form. sf-auth stores
  * 18-char ids and matches them exactly, but Setup shows both forms and users
@@ -18,13 +24,13 @@ const SF_ID_SUFFIX_CHARS = 'ABCDEFGHIJKLMNOPQRSTUVWXYZ012345';
  * recomputed (an 18-char input with a wrong suffix still maps correctly). */
 export function normalizeOrgId(org: unknown): string {
   const id = assertOrgId(org);
-  const prefix = id.slice(0, 15);
+  const prefix = id.slice(0, SF_ID_BLOCKS * SF_ID_BLOCK_SIZE);
   let suffix = '';
-  for (let block = 0; block < 3; block++) {
+  for (let block = 0; block < SF_ID_BLOCKS; block++) {
     let flags = 0;
-    for (let i = 0; i < 5; i++) {
-      const c = prefix.charCodeAt(block * 5 + i);
-      if (c >= 65 && c <= 90) flags += 1 << i;
+    for (let i = 0; i < SF_ID_BLOCK_SIZE; i++) {
+      const c = prefix.charCodeAt(block * SF_ID_BLOCK_SIZE + i);
+      if (c >= SF_ID_UPPER_A && c <= SF_ID_UPPER_Z) flags += 1 << i;
     }
     suffix += SF_ID_SUFFIX_CHARS[flags];
   }
