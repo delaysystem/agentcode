@@ -1,5 +1,5 @@
 import { defaultIntegrations, fastDobNet, fastNerModel, fastNerOutputTruncated, fastNerRawString, fastStreetNet, integrationSettings, isJunkFastNerEntity, parseFastNerEntities, TRUST_FAST_NER_MAX_TOKENS, TRUST_FAST_NER_PROMPT } from '../cli/integrations.ts';
-import { localSemanticNer } from '../cli/local-ner.ts';
+import { compareNerSpans, localSemanticNer } from '../cli/local-ner.ts';
 import { groundFastNerEntities } from '../cli/ner-span-cache.ts';
 import { normalizeOrgId, parseSfAuthSelector, sfSnapshotSource, signedAuthBinding, type SfAuthBinding, type SfAgentSummary } from '../cli/sf-auth.ts';
 // Agent web tester worker. Same engine as the CLI tester (simulator commands
@@ -351,6 +351,25 @@ export default {
           }
         }
         return json({models:['local-ner/v1'],reps,samples});
+      }
+      // Dev-only local-vs-model disagreement check. Response contains counts
+      // only - no text, tenant, or channel data leaves the Worker.
+      if(path==='/api/dev/ner-shadow' && request.method==='POST') {
+        assert((env as any).NER_BENCH==='1','NOT_FOUND');
+        assert(env.AI,'AI_BINDING_REQUIRED');
+        const input=await body(request);
+        assert(Array.isArray(input.texts)&&input.texts.length>0&&input.texts.length<=40,'NER_BENCH_TEXTS_REQUIRED');
+        assert(input.texts.every((text:unknown)=>typeof text==='string'&&text.length>0&&text.length<=4000),'NER_BENCH_TEXT_INVALID');
+        const samples:any[]=[];
+        for(const text of input.texts as string[]){
+          const nets=[...fastStreetNet(text),...fastDobNet(text)];
+          const local=localSemanticNer(text,nets);
+          const raw=await (env.AI as any).run(fastNerModel(env),{messages:[{role:'system',content:TRUST_FAST_NER_PROMPT},{role:'user',content:text}],temperature:0,max_tokens:TRUST_FAST_NER_MAX_TOKENS},{gateway:{id:env.CLOUDFLARE_AI_GATEWAY_ID??'default',skipCache:true}});
+          const entities=fastNerOutputTruncated(raw)?[]:parseFastNerEntities(raw);
+          const model=groundFastNerEntities(entities,text);
+          samples.push({chars:text.length,uncertain:local.uncertain,...compareNerSpans([...nets,...local.spans],model)});
+        }
+        return json({samples});
       }
       if(path==='/api/sf-agents' && request.method==='GET')return json({agents:await listSfAgents(env,url.searchParams.get('team')??'',url.searchParams.get('org'))});
       if(path==='/api/sf-org-teams' && request.method==='GET')return json(await listSfOrgTeams(env,url.searchParams.get('org')));

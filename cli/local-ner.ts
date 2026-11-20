@@ -6,20 +6,24 @@
  * PHONE, IP, CARD, SSN) and street addresses / birthdates remain with the
  * deterministic trust layers, which already run concurrently.
  *
- * Safety contract: this recognizer NEVER silently drops a capitalized
- * candidate it cannot classify. It returns `uncertain: true` and the caller
- * falls back to the full Llama NER, so a missed entity degrades to the
- * existing recall, not to an unprotected payload.
+ * Safety contract: the recognizer fails closed whenever the local net cannot
+ * anchor a candidate (unknown single token, lowercase name cue, oversize
+ * chunk). The caller then runs the Workers AI model, so a miss degrades to the
+ * existing recall instead of an unprotected payload. Shadow mode compares
+ * both paths against real traffic without logging text.
  */
 
 import {
   LOCAL_NER_CITIES,
+  LOCAL_NER_LOWERCASE_CUES,
   LOCAL_NER_MAX_CANDIDATE_TOKENS,
   LOCAL_NER_MAX_CHARS,
   LOCAL_NER_MIN_NAME_TOKENS,
   LOCAL_NER_NON_ENTITY_WORDS,
   LOCAL_NER_ORG_NAMES,
   LOCAL_NER_ORG_SUFFIXES,
+  LOCAL_NER_SHADOW_LOG_SAMPLE,
+  LOCAL_NER_TITLE_PREFIXES,
 } from './local-ner-config.ts';
 
 export interface LocalNerSpan {
@@ -31,12 +35,22 @@ export interface LocalNerSpan {
 
 export interface LocalNerResult {
   spans: LocalNerSpan[];
-  /** True when an unknown capitalized candidate needs the LLM backfill. */
+  /** True when the caller must run the Workers AI model for this chunk. */
   uncertain: boolean;
 }
 
-/** Capitalized word sequences, including possessives and hyphenated names. */
-const CAPITALIZED_SEQUENCE = /\b[A-Z][A-Za-z'’\-]*(?:[ \t]+[A-Z][A-Za-z'’\-]*)*\b/g;
+/** Count-only comparison of the local and model span sets. No text is logged. */
+export interface NerShadowComparison {
+  localCount: number;
+  modelCount: number;
+  missingFromLocal: number;
+  extraInLocal: number;
+  typeMismatch: number;
+}
+
+/** Unicode-aware capitalized sequences. Lookarounds (not \b) are used so a
+ * token ending in a non-ASCII letter still gets a boundary. */
+const CAPITALIZED_SEQUENCE = /(?<![\p{L}\p{N}])[\p{Lu}][\p{L}\p{M}'’\-]*(?:[ \t]+[\p{Lu}][\p{L}\p{M}'’\-]*)*(?![\p{L}\p{N}])/gu;
 
 /** Labeled birthdates, including the copula form ("date of birth is …") that
  * the existing fastDobNet net does not cover (cli/integrations.ts:198). */
@@ -46,8 +60,29 @@ const LABELED_DOB = /\b(?:date\s+of\s+birth|birthdate|birthday|dob|born)\b[\s:]+
  * arbitrary proper noun. Keeps single-token masking conservative. */
 const LOCATION_PREPOSITION = /\b(?:in|at|from|near|to|of)\s+$/i;
 
+/** Diacritic marks removed for gazetteer lookups only (María -> maria). */
+const DIACRITICS = /\p{M}/gu;
+const TRIM_PUNCTUATION = /[.’']/g;
+const lookup = (token: string): string => token.toLowerCase().normalize('NFD').replace(DIACRITICS, '').replace(TRIM_PUNCTUATION, '');
+
 const isCovered = (start: number, end: number, spans: readonly { start: number; end: number }[]): boolean =>
   spans.some(span => span.start < end && span.end > start);
+
+/** High-confidence classification that keeps the whole matched sequence. */
+const anchoredType = (tokens: readonly string[], lower: readonly string[], before: string): string | null => {
+  if (tokens.length >= LOCAL_NER_MIN_NAME_TOKENS && tokens.length <= LOCAL_NER_MAX_CANDIDATE_TOKENS) {
+    if (LOCAL_NER_ORG_SUFFIXES.has(lower[lower.length - 1])) return 'ORG';
+    if (LOCAL_NER_CITIES.has(lower.join(''))) return 'ADDRESS';
+    if (LOCATION_PREPOSITION.test(before)) return 'ADDRESS';
+    return null;
+  }
+  if (tokens.length === 1) {
+    if (LOCAL_NER_ORG_NAMES.has(lower[0])) return 'ORG';
+    if (LOCAL_NER_CITIES.has(lower[0])) return 'ADDRESS';
+    if (LOCATION_PREPOSITION.test(before)) return 'ADDRESS';
+  }
+  return null;
+};
 
 /**
  * Recognize anchored entities in `text`.
@@ -68,6 +103,7 @@ export function localSemanticNer(
 
   const spans: LocalNerSpan[] = [];
   let uncertain = false;
+  let sawCapitalized = false;
 
   LABELED_DOB.lastIndex = 0;
   let dob: RegExpExecArray | null;
@@ -84,42 +120,91 @@ export function localSemanticNer(
   let match: RegExpExecArray | null;
 
   while ((match = CAPITALIZED_SEQUENCE.exec(text)) !== null) {
+    sawCapitalized = true;
     const raw = match[0];
     const start = match.index;
     const end = start + raw.length;
     if (isCovered(start, end, deterministicSpans)) continue;
 
-    const tokens = raw.split(/[ \t]+/);
-    const lower = tokens.map(token => token.toLowerCase());
+    // Keep separators so stripped prefixes can be translated into an exact
+    // offset for the remaining name (no reconstruction of user text).
+    const parts = raw.split(/([ \t]+)/);
     const before = text.slice(Math.max(0, start - 16), start);
-    let type: string | null = null;
+    const allWords = parts.filter((_, index) => index % 2 === 0);
+    const allLower = allWords.map(lookup);
 
-    if (tokens.length >= LOCAL_NER_MIN_NAME_TOKENS && tokens.length <= LOCAL_NER_MAX_CANDIDATE_TOKENS) {
-      // A capitalized multi-token sequence is a name-like PII candidate even
-      // when neither token is a gazetteer anchor. Type is chosen conservatively
-      // (suffix > city > person); masking is what matters, and a wrong type
-      // only changes the synthetic format, never whether the text is masked.
-      if (LOCAL_NER_ORG_SUFFIXES.has(lower[lower.length - 1])) type = 'ORG';
-      else if (LOCAL_NER_CITIES.has(lower.join(''))) type = 'ADDRESS';
-      else if (LOCATION_PREPOSITION.test(before)) type = 'ADDRESS';
-      else if (!LOCAL_NER_NON_ENTITY_WORDS.has(lower[0])) type = 'PERSON';
-    } else if (tokens.length === 1) {
-      if (LOCAL_NER_ORG_NAMES.has(lower[0])) type = 'ORG';
-      else if (LOCAL_NER_CITIES.has(lower[0])) type = 'ADDRESS';
-      else if (LOCATION_PREPOSITION.test(before)) type = 'ADDRESS';
-    }
-
-    if (type) {
-      // Grounding is verbatim by construction: the span is the regex match.
-      spans.push({ text: raw, type, start, end });
+    const whole = anchoredType(allWords, allLower, before);
+    if (whole) {
+      spans.push({ text: raw, type: whole, start, end });
       continue;
     }
 
-    // Benign prose: every token is a known non-entity word.
-    if (lower.every(token => LOCAL_NER_NON_ENTITY_WORDS.has(token))) continue;
-    // Unknown capitalized candidate: fail closed to the LLM.
-    uncertain = true;
+    let pos = 0;
+    // Honorifics and function words at the front are prefixes, not name parts.
+    while (pos < parts.length && parts.length - pos > 1 &&
+      (LOCAL_NER_NON_ENTITY_WORDS.has(lookup(parts[pos])) || LOCAL_NER_TITLE_PREFIXES.has(lookup(parts[pos])))) {
+      pos += 2;
+    }
+    const rest = parts.slice(pos);
+    if (!rest.length) continue;
+    const words = rest.filter((_, index) => index % 2 === 0);
+    const lower = words.map(lookup);
+    // Closed-class words and sentence starters are never entities.
+    if (lower.every(word => LOCAL_NER_NON_ENTITY_WORDS.has(word))) continue;
+    // A lone honorific ("Dr.") belongs to the following match, not this one.
+    if (words.length === 1 && LOCAL_NER_TITLE_PREFIXES.has(lower[0])) continue;
+    if (words.length > LOCAL_NER_MAX_CANDIDATE_TOKENS) {
+      uncertain = true;
+      continue;
+    }
+
+    const type = anchoredType(words, lower, before) ?? (words.length >= LOCAL_NER_MIN_NAME_TOKENS ? 'PERSON' : null);
+    if (type) {
+      const textStart = start + parts.slice(0, pos).join('').length;
+      const name = rest.join('');
+      spans.push({ text: name, type, start: textStart, end: textStart + name.length });
+    } else {
+      // Unknown single capitalized candidate: fail closed to the model.
+      uncertain = true;
+    }
   }
 
+  // Lowercase PII is invisible to the capitalization net. If the chunk looks
+  // like it introduces a person but contains no capitalized candidate at all,
+  // the model must run rather than silently passing the name through.
+  if (!sawCapitalized && LOCAL_NER_LOWERCASE_CUES.test(text)) uncertain = true;
+
   return { spans, uncertain };
+}
+
+/** Compare local and model span sets by grounded text + type. Used by shadow
+ * mode only; returns counts so no PII ever reaches a log or metric. */
+export function compareNerSpans(
+  local: readonly LocalNerSpan[],
+  model: readonly LocalNerSpan[],
+): NerShadowComparison {
+  const modelTexts = new Set(model.map(span => span.text));
+  const localTexts = new Set(local.map(span => span.text));
+  let missingFromLocal = 0;
+  let extraInLocal = 0;
+  let typeMismatch = 0;
+  for (const text of modelTexts) if (!localTexts.has(text)) missingFromLocal++;
+  for (const text of localTexts) if (!modelTexts.has(text)) extraInLocal++;
+  for (const text of localTexts) {
+    if (!modelTexts.has(text)) continue;
+    const localTypes = new Set(local.filter(span => span.text === text).map(span => span.type));
+    const modelTypes = new Set(model.filter(span => span.text === text).map(span => span.type));
+    if ([...localTypes].some(type => !modelTypes.has(type)) || [...modelTypes].some(type => !localTypes.has(type))) typeMismatch++;
+  }
+  return { localCount: local.length, modelCount: model.length, missingFromLocal, extraInLocal, typeMismatch };
+}
+
+/** Sampled, count-only shadow log. No text, tenant, or channel data. */
+export function maybeLogNerShadow(
+  chars: number,
+  comparison: NerShadowComparison,
+  sample: () => number = Math.random,
+): void {
+  if (sample() >= LOCAL_NER_SHADOW_LOG_SAMPLE) return;
+  console.log(JSON.stringify({ event: 'ner_shadow', chars, ...comparison }));
 }

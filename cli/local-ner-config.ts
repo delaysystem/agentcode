@@ -43,7 +43,8 @@ export const LOCAL_NER_ORG_NAMES: ReadonlySet<string> = new Set((
 export const LOCAL_NER_CITIES: ReadonlySet<string> = new Set((
   'springfield boston seattle london paris tokyo berlin madrid rome toronto vancouver sydney melbourne auckland dublin edinburgh manchester ' +
   'newyork york chicago houston dallas denver miami atlanta boston philadelphia phoenix sanfrancisco losangeles sandiego portland austin ' +
-  'detroit minneapolis cleveland pittsburgh baltimore washington nashville charlotte orlando lasvegas honolulu anchorage'
+  'detroit minneapolis cleveland pittsburgh baltimore washington nashville charlotte orlando lasvegas honolulu anchorage ' +
+  'newyorkcity sanantonio sanrafael neworleans saltlakecity'
 ).trim().split(/\s+/));
 
 /** Words that can be capitalized in prose but are never a PERSON/ORG/ADDRESS. */
@@ -52,7 +53,7 @@ export const LOCAL_NER_NON_ENTITY_WORDS: ReadonlySet<string> = new Set((
   'is are was were be been being am do does did have has had can could would should may might must will shall ' +
   'the a an and or but nor yet so for from with into onto over under above below about after before during since until through against between ' +
   'hello hi hey good morning afternoon evening please thank thanks dear regards sincerely respectfully yes no okay ' +
-  'ok send tell contact check find get give make need want let see look call write read open close create update delete list show add remove change confirm verify ensure note remember sorry ' +
+  'ok meet ask ask regarding concerning send tell contact check find get give make need want let see look call write read open close create update delete list show add remove change confirm verify ensure note remember sorry ' +
   'monday tuesday wednesday thursday friday saturday sunday january february march april may june july august september october november december ' +
   'new york san francisco los angeles las vegas'
 ).trim().split(/\s+/));
@@ -64,6 +65,22 @@ export const LOCAL_NER_MAX_CANDIDATE_TOKENS = 4;
 /** Minimum token count for a capitalized sequence to be a name candidate.
  * Single tokens are considered only via ORG/LOC gazetteer anchors. */
 export const LOCAL_NER_MIN_NAME_TOKENS = 2;
+
+/** English honorifics. A token in this set is a prefix to a PERSON name, never
+ * part of it. Origin: standard English titles used in postal/CRM addresses. */
+export const LOCAL_NER_TITLE_PREFIXES: ReadonlySet<string> = new Set((
+  'mr mrs ms miss dr prof rev hon sir madam'
+).trim().split(/\s+/));
+
+/** Phrases that introduce an uncapitalized person name. When a chunk contains
+ * one of these and no capitalized name candidate at all, the caller must fall
+ * back to the model: lowercase PII is invisible to the capitalization net.
+ * Origin: common CRM/conversation phrases that precede a person's name. */
+export const LOCAL_NER_LOWERCASE_CUES: RegExp = /\b(?:name is|my name|contact|call|email|customer|client|attn|dear|surname|first name|last name|person named)\b/i;
+
+/** Fraction of shadow comparisons logged. Origin: matches the per-turn AI
+ * usage sample rate in cli/ai-meter.ts:156 (AI_METER_LOG_SAMPLE). */
+export const LOCAL_NER_SHADOW_LOG_SAMPLE = 0.05;
 
 /** Max input chars scanned by the local NER in one call. Larger inputs use the
  * caller's existing chunking (cli/integrations.ts:542). */

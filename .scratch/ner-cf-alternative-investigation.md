@@ -121,3 +121,33 @@ Regression gate: `bun test test/*.test.ts` -> 572 pass, 0 fail. The full
 
 Feature is opt-in (`TRUST_LOCAL_NER=1`); default path is byte-for-byte the
 existing model path, so production behavior is unchanged until enabled.
+
+## Hardening pass (2026-11-20, "prod ready")
+
+Diagnosed failures in the first version and fixed the mechanisms, not symptoms:
+- ASCII-only regex truncated `María José García` to `Ask Mar`. Replaced with
+  Unicode property escapes plus NFD diacritic folding for gazetteer lookups.
+- Sentence-initial imperatives were captured as names (`Meet Dr` -> PERSON).
+  Honorifics and closed-class verbs are now stripped as prefixes; the generic
+  sentence-start strip heuristic was removed because it dropped real names.
+- Lowercase PII passed through silently. A name-introducing cue with zero
+  capitalized candidates now forces the LLM backfill.
+- Added `TRUST_NER_SHADOW=1`: both paths run, the model stays authoritative,
+  and a sampled log emits counts only (event `ner_shadow`, no text/tenant/PII).
+
+Verification after fixes (same real `wrangler dev` stack, real remote AI):
+- 8-text corpus: local 100% recall, 0 uncertain, 0.5 extra/run.
+- 40 real Contact fixtures: 40/40 anchored, 40/40 names, 40/40 cities,
+  0 LLM fallbacks, exactly 2 spans/sentence.
+- Shadow vs live Llama on 8-text corpus: 13 local spans vs 13 model spans;
+  1 missing (model-only "Sunday" false positive), 1 extra (local-only Boston),
+  1 type difference.
+- Shadow vs live Llama on 40 real fixtures: 80 vs 80 spans, **0 disagreements**.
+- Speed: 60 in-Worker round-trips in 0.05 s wall (~0.8 ms each incl. HTTP)
+  vs model p50 411 ms -> still >400x.
+- `bun test test/*.test.ts`: 578 pass, 0 fail.
+
+Rollout: enable `TRUST_NER_SHADOW=1` + `TRUST_LOCAL_NER=1` in staging first,
+watch `ner_shadow` disagreements, then enable `TRUST_LOCAL_NER=1` alone.
+Uncertain chunks always fall back to the model, so enabling cannot reduce
+recall below the existing path.

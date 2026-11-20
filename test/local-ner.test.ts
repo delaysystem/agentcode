@@ -1,5 +1,5 @@
 import { expect, test } from 'bun:test';
-import { localSemanticNer } from '../cli/local-ner.ts';
+import { compareNerSpans, localSemanticNer } from '../cli/local-ner.ts';
 import { LOCAL_NER_MAX_CHARS } from '../cli/local-ner-config.ts';
 import { IntegrationPipeline, fastDobNet, fastStreetNet, integrationSettings } from '../cli/integrations.ts';
 import type { Session } from '../cli/store.ts';
@@ -105,6 +105,59 @@ test('a single unknown capitalized token still calls the model (fail closed)', a
   const out = await pipe.protect(s, { msg: 'Please contact Zzqxx about the invoice.' }, 'input');
   expect(calls).toHaveLength(1);
   expect(out.msg).toContain('Person');
+});
+
+test('Unicode names and honorific sentence starters are anchored correctly', () => {
+  const unicode = found('Ask María José García about invoice 42.');
+  expect(unicode.uncertain).toBe(false);
+  expect(unicode.spans.some(span => span.text === 'María José García' && span.type === 'PERSON')).toBe(true);
+
+  const titled = found('Meet Dr. Jane Roe at 5 pm.');
+  expect(titled.uncertain).toBe(false);
+  expect(titled.spans.some(span => span.text === 'Jane Roe' && span.type === 'PERSON')).toBe(true);
+  expect(titled.spans.some(span => span.text.includes('Meet'))).toBe(false);
+});
+
+test('an uncapitalized name cue fails closed to the model', () => {
+  const result = found('please contact john smith in boston about the order');
+  expect(result.uncertain).toBe(true);
+  expect(result.spans).toEqual([]);
+});
+
+test('a lowercase cue-free question is a clean no-op', () => {
+  const result = found('what are your opening hours on sunday');
+  expect(result.uncertain).toBe(false);
+  expect(result.spans).toEqual([]);
+});
+
+test('multi-word cities after a preposition stay one ADDRESS span', () => {
+  const result = found('Please contact Frayda Dowsing in San Antonio about the booking.');
+  expect(result.uncertain).toBe(false);
+  expect(result.spans.some(span => span.text === 'San Antonio' && span.type === 'ADDRESS')).toBe(true);
+});
+
+test('shadow comparison reports counts only, never text', () => {
+  const local = [{ text: 'Jane Roe', type: 'PERSON', start: 0, end: 8 }];
+  const model = [{ text: 'Jane Roe', type: 'ORG', start: 0, end: 8 }, { text: 'Boston', type: 'ADDRESS', start: 10, end: 16 }];
+  const result = compareNerSpans(local, model);
+  expect(result).toEqual({ localCount: 1, modelCount: 2, missingFromLocal: 1, extraInLocal: 0, typeMismatch: 1 });
+  expect(JSON.stringify(result)).not.toContain('Jane');
+  expect(JSON.stringify(result)).not.toContain('Boston');
+});
+
+test('TRUST_NER_SHADOW keeps the model authoritative while comparing', async () => {
+  const calls: any[] = [];
+  const pipe = new IntegrationPipeline({
+    TRUST_LAYER: { detect: async () => ({ spans: [], count: 0 }), moderate: async () => ({ safe: true, action: 'allow' }) },
+    AI: { async run(model: string, params: any) { calls.push({ model, params }); return { response: '[{"text":"Sunday","type":"ORG"}]' }; } },
+    TRUST_LOCAL_NER: '1',
+    TRUST_NER_SHADOW: '1',
+  } as any);
+  const s = session();
+  pipe.begin(s, Date.now() + 60000);
+  const out = await pipe.protect(s, { msg: 'What are your opening hours on Sunday?' }, 'input');
+  expect(calls).toHaveLength(1);
+  expect(out.msg).toContain('Organization ');
 });
 
 test('TRUST_LOCAL_NER unset keeps the model path unchanged', async () => {

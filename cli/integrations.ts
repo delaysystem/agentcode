@@ -4,7 +4,7 @@ import type { TraceRecorder } from './trace.ts';
 import { recordGlobalAttempt, runAiModel, type TurnAiMeter } from './ai-meter.ts';
 import { isAccountExhaustion, ladderConfigFromEnv, recordDegradedChunk, workersAiBreaker } from './fallback-ladder.ts';
 import { NerSpanCache, groundFastNerEntities, remapBatchedSpans, splitNerLines, type FastNerEntity } from './ner-span-cache.ts';
-import { localSemanticNer } from './local-ner.ts';
+import { compareNerSpans, localSemanticNer, maybeLogNerShadow } from './local-ner.ts';
 export { groundFastNerEntities } from './ner-span-cache.ts';
 export type { FastNerEntity } from './ner-span-cache.ts';
 
@@ -22,6 +22,9 @@ export interface IntegrationBindings {
   /** In-Worker local semantic NER. Opt-in: '1'/'on'/'true'/'yes' enables it;
    * unset keeps the Workers AI model path unchanged. */
   TRUST_LOCAL_NER?: string;
+  /** Validation mode: run both paths, keep the model result authoritative,
+   * and log count-only disagreements. Opt-in like TRUST_LOCAL_NER. */
+  TRUST_NER_SHADOW?: string;
   /** Model override for fast NER (must be a Workers AI text-generation id).
    * Unset keeps the benchmarked default. Dev/staging tuning only: changing it
    * changes extraction quality, so production must be measured before a
@@ -428,6 +431,11 @@ export class IntegrationPipeline {
     const flag=(this.env.TRUST_LOCAL_NER??'').trim().toLowerCase();
     return ['1','on','true','yes'].includes(flag);
   }
+  private shadowNer(s:Session){
+    if(!this.localNer(s))return false;
+    const flag=(this.env.TRUST_NER_SHADOW??'').trim().toLowerCase();
+    return ['1','on','true','yes'].includes(flag);
+  }
   private spanCache(){
     const kill=this.env.TRUST_SPAN_CACHE;
     if(typeof kill==='string' && ['0','off','false','no'].includes(kill.trim().toLowerCase()))return false;
@@ -504,14 +512,24 @@ export class IntegrationPipeline {
     const nets=[...fastStreetNet(chunk),...fastDobNet(chunk)];
     const local=this.localNer(s)?localSemanticNer(chunk,nets):null;
     const useLocal=local!==null && !local.uncertain;
-    const semanticCall=useLocal
-      ?()=>Promise.resolve({spans:local!.spans,entities:local!.spans.length,outChars:0,truncated:false})
-      :()=>this.fastNerScan(chunk);
+    const shadow=useLocal && this.shadowNer(s);
+    // Shadow mode keeps the model authoritative so production semantics are
+    // identical; the local result is compared only for count-only telemetry.
+    const shadowModel=shadow?this.fastNerScan(chunk).catch(()=>null):null;
+    const semanticCall=shadow
+      ?()=>shadowModel!.then(result=>result??{spans:local!.spans,entities:local!.spans.length,outChars:0,truncated:false})
+      :useLocal
+        ?()=>Promise.resolve({spans:local!.spans,entities:local!.spans.length,outChars:0,truncated:false})
+        :()=>this.fastNerScan(chunk);
     const [detected,ner]=await Promise.all([
       this.deterministicDetect(s,chunk,lane,note),
       this.rpc(s,'TRUST_FAST_NER',semanticCall,lane,
-        {kind:'integration',name:`Trust fast NER (${lane})`,input:{lane,chars:chunk.length,mode:useLocal?'local':'model',...note},output:(r:any)=>({spans:Array.isArray(r?.spans)?r.spans.length:0,types:[...new Set((Array.isArray(r?.spans)?r.spans:[]).map((x:any)=>x?.type).filter((t:any)=>typeof t==='string'))],models:[useLocal?LOCAL_NER_MODEL_ID:fastNerModel(this.env)],...(typeof r?.entities==='number'?{entities:r.entities}:{}),...(typeof r?.outChars==='number'?{outChars:r.outChars}:{}),...(r?.truncated===true?{truncated:true}:{})})}),
+        {kind:'integration',name:`Trust fast NER (${lane})`,input:{lane,chars:chunk.length,mode:shadow?'shadow':useLocal?'local':'model',...note},output:(r:any)=>({spans:Array.isArray(r?.spans)?r.spans.length:0,types:[...new Set((Array.isArray(r?.spans)?r.spans:[]).map((x:any)=>x?.type).filter((t:any)=>typeof t==='string'))],models:[useLocal&&!shadow?LOCAL_NER_MODEL_ID:fastNerModel(this.env)],...(typeof r?.entities==='number'?{entities:r.entities}:{}),...(typeof r?.outChars==='number'?{outChars:r.outChars}:{}),...(r?.truncated===true?{truncated:true}:{})})}),
     ]);
+    if(shadowModel){
+      const modelResult=await shadowModel;
+      if(modelResult)maybeLogNerShadow(chunk.length,compareNerSpans(local!.spans,modelResult.spans));
+    }
     assert(Array.isArray(ner.spans),'TRUST_RESPONSE_INVALID');
     const deterministic=[...detected,...nets];
     // A generation-cap truncation fails closed WITHOUT discarding the exact
