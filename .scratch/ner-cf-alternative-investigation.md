@@ -166,3 +166,39 @@ normal chunks keep the fast path.
 Verified in a real Worker: lowercase-only texts -> uncertain, mixed-case texts
 and all 40 real fixtures -> anchored; 60 normal round-trips in 0.01 s wall.
 `bun test test/*.test.ts` -> 579 pass, 0 fail. All four typecheck targets clean.
+
+## Lowercase support options 1-5 (2026-11-20)
+
+All additive/opt-in; none enabled in prod by this change.
+1. `replaceMappedInsensitive` in `cli/integrations.ts`: casing variants of
+   already-proven session PII are substituted. Zero new false positives.
+2. `cli/tenant-name-gazetteer.ts` + migration `0014_tenant_name_gazetteer.sql`:
+   opt-in `TRUST_TENANT_GAZETTEER=1`. Reads Contact first/last names from the
+   active tenant via signed SF_AUTH + SOQL; seals them with the existing
+   AES-GCM Store per (tenant, org) in D1; one-hour isolate/D1 cache. Matching
+   requires an adjacent first+last pair from that tenant. No global list.
+3. Strict cue capture (`LOCAL_NER_LOWERCASE_CUE_CAPTURE`) for `contact/called/…`
+   followed by a lowercase name-shaped run.
+4. Ambiguity-filtered given-name dictionary (`LOCAL_NER_LOWERCASE_AMBIGUOUS`)
+   for lowercase runs; leading/trailing function words trimmed by offset.
+5. Opt-in `TRUST_NER_SEGMENT=1`: when local anchors trim input below 70%, the
+   model scans only suspect windows and spans are remapped to chunk offsets.
+
+All lowercase results are additive: `uncertain` remains true so Llama still
+runs; the local layer can only add spans. Verified in a real Worker:
+`john smith called today` and `please contact maria garcia …` yield lowercase
+PERSON spans and still request the model; `please mark the bill for may`
+yields no false spans; mixed-case corpus and 40 fixtures unchanged; 60 round
+trips in 0.02 s wall. `bun test test/*.test.ts` -> 593 pass, 0 fail; all four
+typecheck targets clean.
+
+### Small NER models for Workers (live HF catalog check)
+- Best fit: `onnx-community/TinyBERT-finetuned-NER-ONNX` int8 **14.5 MB**,
+  4 layers/312 hidden, CoNLL-03. Measured earlier: ~4.6 ms short / ~23.4 ms at
+  600 chars on native CPU. Cased, so it does not solve lowercase alone.
+- Smallest uncased: `onnx-community/distilbert-base-uncased-finetuned-conll03-english-ONNX`
+  int8 **66.9 MB**; `onnx-community/bert-base-NER-uncased-ONNX` int8 **109.7 MB**.
+  Both fit under the 128 MB isolate limit in principle, but ORT Web cannot
+  load in Workers (`URL.createObjectURL` unimplemented, data/remote module
+  imports rejected). A custom WASM runtime would be required.
+- No small English uncased ONNX NER export was found in the live catalog.

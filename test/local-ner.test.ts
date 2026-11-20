@@ -1,5 +1,5 @@
 import { expect, test } from 'bun:test';
-import { compareNerSpans, localSemanticNer } from '../cli/local-ner.ts';
+import { compareNerSpans, localSemanticNer, remapWindowSpans, suspectWindows } from '../cli/local-ner.ts';
 import { LOCAL_NER_MAX_CHARS } from '../cli/local-ner-config.ts';
 import { IntegrationPipeline, fastDobNet, fastStreetNet, integrationSettings } from '../cli/integrations.ts';
 import type { Session } from '../cli/store.ts';
@@ -118,18 +118,39 @@ test('Unicode names and honorific sentence starters are anchored correctly', () 
   expect(titled.spans.some(span => span.text.includes('Meet'))).toBe(false);
 });
 
-test('an uncapitalized name cue fails closed to the model', () => {
+test('an uncapitalized name cue fails closed and adds a lowercase span', () => {
   const result = found('please contact john smith in boston about the order');
   expect(result.uncertain).toBe(true);
+  expect(result.spans.some(span => span.text === 'john smith')).toBe(true);
+});
+
+test('lowercase names are found additively without dropping the model fallback', () => {
+  const a = found('john smith called today');
+  expect(a.uncertain).toBe(true);
+  expect(a.spans.some(span => span.text === 'john smith' && span.type === 'PERSON')).toBe(true);
+
+  const b = found('please contact maria garcia about the invoice');
+  expect(b.uncertain).toBe(true);
+  expect(b.spans.some(span => span.text === 'maria garcia' && span.type === 'PERSON')).toBe(true);
+});
+
+test('ambiguous lowercase words are not masked', () => {
+  const result = found('please mark the bill for may at the bank');
   expect(result.spans).toEqual([]);
 });
 
+test('lowercase name in a mixed-case chunk is still found', () => {
+  const result = found('Invoice 42: john smith called today');
+  expect(result.spans.some(span => span.text === 'john smith')).toBe(true);
+});
+
 test('all-lowercase chunks fail closed even with no cue phrase', () => {
-  for (const text of ['what are your opening hours on sunday', 'john smith called today']) {
-    const result = found(text);
-    expect(result.uncertain, text).toBe(true);
-    expect(result.spans).toEqual([]);
-  }
+  const question = found('what are your opening hours on sunday');
+  expect(question.uncertain).toBe(true);
+  expect(question.spans).toEqual([]);
+  const named = found('john smith called today');
+  expect(named.uncertain).toBe(true);
+  expect(named.spans.some(span => span.text === 'john smith')).toBe(true);
 });
 
 test('a mixed-case chunk keeps the local path (no global lowercase override)', () => {
@@ -142,6 +163,20 @@ test('multi-word cities after a preposition stay one ADDRESS span', () => {
   const result = found('Please contact Frayda Dowsing in San Antonio about the booking.');
   expect(result.uncertain).toBe(false);
   expect(result.spans.some(span => span.text === 'San Antonio' && span.type === 'ADDRESS')).toBe(true);
+});
+
+test('segmentation only trims long chunks and remaps spans exactly', () => {
+  const short = suspectWindows('contact john smith', [{ start: 8, end: 18 }]);
+  expect(short).toBeNull();
+
+  const filler = 'ordinary text here '.repeat(40);
+  const text = filler + 'john smith called today ' + filler;
+  const windows = suspectWindows(text, [{ start: filler.length, end: filler.length + 10 }]);
+  expect(windows).not.toBeNull();
+  const remapped = remapWindowSpans([
+    { text: 'john smith', start: 64, end: 74, type: 'PERSON' },
+  ], windows!);
+  expect(text.slice(remapped[0].start, remapped[0].end)).toBe('john smith');
 });
 
 test('shadow comparison reports counts only, never text', () => {

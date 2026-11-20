@@ -51,7 +51,7 @@ export const LOCAL_NER_CITIES: ReadonlySet<string> = new Set((
 export const LOCAL_NER_NON_ENTITY_WORDS: ReadonlySet<string> = new Set((
   'i my me we our us you your yours he him his she her hers they them their it its this that these those there here what when where why how who ' +
   'is are was were be been being am do does did have has had can could would should may might must will shall ' +
-  'the a an and or but nor yet so for from with into onto over under above below about after before during since until through against between ' +
+  'the a an and or but nor yet so in on at by of as for from with into onto over under above below about after before during since until through against between ' +
   'hello hi hey good morning afternoon evening please thank thanks dear regards sincerely respectfully yes no okay ' +
   'ok meet ask ask regarding concerning send tell contact check find get give make need want let see look call write read open close create update delete list show add remove change confirm verify ensure note remember sorry ' +
   'monday tuesday wednesday thursday friday saturday sunday january february march april may june july august september october november december ' +
@@ -77,6 +77,34 @@ export const LOCAL_NER_TITLE_PREFIXES: ReadonlySet<string> = new Set((
  * back to the model: lowercase PII is invisible to the capitalization net.
  * Origin: common CRM/conversation phrases that precede a person's name. */
 export const LOCAL_NER_LOWERCASE_CUES: RegExp = /\b(?:name is|my name|contact|call|email|customer|client|attn|dear|surname|first name|last name|person named)\b/i;
+
+/** Lowercase words that are both common English and plausible names/places.
+ * They are excluded from lowercase name anchoring to avoid masking ordinary
+ * prose ("mark the bill for may"). Origin: English modals/verbs/months and
+ * common given names with a high collision rate in ordinary text. */
+export const LOCAL_NER_LOWERCASE_AMBIGUOUS: ReadonlySet<string> = new Set((
+  'may will mark bill rose grace june july august china jordan georgia washington frank hope faith art golden christian ' +
+  'call called met spoke speak contact email customer client today tomorrow yesterday name names'
+).trim().split(/\s+/));
+
+/** Two or three adjacent lowercase words - a name-shaped run without casing. */
+export const LOCAL_NER_LOWERCASE_SEQUENCE: RegExp = /\b[a-z][a-z'’\-]*(?:[ \t]+[a-z][a-z'’\-]*){1,2}\b/g;
+
+/** A name-introducing cue followed by a lowercase name-shaped run. Capture
+ * group 1 is the candidate. Origin: the CRM/conversation cues already used
+ * for the uppercase fail-closed rule. */
+export const LOCAL_NER_LOWERCASE_CUE_CAPTURE: RegExp =
+  /\b(?:contact|called|call|met with|spoke (?:to|with)|email|customer|client)\s+([a-z][a-z'’\-]*(?:[ \t]+[a-z][a-z'’\-]*){1,2})\b/gi;
+
+/** Context characters kept on each side of a suspect window before sending it
+ * to the model. Origin: enough for a name's local preposition/verb context
+ * without approaching whole-chunk size. */
+export const LOCAL_NER_SEGMENT_CONTEXT_CHARS = 64;
+
+/** Segment only when the joined windows are below this fraction of the chunk.
+ * Origin: Workers AI call setup dominates latency, so trimming less than this
+ * buys no measurable speedup and only risks losing entities outside windows. */
+export const LOCAL_NER_SEGMENT_MAX_RATIO = 0.7;
 
 /** Any uppercase letter means the chunk has the casing signal the local net
  * needs. A chunk with no uppercase at all cannot be scanned for proper nouns:

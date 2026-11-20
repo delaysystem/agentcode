@@ -4,7 +4,8 @@ import type { TraceRecorder } from './trace.ts';
 import { recordGlobalAttempt, runAiModel, type TurnAiMeter } from './ai-meter.ts';
 import { isAccountExhaustion, ladderConfigFromEnv, recordDegradedChunk, workersAiBreaker } from './fallback-ladder.ts';
 import { NerSpanCache, groundFastNerEntities, remapBatchedSpans, splitNerLines, type FastNerEntity } from './ner-span-cache.ts';
-import { compareNerSpans, localSemanticNer, maybeLogNerShadow } from './local-ner.ts';
+import { compareNerSpans, localSemanticNer, maybeLogNerShadow, remapWindowSpans, suspectWindows } from './local-ner.ts';
+import { tenantNameGazetteer } from './tenant-name-gazetteer.ts';
 export { groundFastNerEntities } from './ner-span-cache.ts';
 export type { FastNerEntity } from './ner-span-cache.ts';
 
@@ -25,6 +26,17 @@ export interface IntegrationBindings {
   /** Validation mode: run both paths, keep the model result authoritative,
    * and log count-only disagreements. Opt-in like TRUST_LOCAL_NER. */
   TRUST_NER_SHADOW?: string;
+  /** Opt-in: enrich lowercase anchoring with the active tenant's Salesforce
+   * contact names (sealed, per-(tenant,org) cache). */
+  TRUST_TENANT_GAZETTEER?: string;
+  /** Opt-in: send only suspect windows to the model when it trims the input. */
+  TRUST_NER_SEGMENT?: string;
+  /** Storage + signed SF auth bindings required by the gazetteer. */
+  STATE?: D1Database;
+  SF_AUTH?: unknown;
+  SF_AUTH_CALLER_KEY?: string;
+  STATE_ENCRYPTION_KEY?: string;
+  AGENTCODE_STATE_KEY?: string;
   /** Model override for fast NER (must be a Workers AI text-generation id).
    * Unset keeps the benchmarked default. Dev/staging tuning only: changing it
    * changes extraction quality, so production must be measured before a
@@ -93,6 +105,17 @@ function replaceMapped(value:unknown,entries:{from:string;to:string}[]){
   const escaped=[...replacements.keys()].sort((a,b)=>b.length-a.length).map(text=>text.replace(/[.*+?^${}()|[\]\\]/g,'\\$&'));
   const pattern=new RegExp(escaped.join('|'),'g');
   return mapStrings(value,text=>text.replace(pattern,match=>replacements.get(match)!));
+}
+/** Case-insensitive counterpart for already-known PII. Only values proven to
+ * be PII in this session are passed in, so matching `alice@example.com` when
+ * the original was `Alice@Example.com` cannot introduce a new false positive. */
+function replaceMappedInsensitive(value:unknown,entries:{from:string;to:string}[]){
+  if(!entries.length)return value;
+  const replacements=new Map<string,string>();
+  for(const entry of entries)if(!replacements.has(entry.from.toLowerCase()))replacements.set(entry.from.toLowerCase(),entry.to);
+  const escaped=[...replacements.keys()].sort((a,b)=>b.length-a.length).map(text=>text.replace(/[.*+?^${}()|[\]\\]/g,'\\$&'));
+  const pattern=new RegExp(escaped.join('|'),'gi');
+  return mapStrings(value,text=>text.replace(pattern,match=>replacements.get(match.toLowerCase())!));
 }
 /** Prebuilt synthetic-to-original line restorer for span-cache lookups: one
  * regex serves every line of the round instead of rebuilding per lookup. */
@@ -436,6 +459,25 @@ export class IntegrationPipeline {
     const flag=(this.env.TRUST_NER_SHADOW??'').trim().toLowerCase();
     return ['1','on','true','yes'].includes(flag);
   }
+  private segmentNer(s:Session){
+    const flag=(this.env.TRUST_NER_SEGMENT??'').trim().toLowerCase();
+    return ['1','on','true','yes'].includes(flag);
+  }
+  /** Model call over reduced text when local anchors make that worthwhile.
+   * Spans are remapped to chunk offsets before the normal merge/guard path. */
+  private async modelSemantic(s:Session,chunk:string,local:{spans:Span[]}|null){
+    const windows=local&&this.segmentNer(s) ? suspectWindows(chunk,local.spans) : null;
+    if(!windows)return await this.fastNerScan(chunk);
+    const joined=windows.map(window=>window.text).join('\n');
+    const result=await this.fastNerScan(joined);
+    return {...result,spans:remapWindowSpans(result.spans,windows)};
+  }
+  private tenantGazetteer(s:Session){
+    const flag=(this.env.TRUST_TENANT_GAZETTEER??'').trim().toLowerCase();
+    if(!['1','on','true','yes'].includes(flag))return null;
+    if(!s.sfOrg||!s.sfChannelId)return null;
+    return tenantNameGazetteer(this.env,s.tenant,s.sfOrg,s.sfChannelId);
+  }
   private spanCache(){
     const kill=this.env.TRUST_SPAN_CACHE;
     if(typeof kill==='string' && ['0','off','false','no'].includes(kill.trim().toLowerCase()))return false;
@@ -510,7 +552,8 @@ export class IntegrationPipeline {
     // entity degrades to the existing recall instead of an unprotected
     // payload. The deterministic RPC still runs concurrently in both cases.
     const nets=[...fastStreetNet(chunk),...fastDobNet(chunk)];
-    const local=this.localNer(s)?localSemanticNer(chunk,nets):null;
+    const gazetteer=this.localNer(s)?await this.tenantGazetteer(s):null;
+    const local=this.localNer(s)?localSemanticNer(chunk,nets,gazetteer):null;
     const useLocal=local!==null && !local.uncertain;
     const shadow=useLocal && this.shadowNer(s);
     // Shadow mode keeps the model authoritative so production semantics are
@@ -520,7 +563,9 @@ export class IntegrationPipeline {
       ?()=>shadowModel!.then(result=>result??{spans:local!.spans,entities:local!.spans.length,outChars:0,truncated:false})
       :useLocal
         ?()=>Promise.resolve({spans:local!.spans,entities:local!.spans.length,outChars:0,truncated:false})
-        :()=>this.fastNerScan(chunk);
+        :local
+          ?async()=>{const model=await this.modelSemantic(s,chunk,local);return {...model,spans:[...model.spans,...local.spans]};}
+          :()=>this.fastNerScan(chunk);
     const [detected,ner]=await Promise.all([
       this.deterministicDetect(s,chunk,lane,note),
       this.rpc(s,'TRUST_FAST_NER',semanticCall,lane,
@@ -729,7 +774,9 @@ export class IntegrationPipeline {
     return out;
   }
   protectedKnown(s:Session,value:unknown){
-    return replaceMapped(value,(s.piiMap??[]).map(item=>({from:item.original,to:item.synthetic})));
+    const entries=(s.piiMap??[]).map(item=>({from:item.original,to:item.synthetic}));
+    // Exact pass first, then casing variants of the same proven PII values.
+    return replaceMappedInsensitive(replaceMapped(value,entries),entries);
   }
   async protect(s:Session,value:unknown,lane:'input'|'output'):Promise<any> {
     const piiKill=this.env.TRUST_PII;

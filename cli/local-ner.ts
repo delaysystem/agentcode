@@ -17,15 +17,22 @@ import {
   LOCAL_NER_CITIES,
   LOCAL_NER_LOWERCASE_CUES,
   LOCAL_NER_MAX_CANDIDATE_TOKENS,
+  LOCAL_NER_FIRST_NAMES,
+  LOCAL_NER_LOWERCASE_AMBIGUOUS,
+  LOCAL_NER_LOWERCASE_CUE_CAPTURE,
+  LOCAL_NER_LOWERCASE_SEQUENCE,
   LOCAL_NER_MAX_CHARS,
   LOCAL_NER_MIN_NAME_TOKENS,
   LOCAL_NER_NON_ENTITY_WORDS,
   LOCAL_NER_ORG_NAMES,
   LOCAL_NER_ORG_SUFFIXES,
+  LOCAL_NER_SEGMENT_CONTEXT_CHARS,
+  LOCAL_NER_SEGMENT_MAX_RATIO,
   LOCAL_NER_SHADOW_LOG_SAMPLE,
   LOCAL_NER_TITLE_PREFIXES,
   LOCAL_NER_UPPERCASE,
 } from './local-ner-config.ts';
+import { matchTenantNames, type TenantNameSets } from './tenant-name-gazetteer.ts';
 
 export interface LocalNerSpan {
   text: string;
@@ -69,6 +76,61 @@ const lookup = (token: string): string => token.toLowerCase().normalize('NFD').r
 const isCovered = (start: number, end: number, spans: readonly { start: number; end: number }[]): boolean =>
   spans.some(span => span.start < end && span.end > start);
 
+/** Trim trailing function words from a lowercase candidate so "john smith
+ * called" becomes "john smith" rather than masking the verb too. */
+/** Strip leading function words from a lowercase run and report the character
+ * offset consumed, so "please contact john" never becomes a PERSON span. */
+const trimLeadingStopwords = (tokens: string[]): { tokens: string[]; skipped: number } => {
+  let count = 0;
+  while (count < tokens.length - 1 &&
+    (LOCAL_NER_NON_ENTITY_WORDS.has(lookup(tokens[count])) || LOCAL_NER_LOWERCASE_AMBIGUOUS.has(lookup(tokens[count])))) count++;
+  const skipped = tokens.slice(0, count).reduce((total, token) => total + token.length, 0) + count;
+  return { tokens: tokens.slice(count), skipped };
+};
+
+const trimTrailingStopwords = (tokens: string[]): string[] => {
+  const out = [...tokens];
+  while (out.length > 1 && (LOCAL_NER_NON_ENTITY_WORDS.has(lookup(out[out.length - 1])) ||
+    LOCAL_NER_LOWERCASE_AMBIGUOUS.has(lookup(out[out.length - 1])))) out.pop();
+  return out;
+};
+
+/**
+ * Lowercase name candidates. These are ADDITIVE: the caller still runs the
+ * model for such chunks, so this layer can only add recall, never replace it.
+ * Two anchors: an ambiguity-filtered given-name dictionary (option 4) and a
+ * strict cue-capture pattern (option 3).
+ */
+export function lowercaseNameSpans(text: string): LocalNerSpan[] {
+  const spans: LocalNerSpan[] = [];
+  const push = (start: number, name: string) => {
+    if (!name.length || isCovered(start, start + name.length, spans)) return;
+    spans.push({ text: name, type: 'PERSON', start, end: start + name.length });
+  };
+
+  LOCAL_NER_LOWERCASE_SEQUENCE.lastIndex = 0;
+  let match: RegExpExecArray | null;
+  while ((match = LOCAL_NER_LOWERCASE_SEQUENCE.exec(text)) !== null) {
+    const leading = trimLeadingStopwords(match[0].split(/[ \t]+/));
+    const words = trimTrailingStopwords(leading.tokens);
+    const lower = words.map(lookup);
+    if (lower.length < LOCAL_NER_MIN_NAME_TOKENS || lower.some(word => LOCAL_NER_LOWERCASE_AMBIGUOUS.has(word))) continue;
+    if (!lower.some(word => LOCAL_NER_FIRST_NAMES.has(word))) continue;
+    push(match.index + leading.skipped, words.join(' '));
+  }
+
+  LOCAL_NER_LOWERCASE_CUE_CAPTURE.lastIndex = 0;
+  while ((match = LOCAL_NER_LOWERCASE_CUE_CAPTURE.exec(text)) !== null) {
+    const start = match.index + match[0].indexOf(match[1]);
+    const words = trimTrailingStopwords(match[1].split(/[ \t]+/));
+    const lower = words.map(lookup);
+    if (lower.length < LOCAL_NER_MIN_NAME_TOKENS || lower.some(word => LOCAL_NER_LOWERCASE_AMBIGUOUS.has(word))) continue;
+    if (lower.some(word => LOCAL_NER_NON_ENTITY_WORDS.has(word))) continue;
+    push(start, words.join(' '));
+  }
+  return spans;
+}
+
 /** High-confidence classification that keeps the whole matched sequence. */
 const anchoredType = (tokens: readonly string[], lower: readonly string[], before: string): string | null => {
   if (tokens.length >= LOCAL_NER_MIN_NAME_TOKENS && tokens.length <= LOCAL_NER_MAX_CANDIDATE_TOKENS) {
@@ -96,15 +158,16 @@ const anchoredType = (tokens: readonly string[], lower: readonly string[], befor
 export function localSemanticNer(
   text: string,
   deterministicSpans: readonly { start: number; end: number }[] = [],
+  gazetteer?: TenantNameSets | null,
 ): LocalNerResult {
   if (!text.length) return { spans: [], uncertain: false };
   // Oversize input is the caller's chunker's job; refuse rather than
   // half-scan (the caller then uses the LLM path for the whole chunk).
   if (text.length > LOCAL_NER_MAX_CHARS) return { spans: [], uncertain: true };
-  // No uppercase anywhere means there is no casing signal for proper nouns.
-  // Guessing would either leak a lowercase name or over-mask ordinary words,
-  // so the whole chunk goes to the model. Deterministic nets still run.
-  if (!LOCAL_NER_UPPERCASE.test(text)) return { spans: [], uncertain: true };
+  // No uppercase anywhere means there is no casing signal for proper nouns;
+  // such chunks still go to the model. The lowercase layer below is additive
+  // (it can only add spans), so it never reduces that fail-closed guarantee.
+  const hasUppercase = LOCAL_NER_UPPERCASE.test(text);
 
   const spans: LocalNerSpan[] = [];
   let uncertain = false;
@@ -178,8 +241,61 @@ export function localSemanticNer(
   // like it introduces a person but contains no capitalized candidate at all,
   // the model must run rather than silently passing the name through.
   if (!sawCapitalized && LOCAL_NER_LOWERCASE_CUES.test(text)) uncertain = true;
+  if (!hasUppercase) uncertain = true;
+
+  // Additive lowercase candidates (dictionary + strict cue capture). They are
+  // never the sole decision for a chunk - the model still runs when uncertain.
+  for (const span of lowercaseNameSpans(text)) {
+    if (!isCovered(span.start, span.end, spans)) spans.push(span);
+  }
+  // Tenant-grounded pairs are exact facts from the active org; they need no
+  // cue or dictionary anchor and can be matched in any casing.
+  if (gazetteer) {
+    for (const span of matchTenantNames(text, gazetteer)) {
+      if (!isCovered(span.start, span.end, spans)) spans.push(span);
+    }
+  }
 
   return { spans, uncertain };
+}
+
+export interface NerWindow { text: string; start: number }
+
+/** Build reduced LLM input around local suspect anchors. Returns null when
+ * segmentation would not trim enough input to be worthwhile. */
+export function suspectWindows(text: string, spans: readonly { start: number; end: number }[]): NerWindow[] | null {
+  if (!text.length || !spans.length) return null;
+  const ranges = spans
+    .map(span => [Math.max(0, span.start - LOCAL_NER_SEGMENT_CONTEXT_CHARS),
+      Math.min(text.length, span.end + LOCAL_NER_SEGMENT_CONTEXT_CHARS)] as const)
+    .sort((a, b) => a[0] - b[0]);
+  const merged: { start: number; end: number }[] = [];
+  for (const range of ranges) {
+    const last = merged[merged.length - 1];
+    if (last && range[0] <= last.end) last.end = Math.max(last.end, range[1]);
+    else merged.push({ start: range[0], end: range[1] });
+  }
+  const joinedChars = merged.reduce((total, range) => total + range.end - range.start, 0) + merged.length;
+  if (joinedChars >= text.length * LOCAL_NER_SEGMENT_MAX_RATIO) return null;
+  return merged.map(range => ({ text: text.slice(range.start, range.end), start: range.start }));
+}
+
+/** Map spans grounded in the newline-joined window text back to chunk offsets. */
+export function remapWindowSpans<T extends { start: number; end: number; text: string }>(
+  spans: readonly T[], windows: readonly NerWindow[],
+): T[] {
+  const out: T[] = [];
+  let offset = 0;
+  for (const window of windows) {
+    const next = offset + window.text.length + 1; // + newline separator
+    for (const span of spans) {
+      if (span.start < offset || span.end > next - 1) continue;
+      out.push({ ...span, start: span.start - offset + window.start, end: span.end - offset + window.start,
+        text: window.text.slice(span.start - offset, span.end - offset) });
+    }
+    offset = next;
+  }
+  return out;
 }
 
 /** Compare local and model span sets by grounded text + type. Used by shadow
