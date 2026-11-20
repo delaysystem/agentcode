@@ -68,9 +68,38 @@ Worker. This is exactly the pattern used by `n-cel/src/index.ts:95-122` with
 - `onnx-community/bert-base-NER-uncased-ONNX` int8: 109.7 MB (uncased).
 - No small English uncased ONNX NER export found.
 
+## Prototype results (both options attempted)
+
+### Option 1 - precompiled Rust/WASM: WORKS
+- `tract-onnx = 0.23.10` + `getrandom` with `wasm_js` compiles to
+  `wasm32-unknown-unknown` (11 MB release module after LTO).
+- Static `import` + `new WebAssembly.Instance(mod, imports)` runs in real
+  `workerd`; runtime byte compilation is never used. wasm-bindgen imports were
+  satisfied with small JS stubs (`__wbindgen_*`, `crypto.getRandomValues`).
+- Real ONNX inference succeeded in the Worker:
+  - fetched `TinyBERT-finetuned-NER-ONNX` int8 (14.5 MB) at runtime,
+  - `ner_init` (parse + optimize + make runnable): **3,285 ms**,
+  - `ner_scan` with 4 token IDs: **48 ms** inference.
+- Caveat: token IDs were a hand-written dummy sequence, so returned labels were
+  all `0`. A WordPiece tokenizer + BIO decoding is still required before this
+  is a usable NER. The inference runtime itself is proven.
+
+### Option 2 - vendor-patched ORT Web: FAILED
+Scratch Worker patch set:
+- ORT glue copied locally; `Ua()` patched to use a statically imported
+  precompiled `.wasm` Module instead of `WebAssembly.instantiate(bytes)`,
+- ORT `dynamicImportDefault` replaced with a static import of that glue,
+- `import.meta.url` in ORT and transformers.js replaced with literal URLs,
+- `env.wasm.proxy=false`, absolute `wasmPaths`, fetched `wasmBinary`.
+
+Still fails during backend creation with
+`TypeError [ERR_INVALID_ARG_VALUE]: The argument 'path' ... Received 'undefined'`.
+Each patch exposed another environment assumption in generated Emscripten/ORT
+code; the patch set is fragile (minified vendor files, 28 MB wasm in the bundle)
+and would need re-applying on every ORT upgrade. Not viable.
+
 ## Conclusion
-Stock ONNX Runtime Web cannot be loaded in a Cloudflare Worker. If a local
-transformer NER is ever needed, build it as a statically compiled WASM module
-(option 1), not via ORT Web. For the current lowercase requirement, the
-deployed additive rule/gazetteer layers already avoid the problem without a
-new inference stack.
+Option 1 (precompiled Rust/WASM inference) is the only workable path for a real
+local transformer NER in Workers; Option 2 is not. The current lowercase
+requirement is already handled by the deployed rule/gazetteer layers. Option 1
+remains a future project requiring a tokenizer and a size/quality review.
