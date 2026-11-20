@@ -152,6 +152,31 @@ quality is below the deployed Llama + rule/gazetteer path. It is therefore kept
 as a dev-only prototype with an opt-out of production. If adopted, it needs a
 better/uncased model and a recall gate before replacing any semantic NER.
 
+## Attempts to speed up bert-small PII (measured, all failed)
+
+Latency isolation in a minimal Worker (no full stack, warm isolate):
+- 4 tokens: ~214 ms after init; 6 tokens: 152 ms; 13 tokens: 267 ms.
+So the cost is per-token model compute, not JSON/WASM overhead. Corpus texts
+are only 6-15 tokens, so truncation cannot help.
+
+Tried:
+| Change | Result |
+|---|---|
+| `opt-level=3`, `lto="fat"`, SIMD128 | 444 ms, 43 MB - slower |
+| `opt-level=3`, `lto="fat"`, no SIMD | 957 ms, 43 MB - much slower |
+| fp16 weights (`model_fp16.onnx`, 55 MB) | tract fails: `onnx.Cast` unsupported; module 67.7 MB |
+| q4 / q4f16 weights | 71 MB / 39 MB and use unsupported quant ops |
+| f32 weights | 114 MB - exceeds the 64 MiB worker limit |
+
+The original profile (`opt-level="s"`, normal LTO) remains fastest at 275 ms for
+13 tokens. There is no tract/WASM-level lever left for this model: the int8
+matmuls dominate and compiler flags do not improve them.
+
+Practical speed path: fine-tune/distil a smaller architecture. `NeuroBERT-NER`
+(2 layers, 256 hidden, 9.3 MB int8) runs in 36 ms with 431 ms init; its 44%
+recall is the problem to solve with fine-tuning, not its latency. This is the
+recommended base for a 5x-capable local NER.
+
 ## Model search (second sweep) - no off-the-shelf model passes the gate
 
 Screened 171 `onnx-community` token-classification models plus targeted PII/NER
