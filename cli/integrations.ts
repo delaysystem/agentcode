@@ -704,7 +704,9 @@ export class IntegrationPipeline {
     this.safeModeration.add(cacheKey);
     if(this.safeModeration.size>64)this.safeModeration.delete(this.safeModeration.values().next().value!);
   }
-  restore(s:Session,value:unknown) {
+  /** Restores substitutes to their originals. Preserves the input type: the
+   * transform replaces string contents and never changes the value's shape. */
+  restore<T>(s:Session,value:T):T {
     // Same live cap as protect(): standalone callers (LAYA handoff) must not
     // scan a bloated map either. Eviction only strands synthetic substitutes.
     if(s.piiMap && s.piiMap.length>PII_MAP_LIVE_CAP)s.piiMap.splice(0,s.piiMap.length-PII_MAP_LIVE_CAP);

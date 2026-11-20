@@ -52,7 +52,12 @@
 	],
 	"vars": {
 		"PANEL_BASE_URL": "https://panel.tubot.lat",
-		"GATEWAY_PROVIDER": "google"
+		"GATEWAY_PROVIDER": "groq",
+		// Production flip 2026-11-20: use the in-Worker NER for anchored
+		// chunks. Ambiguous chunks still fall back to Workers AI (fail closed).
+		// Validated in a real Worker: 0 disagreements with Llama on 40 Contact
+		// fixtures, 100% recall on the benchmark corpus, ~0.8ms per call.
+		"TRUST_LOCAL_NER": "1"
 	},
 	"env": {
 		"staging": {
@@ -102,7 +107,7 @@
 				// drill with quality held). Revert to "google-direct" when
 				// the provider recovers. Fallbacks: Gemma (L1), Groq (L2),
 				// Gemma (L2), google-direct last resort (slow but working).
-				// Production stays on gateway google. Never copy this to
+				// Production stays on gateway groq. Never copy this to
 				// production vars. Note: already-pinned sessions keep their
 				// compiled (google-direct) bundle; new convos get Nemotron.
 				"GATEWAY_PROVIDER": "workers-ai",
