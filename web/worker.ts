@@ -1,4 +1,6 @@
-import { defaultIntegrations, integrationSettings } from '../cli/integrations.ts';
+import { defaultIntegrations, fastDobNet, fastNerModel, fastNerOutputTruncated, fastNerRawString, fastStreetNet, integrationSettings, isJunkFastNerEntity, parseFastNerEntities, TRUST_FAST_NER_MAX_TOKENS, TRUST_FAST_NER_PROMPT } from '../cli/integrations.ts';
+import { localSemanticNer } from '../cli/local-ner.ts';
+import { groundFastNerEntities } from '../cli/ner-span-cache.ts';
 import { normalizeOrgId, parseSfAuthSelector, sfSnapshotSource, signedAuthBinding, type SfAuthBinding, type SfAgentSummary } from '../cli/sf-auth.ts';
 // Agent web tester worker. Same engine as the CLI tester (simulator commands
 // run in-process, CEL runs in-process, corpora are bundled at build time).
@@ -298,6 +300,58 @@ export default {
     if(origin && origin!==url.origin)return failure(new Error('FORBIDDEN_ORIGIN'),403);
     try {
       if(path==='/api/sources' && request.method==='GET')return json({sources:SOURCES.map(s=>s.id)});
+      // Dev-only NER model bench (`NER_BENCH=1` in .dev.vars, never staging or
+      // prod). Same prompt/temperature/max_tokens as the real fast path, but
+      // AI Gateway caching is skipped so each sample is a true cold call.
+      if(path==='/api/dev/ner-bench' && request.method==='POST') {
+        assert((env as any).NER_BENCH==='1','NOT_FOUND');
+        assert(env.AI,'AI_BINDING_REQUIRED');
+        const input=await body(request);
+        assert(Array.isArray(input.texts)&&input.texts.length>0&&input.texts.length<=40,'NER_BENCH_TEXTS_REQUIRED');
+        assert(input.texts.every((text:unknown)=>typeof text==='string'&&text.length>0&&text.length<=4000),'NER_BENCH_TEXT_INVALID');
+        const models=Array.isArray(input.models)&&input.models.length>0?input.models:[fastNerModel(env)];
+        assert(models.every((model:unknown)=>typeof model==='string'&&(model.startsWith('@cf/')||model.startsWith('@hf/'))),'NER_BENCH_MODEL_INVALID');
+        const reps=Number.isInteger(input.reps)?Math.min(Math.max(input.reps,1),5):2;
+        const samples:any[]=[];
+        for(const model of models as string[]){
+          for(const text of input.texts as string[]){
+            for(let rep=0;rep<reps;rep++){
+              const started=Date.now();
+              try {
+                const raw=await (env.AI as any).run(model,{messages:[{role:'system',content:TRUST_FAST_NER_PROMPT},{role:'user',content:text}],temperature:0,max_tokens:TRUST_FAST_NER_MAX_TOKENS},{gateway:{id:env.CLOUDFLARE_AI_GATEWAY_ID??'default',skipCache:true}});
+                const truncated=fastNerOutputTruncated(raw);
+                const entities=truncated?[]:parseFastNerEntities(raw);
+                const junk=entities.some(isJunkFastNerEntity);
+                const spans=truncated||junk?[]:groundFastNerEntities(entities,text);
+                samples.push({model,text,ms:Date.now()-started,entities:entities.length,truncated,junk,spans:spans.map(span=>({text:span.text,type:span.type})),outChars:fastNerRawString(raw).length});
+              } catch(error) {
+                samples.push({model,text,ms:Date.now()-started,error:error instanceof Error?error.message.slice(0,160):'ERROR'});
+              }
+            }
+          }
+        }
+        return json({models,reps,samples});
+      }
+      // Dev-only counterpart for the in-Worker NER. Same sample shape as the
+      // model bench so p50/recall can be compared in one stack. No AI call.
+      if(path==='/api/dev/ner-bench-local' && request.method==='POST') {
+        assert((env as any).NER_BENCH==='1','NOT_FOUND');
+        const input=await body(request);
+        assert(Array.isArray(input.texts)&&input.texts.length>0&&input.texts.length<=40,'NER_BENCH_TEXTS_REQUIRED');
+        assert(input.texts.every((text:unknown)=>typeof text==='string'&&text.length>0&&text.length<=4000),'NER_BENCH_TEXT_INVALID');
+        const reps=Number.isInteger(input.reps)?Math.min(Math.max(input.reps,1),5):2;
+        const samples:any[]=[];
+        for(const text of input.texts as string[]){
+          const nets=[...fastStreetNet(text),...fastDobNet(text)];
+          for(let rep=0;rep<reps;rep++){
+            const started=Date.now();
+            const result=localSemanticNer(text,nets);
+            const spans=[...nets,...result.spans].map(span=>({text:text.slice(span.start,span.end),type:span.type}));
+            samples.push({model:'local-ner/v1',text,ms:Date.now()-started,entities:spans.length,uncertain:result.uncertain,spans});
+          }
+        }
+        return json({models:['local-ner/v1'],reps,samples});
+      }
       if(path==='/api/sf-agents' && request.method==='GET')return json({agents:await listSfAgents(env,url.searchParams.get('team')??'',url.searchParams.get('org'))});
       if(path==='/api/sf-org-teams' && request.method==='GET')return json(await listSfOrgTeams(env,url.searchParams.get('org')));
       if(path==='/api/source-setup' && request.method==='GET') {

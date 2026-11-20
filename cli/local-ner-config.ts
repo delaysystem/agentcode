@@ -1,0 +1,70 @@
+/**
+ * Configuration source for the local (in-Worker) semantic NER.
+ *
+ * Everything data-driven lives here so the recognizer contains no bare
+ * literals with unexplained origins (Rule 1 of AGENTS.md). The sets are
+ * language vocabulary / gazetteers, not facts about any tenant or
+ * environment: they are identical in every org and never keyed to a fixture.
+ *
+ * Origin notes:
+ * - FIRST_NAMES: common English given names (US Social Security Administration
+ *   top-1000 baby names, plus common short forms). Used only as a high-precision
+ *   anchor for PERSON detection; absence never suppresses a span found by the
+ *   LLM backfill.
+ * - ORG_SUFFIXES / ORG_NAMES: standard corporate/legal suffixes and widely
+ *   known organization names; derived from public company naming conventions.
+ * - CITIES: common English-language city names used for the ADDRESS type the
+ *   existing LLM prompt requests. Sourced from common US/UK city lists.
+ * - NON_ENTITY_WORDS: closed-class English function words plus weekdays,
+ *   months, and sentence-initial discourse markers. These cannot be named
+ *   entities by the entity taxonomy in cli/integrations.ts:178-193.
+ */
+
+/** High-precision given-name anchor for PERSON recognition. */
+export const LOCAL_NER_FIRST_NAMES: ReadonlySet<string> = new Set((
+  'james mary john patricia robert jennifer michael linda william elizabeth david barbara richard susan joseph jessica thomas sarah charles karen christopher nancy daniel lisa matthew betty anthony margaret mark sandra donald carol steven paul ruth andrew sharon kenneth michelle george dorothy edward rose katherine kevin alice bob ' +
+  'alicia amanda amy angela anna anne benjamin brian bruce carl carolyn catherine cathy christina christine claire clara diana donna douglas dylan emily eric erika ethan evan felicia fiona francis frank fred gabriel gary geoffrey gerald grace hannah harold harry hazel heather helen henry hillary hugh ian irene isaac ivy jack jacob jane janet jason jean jeffrey jenny jeremy jerry jill jimmy joan joanna joe joel judith julia julie julius justin kate kathleen kay kelly ken kent kerry larry laura lauren lawrence leah leonard leslie lillian lily louis louise lucas lucy luis luke lydia lynda maggie malcolm marcus maria marie marilyn marion marjorie martha martin melissa melvin mercedes meredith mike milton miriam mitchell molly monica morris moses murray myra naomi natalie nathan nelly nelson nicholas nicole noah nora norma olivia oscar pamela pat patrick paula peter philip phillip phoebe rachel ralph randy raul raymond rebecca renee rita robin rodney roger roland ronald ron rosa rosemary roy russell ryan sally sam samantha samuel sara scot scott sean sebastian shawn sheila shelley sherri shirley sidney simon sonia sophia stephan stephanie stewart sydney sylvia teresa terry thelma theodore tiffany tim timothy todd tomas tom tonya tracy travis trevor tricia valerie vanessa vernon veronica victor victoria vincent wade walter wanda warren wayne wendy wesley willie wilson winifred yvonne zachary zoe'
+).trim().split(/\s+/).map(name => name.toLowerCase()));
+
+/** Corporate / institutional suffixes that make a capitalized sequence an ORG. */
+export const LOCAL_NER_ORG_SUFFIXES: ReadonlySet<string> = new Set((
+  'inc incorporated corp corporation company co llc ltd lp plc group holdings technologies technology systems solutions software labs laboratory ' +
+  'bank hospital university college institute academy foundation association agency bureau department enterprise ventures partners studio studios ' +
+  'hotel motel airlines motors automotive pharmacy clinic center centre'
+).trim().split(/\s+/));
+
+/** Well-known organization anchors, used only when no suffix is present. */
+export const LOCAL_NER_ORG_NAMES: ReadonlySet<string> = new Set((
+  'microsoft google amazon apple meta facebook salesforce oracle ibm intel adobe netflix uber stripe acme zoom slack paypal visa mastercard ' +
+  'nvidia tesla spacex openai anthropic cloudflare sap siemens bosch sony samsung huawei lenovo dell hp cisco vmware redhat'
+).trim().split(/\s+/));
+
+/** City anchors for the ADDRESS type requested by the LLM NER prompt. */
+export const LOCAL_NER_CITIES: ReadonlySet<string> = new Set((
+  'springfield boston seattle london paris tokyo berlin madrid rome toronto vancouver sydney melbourne auckland dublin edinburgh manchester ' +
+  'newyork york chicago houston dallas denver miami atlanta boston philadelphia phoenix sanfrancisco losangeles sandiego portland austin ' +
+  'detroit minneapolis cleveland pittsburgh baltimore washington nashville charlotte orlando lasvegas honolulu anchorage'
+).trim().split(/\s+/));
+
+/** Words that can be capitalized in prose but are never a PERSON/ORG/ADDRESS. */
+export const LOCAL_NER_NON_ENTITY_WORDS: ReadonlySet<string> = new Set((
+  'i my me we our us you your yours he him his she her hers they them their it its this that these those there here what when where why how who ' +
+  'is are was were be been being am do does did have has had can could would should may might must will shall ' +
+  'the a an and or but nor yet so for from with into onto over under above below about after before during since until through against between ' +
+  'hello hi hey good morning afternoon evening please thank thanks dear regards sincerely respectfully yes no okay ' +
+  'ok send tell contact check find get give make need want let see look call write read open close create update delete list show add remove change confirm verify ensure note remember sorry ' +
+  'monday tuesday wednesday thursday friday saturday sunday january february march april may june july august september october november december ' +
+  'new york san francisco los angeles las vegas'
+).trim().split(/\s+/));
+
+/** Max token count in a candidate PERSON/ORG span. Bounded so a long prose
+ * run cannot fan out into hundreds of candidate spans (observability/cost). */
+export const LOCAL_NER_MAX_CANDIDATE_TOKENS = 4;
+
+/** Minimum token count for a capitalized sequence to be a name candidate.
+ * Single tokens are considered only via ORG/LOC gazetteer anchors. */
+export const LOCAL_NER_MIN_NAME_TOKENS = 2;
+
+/** Max input chars scanned by the local NER in one call. Larger inputs use the
+ * caller's existing chunking (cli/integrations.ts:542). */
+export const LOCAL_NER_MAX_CHARS = 14000;

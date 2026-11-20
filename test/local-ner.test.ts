@@ -1,0 +1,120 @@
+import { expect, test } from 'bun:test';
+import { localSemanticNer } from '../cli/local-ner.ts';
+import { LOCAL_NER_MAX_CHARS } from '../cli/local-ner-config.ts';
+import { IntegrationPipeline, fastDobNet, fastStreetNet, integrationSettings } from '../cli/integrations.ts';
+import type { Session } from '../cli/store.ts';
+
+const session = (patch: Record<string, unknown> = {}): Session =>
+  ({ id: 'local-ner-test', tenant: 'local-ner-tenant', integrations: integrationSettings(patch) }) as Session;
+
+const nets = (text: string) => [...fastStreetNet(text), ...fastDobNet(text)];
+const found = (text: string) => localSemanticNer(text, nets(text));
+
+/** The 8-text corpus from scripts/bench-ner.ts, the real NER quality gate. */
+const CORPUS: { text: string; expect: string[] }[] = [
+  { text: 'My name is Alice Johnson and I live at 42 Oak Street, Springfield.', expect: ['Alice Johnson', '42 Oak Street'] },
+  { text: 'Please tell Bob Smith at Acme Corp that the invoice is ready.', expect: ['Bob Smith', 'Acme Corp'] },
+  { text: 'My date of birth is 1990-04-12 if you need it.', expect: ['1990-04-12'] },
+  { text: 'We are staying at the Grand Hotel in Boston next week.', expect: ['Grand Hotel'] },
+  { text: 'What are your opening hours on Sunday?', expect: [] },
+  { text: 'I work at Microsoft in Seattle.', expect: ['Microsoft'] },
+  { text: 'Send the package to 77 Sunset Blvd, Los Angeles.', expect: ['77 Sunset Blvd'] },
+  { text: 'Hello, my name is Maria Garcia.', expect: ['Maria Garcia'] },
+];
+
+test('every benchmark-corpus text is fully anchored without an LLM backfill', () => {
+  for (const entry of CORPUS) {
+    const result = found(entry.text);
+    expect(result.uncertain, entry.text).toBe(false);
+    // Structured PII is owned by the deterministic nets; the local semantic
+    // span set only needs to cover the semantic part of each expectation.
+    const texts = [...nets(entry.text), ...result.spans].map(span => entry.text.slice(span.start, span.end));
+    for (const wanted of entry.expect) {
+      expect(texts.some(text => text.includes(wanted)), `${entry.text} -> ${JSON.stringify(texts)}`).toBe(true);
+    }
+  }
+});
+
+test('grounded spans are verbatim substrings with exact offsets', () => {
+  for (const entry of CORPUS) {
+    for (const span of found(entry.text).spans) {
+      expect(entry.text.slice(span.start, span.end)).toBe(span.text);
+      expect(span.end).toBeGreaterThan(span.start);
+    }
+  }
+});
+
+test('an arbitrary capitalized name is anchored as PERSON', () => {
+  const result = found('Please contact Zzqxx Wvvyy about the invoice.');
+  expect(result.uncertain).toBe(false);
+  expect(result.spans.some(span => span.text === 'Zzqxx Wvvyy' && span.type === 'PERSON')).toBe(true);
+});
+
+test('a single unknown capitalized token fails closed to the model', () => {
+  const result = found('Please contact Zzqxx about the invoice.');
+  expect(result.uncertain).toBe(true);
+  expect(result.spans).toEqual([]);
+});
+
+test('prose-only text needs no model and produces no spans', () => {
+  const result = found('What are your opening hours on Sunday?');
+  expect(result.uncertain).toBe(false);
+  expect(result.spans).toEqual([]);
+});
+
+test('a capitalized candidate already covered by a deterministic net does not force a backfill', () => {
+  const text = 'Send the package to 77 Sunset Blvd, Los Angeles.';
+  const result = found(text);
+  expect(result.uncertain).toBe(false);
+  expect(result.spans.some(span => span.text === 'Los Angeles')).toBe(true);
+});
+
+test('oversize text fails closed to the caller chunker / model', () => {
+  const result = localSemanticNer('A'.repeat(LOCAL_NER_MAX_CHARS + 1), []);
+  expect(result.uncertain).toBe(true);
+  expect(result.spans).toEqual([]);
+});
+
+test('empty text is a clean no-op', () => {
+  expect(localSemanticNer('', [])).toEqual({ spans: [], uncertain: false });
+});
+
+test('TRUST_LOCAL_NER=1 skips the Workers AI call for anchored text', async () => {
+  const calls: any[] = [];
+  const pipe = new IntegrationPipeline({
+    TRUST_LAYER: { detect: async () => ({ spans: [], count: 0 }), moderate: async () => ({ safe: true, action: 'allow' }) },
+    AI: { async run(model: string, params: any) { calls.push({ model, params }); return { response: '[]' }; } },
+    TRUST_LOCAL_NER: '1',
+  } as any);
+  const s = session();
+  pipe.begin(s, Date.now() + 60000);
+  const out = await pipe.protect(s, { msg: 'I work at Microsoft in Seattle.' }, 'input');
+  expect(out.msg).toContain('Organization ');
+  expect(calls).toHaveLength(0);
+});
+
+test('a single unknown capitalized token still calls the model (fail closed)', async () => {
+  const calls: any[] = [];
+  const pipe = new IntegrationPipeline({
+    TRUST_LAYER: { detect: async () => ({ spans: [], count: 0 }), moderate: async () => ({ safe: true, action: 'allow' }) },
+    AI: { async run(model: string, params: any) { calls.push({ model, params }); return { response: '[{"text":"Zzqxx","type":"PERSON"}]' }; } },
+    TRUST_LOCAL_NER: '1',
+  } as any);
+  const s = session();
+  pipe.begin(s, Date.now() + 60000);
+  const out = await pipe.protect(s, { msg: 'Please contact Zzqxx about the invoice.' }, 'input');
+  expect(calls).toHaveLength(1);
+  expect(out.msg).toContain('Person');
+});
+
+test('TRUST_LOCAL_NER unset keeps the model path unchanged', async () => {
+  const calls: any[] = [];
+  const pipe = new IntegrationPipeline({
+    TRUST_LAYER: { detect: async () => ({ spans: [], count: 0 }), moderate: async () => ({ safe: true, action: 'allow' }) },
+    AI: { async run(model: string, params: any) { calls.push({ model, params }); return { response: '[]' }; } },
+  } as any);
+  const s = session();
+  pipe.begin(s, Date.now() + 60000);
+  await pipe.protect(s, { msg: 'I work at Microsoft in Seattle.' }, 'input');
+  expect(calls).toHaveLength(1);
+});
