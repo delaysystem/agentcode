@@ -98,8 +98,36 @@ Each patch exposed another environment assumption in generated Emscripten/ORT
 code; the patch set is fragile (minified vendor files, 28 MB wasm in the bundle)
 and would need re-applying on every ORT upgrade. Not viable.
 
+## Speeding up ner_init (follow-up)
+
+The reported 3,285 ms `ner_init` actually included the 14.5 MB model download.
+Split timings in a real Worker:
+
+| Phase | Before | After (model embedded in WASM) |
+|---|---:|---:|
+| `new WebAssembly.Instance` | - | 10 ms |
+| model fetch from HF | 3,046-8,920 ms | **0 ms** (embedded) |
+| ONNX read (`model_for_read`) | 49 ms | included in init below |
+| tract optimize + runnable (`ner_init`) | 819 ms | 914 ms |
+| inference (4 tokens) | 47-64 ms | 64 ms |
+
+Embedding the ONNX bytes with `include_bytes!` grew the module from 11 MB to
+24 MB (still under the 64 MiB worker limit) and removed the multi-second
+network dependency: cold start went from ~3.9 s to ~0.92 s (~4x faster).
+
+Attempts to reduce the remaining ~0.9 s further:
+- Skipping `into_optimized()` cut init to 102 ms, but inference then fails with
+  `StridedSlice` unsupported - the optimizer is required to lower that op.
+- Precompiling the optimized graph to NNEF at build time failed: the quantized
+  model contains `DequantizeLinearF32`, for which tract has no NNEF serializer.
+
+So ~0.9 s is the floor for this model with the stock tract optimizer. The model
+is initialized once per isolate; subsequent requests only pay ~64 ms inference.
+A tokenizer and BIO decoding are still needed before this is a usable NER.
+
 ## Conclusion
 Option 1 (precompiled Rust/WASM inference) is the only workable path for a real
-local transformer NER in Workers; Option 2 is not. The current lowercase
-requirement is already handled by the deployed rule/gazetteer layers. Option 1
-remains a future project requiring a tokenizer and a size/quality review.
+local transformer NER in Workers; Option 2 is not. Cold init is now ~0.9 s with
+the model embedded, down from ~3.9 s. The current lowercase requirement is
+already handled by the deployed rule/gazetteer layers; this remains a future
+project pending a tokenizer and a size/quality review.
