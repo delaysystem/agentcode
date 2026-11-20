@@ -177,3 +177,6 @@ web/corpora.gen.ts
 # Per-run E2E wrangler configs (removed by the test; leftovers on crash)
 wrangler.e2e.*.jsonc
 tsconfig.e2e.*.json
+
+# Rust build artifacts
+crates/ner_engine/target/

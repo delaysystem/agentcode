@@ -1,0 +1,21 @@
+[package]
+name = "ner_engine"
+version = "0.1.0"
+edition = "2021"
+publish = false
+
+[lib]
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+tract-onnx = "=0.23.10"
+serde_json = "1"
+# tract->rand requires a WASM RNG source. The host supplies crypto.getRandomValues.
+getrandom = { version = "0.4", features = ["wasm_js"] }
+
+[profile.release]
+opt-level = "s"
+lto = true
+codegen-units = 1
+panic = "abort"
+strip = true

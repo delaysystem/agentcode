@@ -125,9 +125,35 @@ So ~0.9 s is the floor for this model with the stock tract optimizer. The model
 is initialized once per isolate; subsequent requests only pay ~64 ms inference.
 A tokenizer and BIO decoding are still needed before this is a usable NER.
 
+## Completed prototype in the repo
+
+- `crates/ner_engine/` - Rust/WASM engine, quantized model embedded via
+  `include_bytes!`, exports `ner_init` / `ner_scan` / allocators.
+- `scripts/build-ner-wasm.sh` - builds `cli/ner_engine.wasm` (25 MB).
+- `cli/onnx-ner.ts` - BertTokenizer-compatible lowercase + WordPiece tokenizer
+  with exact UTF-16 offsets, CoNLL BIO decoder mapping PER/ORG/LOC to
+  PERSON/ORG/ADDRESS, plus wasm-bindgen import stubs.
+- `web/worker.ts` - dev-only `/api/dev/onnx-ner` route (gated by `NER_BENCH=1`),
+  lazily imported so the 25 MB engine stays out of the startup budget.
+- `test/onnx-ner.test.ts` - tokenizer/offset/BIO unit tests.
+
+Real Worker end-to-end results:
+- cold request: init 1,161-1,561 ms, total 1.3-1.7 s; warm inference ~200 ms.
+- `My name is Alice Johnson and I work at Acme Corp in Seattle.` -> PERSON
+  Alice Johnson, ORG Acme Corp, ADDRESS Seattle (grounded offsets correct).
+- `Ask María José García about the invoice.` -> PERSON María José García
+  (one false ADDRESS "voice" from the model).
+- 8-text corpus: PERSON/ORG/LOC mostly found; DOB and "Grand Hotel" missed;
+  `invoice` subwords mislabeled as ORG/LOC. Raw label inspection confirmed the
+  errors are model output, not decoder bugs.
+
+Conclusion: the engine, tokenizer and decoder work end to end in Workers, but
+quality is below the deployed Llama + rule/gazetteer path. It is therefore kept
+as a dev-only prototype with an opt-out of production. If adopted, it needs a
+better/uncased model and a recall gate before replacing any semantic NER.
+
 ## Conclusion
 Option 1 (precompiled Rust/WASM inference) is the only workable path for a real
-local transformer NER in Workers; Option 2 is not. Cold init is now ~0.9 s with
+local transformer NER in Workers; Option 2 is not. Cold init is ~0.9-1.6 s with
 the model embedded, down from ~3.9 s. The current lowercase requirement is
-already handled by the deployed rule/gazetteer layers; this remains a future
-project pending a tokenizer and a size/quality review.
+already handled by the deployed rule/gazetteer layers.
