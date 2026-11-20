@@ -152,6 +152,41 @@ quality is below the deployed Llama + rule/gazetteer path. It is therefore kept
 as a dev-only prototype with an opt-out of production. If adopted, it needs a
 better/uncased model and a recall gate before replacing any semantic NER.
 
+## Model search (second sweep) - no off-the-shelf model passes the gate
+
+Screened 171 `onnx-community` token-classification models plus targeted PII/NER
+searches. Runtime compatibility was tested by embedding each ONNX file in the
+Rust probe and calling `ner_init` in real `workerd`.
+
+| Model | ONNX int8 | tract? | init | infer | expected recall | Llama agreement |
+|---|---:|---|---:|---:|---:|---:|
+| `onnx-community/TinyBERT-finetuned-NER-ONNX` (baseline) | 14.5 MB | yes | 627 ms | 91 ms | 44% | 46% |
+| `onnx-community/bert-small-pii-detection-ONNX` | 28.7 MB | yes | 1,227 ms | 275 ms | **89%** | 31% |
+| `onnx-community/NeuroBERT-NER-ONNX` | 9.3 MB | yes | 431 ms | 36 ms | 44% | 23% |
+| `openobscure/tinybert4l-pii-ner-int8` | 14.4 MB | no - `QEmbedLayerNormalization` | - | - | - | - |
+| `malaloon/PII-Tracer-ONNX-Q8` | 4 MB | no - `MatMulNBits` / `GatherBlockQuantized` | - | - | - | - |
+
+Everything else was either >100 MB int8 or had no ONNX export. The repo was
+restored to the baseline TinyBERT model after the comparison.
+
+### Best fine-tunable base
+`huawei-noah/TinyBERT_General_4L_312D` (4 layers, 312 hidden, uncased, 14.5 MB
+int8 export proven in tract). Reasons: it already runs in this exact runtime
+with the existing WordPiece tokenizer; its 4-layer size leaves the most headroom
+under the 128 MB isolate and 64 MiB worker limits; and fine-tuning can target
+the four types the trust prompt actually masks (PERSON, ORG, ADDRESS, DOB)
+instead of CoNLL's nine labels, which is where the baseline loses recall
+("Grand Hotel", DOB). Training data: CoNLL-03 plus PII sentences derived from
+the tenant fixture corpus (names/streets/cities/DOBs) rendered in the exact
+conversation shapes used at runtime. Then quantize int8 and export ONNX.
+
+Alternative if quality matters more than the 5x target: `prajjwal1/bert-small`
+(the base of the 89% PII model) - but 275 ms inference is only ~1.5x faster
+than Llama, so it misses the speed goal.
+
+Fine-tuning is blocked locally: `torch`, `transformers`, `optimum`, `onnx`, and
+`datasets` are not installed. A Python training/export environment is required.
+
 ## Recall gate (next step) - FAILED, do not wire into the trust path
 
 Added `scripts/bench-onnx-ner.ts` and `/api/dev/onnx-shadow`, which compare ONNX
