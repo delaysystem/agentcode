@@ -5,8 +5,7 @@
 //! optimized once per isolate (~0.9 s). All data crosses the C ABI as UTF-8
 //! JSON in WebAssembly memory owned by this module.
 //!
-//! Label ids (CoNLL-03 BIO): 0 O, 1 B-PER, 2 I-PER, 3 B-ORG, 4 I-ORG,
-//! 5 B-LOC, 6 I-LOC, 7 B-MISC, 8 I-MISC.
+//! Label ids (CoNLL-03 BIO): 0 O, 1-2 PER, 3-4 ORG, 5-6 LOC, 7-8 MISC.
 
 use std::ffi::{c_char, CString};
 use std::io::Cursor;

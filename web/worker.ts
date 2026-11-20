@@ -358,10 +358,39 @@ export default {
         assert((env as any).NER_BENCH==='1','NOT_FOUND');
         const { onnxNer, onnxNerInitMs, tokenizeForNer }=await import('../cli/onnx-ner.ts');
         const input=await body(request);
-        const text=typeof input.text==='string'?input.text:'My name is Alice Johnson and I work at Acme Corp in Seattle.';
         const started=Date.now();
+        if(Array.isArray(input.texts)) {
+          const samples=input.texts.map((text:string)=>{const r=onnxNer(text);return {text,spans:r.spans,...(input.labels?{labels:r.labels}:{})};});
+          return json({initMs:onnxNerInitMs(),inferMs:Date.now()-started,samples});
+        }
+        const text=typeof input.text==='string'?input.text:'My name is Alice Johnson and I work at Acme Corp in Seattle.';
         const result=onnxNer(text);
         return json({initMs:onnxNerInitMs(),inferMs:Date.now()-started,spans:result.spans,...(input.labels?{labels:result.labels,tokens:tokenizeForNer(text).map(t=>text.slice(t.start,t.end))}:{})});
+      }
+      // Dev-only ONNX-vs-Llama comparison. Returns counts only, never text.
+      if(path==='/api/dev/onnx-shadow' && request.method==='POST') {
+        assert((env as any).NER_BENCH==='1','NOT_FOUND');
+        assert(env.AI,'AI_BINDING_REQUIRED');
+        const { onnxNer }=await import('../cli/onnx-ner.ts');
+        const input=await body(request);
+        assert(Array.isArray(input.texts)&&input.texts.length>0&&input.texts.length<=40,'NER_BENCH_TEXTS_REQUIRED');
+        const samples:any[]=[];
+        for(const text of input.texts as string[]){
+          const local=onnxNer(text).spans;
+          const raw=await (env.AI as any).run(fastNerModel(env),{messages:[{role:'system',content:TRUST_FAST_NER_PROMPT},{role:'user',content:text}],temperature:0,max_tokens:TRUST_FAST_NER_MAX_TOKENS},{gateway:{id:env.CLOUDFLARE_AI_GATEWAY_ID??'default',skipCache:true}});
+          const entities=fastNerOutputTruncated(raw)?[]:parseFastNerEntities(raw);
+          const model=groundFastNerEntities(entities,text);
+          const key=(span:{text:string;type:string})=>span.text+'\u0000'+span.type;
+          const modelKeys=new Set(model.map(key)), localKeys=new Set(local.map(key));
+          samples.push({
+            chars:text.length,
+            local:local.length,
+            model:model.length,
+            missing:[...modelKeys].filter(k=>!localKeys.has(k)).length,
+            extra:[...localKeys].filter(k=>!modelKeys.has(k)).length,
+          });
+        }
+        return json({samples});
       }
       // Dev-only local-vs-model disagreement check. Response contains counts
       // only - no text, tenant, or channel data leaves the Worker.

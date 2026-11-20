@@ -13,11 +13,13 @@ import nerWasm from './ner_engine.wasm';
 import tokenizerData from './ner-tokenizer.json';
 import type { LocalNerSpan } from './local-ner.ts';
 
-/** CoNLL-03 BIO ids emitted by crates/ner_engine/src/lib.rs. */
+/** CoNLL-03 BIO label groups: 0 O, 1-2 PER, 3-4 ORG, 5-6 LOC, 7-8 MISC. */
 const LABEL_NONE = 0;
-const LABEL_PERSON_START = 1;
-const LABEL_ORG_START = 3;
-const LABEL_LOC_START = 5;
+const LABEL_GROUPS = [
+  { start: 1, type: 'PERSON' },
+  { start: 3, type: 'ORG' },
+  { start: 5, type: 'ADDRESS' },
+] as const;
 
 /** Max WordPiece tokens the model accepts, including [CLS] and [SEP]. */
 const MAX_TOKENS = 512;
@@ -155,11 +157,9 @@ export function decodeNerLabels(text: string, tokens: Token[], labels: number[])
   let open: { type: string; start: number; end: number } | null = null;
   for (let i = 0; i < tokens.length; i++) {
     const label = labels[i + 1] ?? LABEL_NONE; // token 0 is [CLS]
-    const type = label >= LABEL_PERSON_START && label < LABEL_PERSON_START + 2 ? 'PERSON'
-      : label >= LABEL_ORG_START && label < LABEL_ORG_START + 2 ? 'ORG'
-        : label >= LABEL_LOC_START && label < LABEL_LOC_START + 2 ? 'ADDRESS'
-          : null;
-    const isStart = label === LABEL_PERSON_START || label === LABEL_ORG_START || label === LABEL_LOC_START;
+    const group = LABEL_GROUPS.find((candidate) => label >= candidate.start && label < candidate.start + 2);
+    const type = group?.type ?? null;
+    const isStart = LABEL_GROUPS.some((candidate) => label === candidate.start);
     if (type && (!open || open.type !== type)) {
       if (open) spans.push({ text: text.slice(open.start, open.end), type: open.type, start: open.start, end: open.end });
       open = { type, start: tokens[i].start, end: tokens[i].end };

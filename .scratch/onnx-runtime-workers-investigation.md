@@ -152,8 +152,37 @@ quality is below the deployed Llama + rule/gazetteer path. It is therefore kept
 as a dev-only prototype with an opt-out of production. If adopted, it needs a
 better/uncased model and a recall gate before replacing any semantic NER.
 
+## Recall gate (next step) - FAILED, do not wire into the trust path
+
+Added `scripts/bench-onnx-ner.ts` and `/api/dev/onnx-shadow`, which compare ONNX
+spans with live Llama spans and enforce count-only gates:
+`MIN_RECALL=0.95`, `MAX_EXTRA_PER_RUN=1`, `MAX_P50_MS=106` (origins in the script).
+
+Measured in a real Worker against the 8-text corpus:
+
+| metric | result | gate |
+|---|---:|---|
+| expected-entity recall | **44%** | 95% - FAIL |
+| agreement with Llama | **46%** | 95% - FAIL |
+| extra spans/run | 0.75 | 1 - pass |
+| warm inference | 91 ms | 106 ms - pass |
+| init | 627 ms | - |
+
+Exit code 1. The engine is fast enough but its extraction quality is far below
+the deployed Llama + rule/gazetteer path. Per the recall gate, it is NOT wired
+into production and remains a dev-only prototype.
+
+Model search for a better candidate:
+- `openobscure/tinybert4l-pii-ner-int8` (14.4 MB, PII labels, recall 0.97 claimed)
+  cannot run in tract 0.23.10: `QEmbedLayerNormalization` unimplemented.
+- `malaloon/PII-Tracer-ONNX-Q8` (4 MB) uses `MatMulNBits` / `GatherBlockQuantized`,
+  also unsupported by tract.
+- No supported smaller/uncased ONNX NER export was found that fits the budget.
+Reverted to the working CoNLL TinyBERT model.
+
 ## Conclusion
-Option 1 (precompiled Rust/WASM inference) is the only workable path for a real
-local transformer NER in Workers; Option 2 is not. Cold init is ~0.9-1.6 s with
-the model embedded, down from ~3.9 s. The current lowercase requirement is
-already handled by the deployed rule/gazetteer layers.
+Option 1 (precompiled Rust/WASM inference) is the only workable runtime path;
+Option 2 is not. Cold init ~0.9-1.6 s with the model embedded, warm inference
+~91 ms. But the recall gate fails, so the prototype must not replace the
+deployed NER. The current lowercase requirement is already handled by the
+deployed rule/gazetteer layers.
