@@ -124,10 +124,18 @@ test('an uncapitalized name cue fails closed to the model', () => {
   expect(result.spans).toEqual([]);
 });
 
-test('a lowercase cue-free question is a clean no-op', () => {
-  const result = found('what are your opening hours on sunday');
+test('all-lowercase chunks fail closed even with no cue phrase', () => {
+  for (const text of ['what are your opening hours on sunday', 'john smith called today']) {
+    const result = found(text);
+    expect(result.uncertain, text).toBe(true);
+    expect(result.spans).toEqual([]);
+  }
+});
+
+test('a mixed-case chunk keeps the local path (no global lowercase override)', () => {
+  const result = found('My name is Alice Johnson and I live at 42 Oak Street.');
   expect(result.uncertain).toBe(false);
-  expect(result.spans).toEqual([]);
+  expect(result.spans.some(span => span.text === 'Alice Johnson')).toBe(true);
 });
 
 test('multi-word cities after a preposition stay one ADDRESS span', () => {

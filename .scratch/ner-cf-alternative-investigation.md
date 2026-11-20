@@ -151,3 +151,18 @@ Rollout: enable `TRUST_NER_SHADOW=1` + `TRUST_LOCAL_NER=1` in staging first,
 watch `ner_shadow` disagreements, then enable `TRUST_LOCAL_NER=1` alone.
 Uncertain chunks always fall back to the model, so enabling cannot reduce
 recall below the existing path.
+
+## Lowercase fail-closed (2026-11-20)
+
+The capitalization net cannot distinguish `john smith` from ordinary lowercase
+words. Uncased NER models exist (`dslim/bert-base-NER-uncased`, ONNX int8 ~110 MB)
+but discarding case raises false positives on words like mark/bill/may/georgia,
+and the model does not fit the Workers path anyway. Added
+`LOCAL_NER_UPPERCASE` (`\p{Lu}/u`): a chunk with no uppercase letter at all is
+always `uncertain`, so Llama scans it. This closes the `john smith called today`
+gap without adding lowercase false positives; deterministic nets still run and
+normal chunks keep the fast path.
+
+Verified in a real Worker: lowercase-only texts -> uncertain, mixed-case texts
+and all 40 real fixtures -> anchored; 60 normal round-trips in 0.01 s wall.
+`bun test test/*.test.ts` -> 579 pass, 0 fail. All four typecheck targets clean.

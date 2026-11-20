@@ -24,6 +24,7 @@ import {
   LOCAL_NER_ORG_SUFFIXES,
   LOCAL_NER_SHADOW_LOG_SAMPLE,
   LOCAL_NER_TITLE_PREFIXES,
+  LOCAL_NER_UPPERCASE,
 } from './local-ner-config.ts';
 
 export interface LocalNerSpan {
@@ -100,6 +101,10 @@ export function localSemanticNer(
   // Oversize input is the caller's chunker's job; refuse rather than
   // half-scan (the caller then uses the LLM path for the whole chunk).
   if (text.length > LOCAL_NER_MAX_CHARS) return { spans: [], uncertain: true };
+  // No uppercase anywhere means there is no casing signal for proper nouns.
+  // Guessing would either leak a lowercase name or over-mask ordinary words,
+  // so the whole chunk goes to the model. Deterministic nets still run.
+  if (!LOCAL_NER_UPPERCASE.test(text)) return { spans: [], uncertain: true };
 
   const spans: LocalNerSpan[] = [];
   let uncertain = false;

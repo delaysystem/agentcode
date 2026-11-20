@@ -78,6 +78,13 @@ export const LOCAL_NER_TITLE_PREFIXES: ReadonlySet<string> = new Set((
  * Origin: common CRM/conversation phrases that precede a person's name. */
 export const LOCAL_NER_LOWERCASE_CUES: RegExp = /\b(?:name is|my name|contact|call|email|customer|client|attn|dear|surname|first name|last name|person named)\b/i;
 
+/** Any uppercase letter means the chunk has the casing signal the local net
+ * needs. A chunk with no uppercase at all cannot be scanned for proper nouns:
+ * names are indistinguishable from ordinary words without a model. Fail
+ * closed to Llama for the whole chunk instead of guessing name boundaries.
+ * Origin: Unicode `Lu` (uppercase letter) property, language-independent. */
+export const LOCAL_NER_UPPERCASE: RegExp = /\p{Lu}/u;
+
 /** Fraction of shadow comparisons logged. Origin: matches the per-turn AI
  * usage sample rate in cli/ai-meter.ts:156 (AI_METER_LOG_SAMPLE). */
 export const LOCAL_NER_SHADOW_LOG_SAMPLE = 0.05;
