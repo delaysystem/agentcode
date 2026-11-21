@@ -12,7 +12,7 @@
 import nerWasm from './ner_engine.wasm';
 import tokenizerData from './ner-tokenizer.json';
 import type { LocalNerSpan } from './local-ner.ts';
-import { LOCAL_NER_MIN_CONFIDENCE } from './local-ner-config.ts';
+import { LOCAL_NER_MIN_CONFIDENCE, LOCAL_NER_RESULT_CACHE_MAX } from './local-ner-config.ts';
 
 /** CoNLL-03 BIO label groups: 0 O, 1-2 PER, 3-4 ORG, 5-6 LOC, 7-8 MISC. */
 const LABEL_NONE = 0;
@@ -48,6 +48,9 @@ interface Engine {
 
 let engine: Engine | null = null;
 let initMs = -1;
+/** Increments once per real engine init; resets only if the isolate is replaced. */
+let initCount = 0;
+const resultCache = new Map<string, { spans: LocalNerSpan[]; needsModel: boolean }>();
 
 const DIACRITICS = /\p{M}/gu;
 const WORD = /[\p{L}\p{N}]+/gu;
@@ -130,12 +133,14 @@ function getEngine(): Engine {
   const initResult = JSON.parse(readString(engine, initPtr)) as { ok?: boolean; error?: string };
   if (!initResult.ok) throw new Error(`ONNX_NER_INIT_FAILED: ${initResult.error ?? 'unknown'}`);
   initMs = Date.now() - started;
+  initCount++;
   return engine;
 }
 
 export interface OnnxNerResult {
   spans: LocalNerSpan[];
   initMs: number;
+  initCount: number;
   labels: number[];
   scores: number[];
   /** True when any span is too uncertain to use without the model fallback. */
@@ -144,8 +149,10 @@ export interface OnnxNerResult {
 
 /** Run the ONNX NER and return grounded PERSON/ORG/ADDRESS spans. */
 export function onnxNer(text: string): OnnxNerResult {
-  const empty = { spans: [], initMs, labels: [], scores: [], needsModel: false };
+  const empty = { spans: [], initMs, initCount, labels: [], scores: [], needsModel: false };
   if (!text) return empty;
+  const cached = resultCache.get(text);
+  if (cached) return { ...cached, initMs, initCount, labels: [], scores: [] };
   const active = getEngine();
   const tokens = tokenizeForNer(text);
   if (!tokens.length) return empty;
@@ -161,10 +168,10 @@ export function onnxNer(text: string): OnnxNerResult {
   if (!parsed.labels) throw new Error(`ONNX_NER_FAILED: ${parsed.error ?? 'unknown'}`);
   const scores = parsed.scores ?? [];
   const spans = decodeNerLabels(text, tokens, parsed.labels, scores);
-  return {
-    spans, initMs, labels: parsed.labels, scores,
-    needsModel: spans.some((span) => (span.confidence ?? 1) < LOCAL_NER_MIN_CONFIDENCE),
-  };
+  const needsModel = spans.some((span) => (span.confidence ?? 1) < LOCAL_NER_MIN_CONFIDENCE);
+  if (resultCache.size >= LOCAL_NER_RESULT_CACHE_MAX) resultCache.delete(resultCache.keys().next().value!);
+  resultCache.set(text, { spans, needsModel });
+  return { spans, initMs, initCount, labels: parsed.labels, scores, needsModel };
 }
 
 /** Group CoNLL BIO labels into verbatim, offset-accurate entity spans. */

@@ -33,6 +33,9 @@ export interface IntegrationBindings {
   TRUST_NER_SEGMENT?: string;
   /** Opt-in: use the dev ONNX NER engine for the semantic leg. Never set in prod. */
   TRUST_ONNX_NER?: string;
+  /** Dedicated NER isolate. Service Binding in prod; URL used for local probes. */
+  NER_WORKER?: { scan(text: string): Promise<{ spans: Span[]; needsModel: boolean; initCount: number }> };
+  NER_WORKER_URL?: string;
   /** Storage + signed SF auth bindings required by the gazetteer. */
   STATE?: D1Database;
   SF_AUTH?: unknown;
@@ -470,11 +473,21 @@ export class IntegrationPipeline {
   }
   /** Lazy load keeps the 20 MB engine out of the startup path when disabled.
    * Any failure or low-confidence result falls back to the existing path. */
-  private async onnxSemantic(chunk:string):Promise<{spans:Span[];needsModel:boolean}|null> {
+  private async onnxSemantic(chunk:string):Promise<{spans:Span[];needsModel:boolean;initCount:number;source:string}|null> {
     try {
+      // An explicit URL override wins for local probes; Service Binding is the
+      // production path when no override is configured.
+      if(this.env.NER_WORKER_URL){
+        const response=await fetch(this.env.NER_WORKER_URL.replace(/\/$/,'')+'/scan',{
+          method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({text:chunk}),
+          signal:AbortSignal.timeout(30_000),
+        });
+        if(response.ok)return { ...(await response.json() as {spans:Span[];needsModel:boolean;initCount:number}), source:'url' };
+      }
+      if(this.env.NER_WORKER)return { ...(await this.env.NER_WORKER.scan(chunk)), source:'binding' };
       const { onnxNer }=await import('./onnx-ner.ts');
       const result=onnxNer(chunk);
-      return { spans:result.spans, needsModel:result.needsModel };
+      return { spans:result.spans, needsModel:result.needsModel, initCount:result.initCount, source:'local' };
     } catch { return null; }
   }
   private segmentNer(s:Session){
@@ -585,17 +598,19 @@ export class IntegrationPipeline {
           ?async()=>{const model=await this.modelSemantic(s,chunk,local);return {...model,spans:[...model.spans,...local.spans]};}
           :()=>this.fastNerScan(chunk);
     const onnxPromise=this.onnxNerEnabled(s)?this.onnxSemantic(chunk):null;
+    let onnxInitCount=0;
+    let onnxSource='';
     const semanticCall=onnxPromise
       ?async()=>{
         const onnx=await onnxPromise;
-        if(onnx&&!onnx.needsModel)return {spans:onnx.spans,entities:onnx.spans.length,outChars:0,truncated:false};
+        if(onnx){onnxInitCount=onnx.initCount;onnxSource=onnx.source;if(!onnx.needsModel)return {spans:onnx.spans,entities:onnx.spans.length,outChars:0,truncated:false};}
         return await existingCall();
       }
       :existingCall;
     const [detected,ner]=await Promise.all([
       this.deterministicDetect(s,chunk,lane,note),
       this.rpc(s,'TRUST_FAST_NER',semanticCall,lane,
-        {kind:'integration',name:`Trust fast NER (${lane})`,input:{lane,chars:chunk.length,mode:onnxPromise?'onnx':shadow?'shadow':useLocal?'local':'model',...note},output:(r:any)=>({spans:Array.isArray(r?.spans)?r.spans.length:0,types:[...new Set((Array.isArray(r?.spans)?r.spans:[]).map((x:any)=>x?.type).filter((t:any)=>typeof t==='string'))],models:[onnxPromise?ONNX_NER_MODEL_ID:useLocal&&!shadow?LOCAL_NER_MODEL_ID:fastNerModel(this.env)],...(typeof r?.entities==='number'?{entities:r.entities}:{}),...(typeof r?.outChars==='number'?{outChars:r.outChars}:{}),...(r?.truncated===true?{truncated:true}:{})})}),
+        {kind:'integration',name:`Trust fast NER (${lane})`,input:{lane,chars:chunk.length,mode:onnxPromise?'onnx':shadow?'shadow':useLocal?'local':'model',...note},output:(r:any)=>({spans:Array.isArray(r?.spans)?r.spans.length:0,types:[...new Set((Array.isArray(r?.spans)?r.spans:[]).map((x:any)=>x?.type).filter((t:any)=>typeof t==='string'))],models:[onnxPromise?ONNX_NER_MODEL_ID:useLocal&&!shadow?LOCAL_NER_MODEL_ID:fastNerModel(this.env)],...(onnxPromise?{initCount:onnxInitCount,source:onnxSource}:{}),...(typeof r?.entities==='number'?{entities:r.entities}:{}),...(typeof r?.outChars==='number'?{outChars:r.outChars}:{}),...(r?.truncated===true?{truncated:true}:{})})}),
     ]);
     if(shadowModel){
       const modelResult=await shadowModel;

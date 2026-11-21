@@ -339,6 +339,33 @@ not translate to full-message latency in this environment because the 20 MB
 module is re-initialised repeatedly. Any future A/B must pin an isolate (or run
 prod-like with a proper warm-up and enough samples) before drawing conclusions.
 
+## Fix attempts A and B, and real diagnosis (2026-11-21)
+
+**A. Content-addressed ONNX span cache** (64 entries, in `cli/onnx-ner.ts`):
+implemented and tested, but the multi-second NER metrics persisted. Ruled out
+cache misses as the cause.
+
+**B. Dedicated NER Worker isolate** (`ner-worker/`, Service Binding
+`NER_WORKER` in both wrangler configs, `NER_WORKER_URL` override for local
+probes): implemented and verified - `/scan` answers in **4-10 ms** even while
+the gateway churn runs concurrently (12 direct calls: 0.061, 0.005, 0.004,
+0.010, 0.007, 0.004, 0.005, 0.004, 0.004, 0.005, 0.004, 0.005 s).
+
+Yet the gateway's `TRUST_FAST_NER` integrationMetric still records multi-second
+values, and its `output` no longer contains our `initCount`/`source` fields.
+Real diagnosis: the metric is computed by `IntegrationPipeline.rpc()` in the
+**busy gateway isolate**, which is saturated by model calls / trust RPCs. The
+RPC wrapper's timing (and its trace serialization) is the bottleneck, not the
+NER engine or its isolate. Moving the engine to its own worker sped up the
+actual scan but not the number reported in the turn.
+
+Conclusion: within this local multi-worker dev stack, A and B cannot restore
+the isolated ~44 ms full-message number. The remaining work is to instrument
+the RPC boundary itself (record the dedicated worker's own `inferMs` and
+compare it to the gateway-side duration) before claiming any full-message gain.
+Both A and B are kept as improvements: A avoids duplicate inference, B isolates
+the 20 MB engine out of the gateway's memory budget.
+
 ## Model search (second sweep) - no off-the-shelf model passes the gate
 
 Screened 171 `onnx-community` token-classification models plus targeted PII/NER

@@ -106,6 +106,11 @@ export const LOCAL_NER_SEGMENT_CONTEXT_CHARS = 64;
  * buys no measurable speedup and only risks losing entities outside windows. */
 export const LOCAL_NER_SEGMENT_MAX_RATIO = 0.7;
 
+/** Max exact-text ONNX NER results kept per isolate. Origin: mirrors the
+ * bounded per-pipeline detected-chunk cache (64 entries) in cli/integrations.ts;
+ * avoids unbounded memory while covering repeated lanes and turns. */
+export const LOCAL_NER_RESULT_CACHE_MAX = 64;
+
 /** Minimum softmax confidence for an ONNX NER span to be used without the
  * model fallback. Origin: 0.5 is the point below which the winning label is
  * less likely than all alternatives combined (coin-flip reliability). */
