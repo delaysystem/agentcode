@@ -232,6 +232,22 @@ lowercase text; `needsModel` stays false, so this is not caught by the
 confidence gate. It would require a different data strategy (token-level
 hard-negative mining from real traffic), not simply more epochs.
 
+## Adversarial harness and harder tests (2026-11-21)
+
+Added `scripts/harness-onnx-ner.ts` (requires `NER_HARNESS_URL`) with 11 cases
+including cased/lowercase names, accented names, titles, DOB, numbered streets,
+and the two known defects: `invoice` -> `voice` false positives and `Anna Lee`
+typed ADDRESS instead of PERSON. It unions the deterministic/local layers and
+fails only on **new** extras or type errors; known issues are counted, not
+excused away.
+
+Result against the shipped NeuroBERT v2: recall 1.0, unexpectedExtras 0,
+typeErrors 0, knownIssueHits 3, exit 0.
+
+Added harder unit tests for WordPiece continuation, per-span confidence,
+adjacent-B merging, and punctuation-only carving slivers. Full suite: 601 pass,
+0 fail; four typecheck targets clean.
+
 ## Model search (second sweep) - no off-the-shelf model passes the gate
 
 Screened 171 `onnx-community` token-classification models plus targeted PII/NER
