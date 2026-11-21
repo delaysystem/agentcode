@@ -13,11 +13,14 @@ type ScanResult = {
   spans: { text: string; type: string; start: number; end: number }[];
   needsModel: boolean;
   initCount: number;
+  engineMs: number;
 };
 
 function scan(text: string): ScanResult {
+  const started = Date.now();
   const result = onnxNer(text);
-  return { spans: result.spans, needsModel: result.needsModel, initCount: result.initCount };
+  return { spans: result.spans, needsModel: result.needsModel,
+    initCount: result.initCount, engineMs: Date.now() - started };
 }
 
 export class NerWorker extends WorkerEntrypoint {

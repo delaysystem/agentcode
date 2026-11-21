@@ -339,6 +339,49 @@ not translate to full-message latency in this environment because the 20 MB
 module is re-initialised repeatedly. Any future A/B must pin an isolate (or run
 prod-like with a proper warm-up and enough samples) before drawing conclusions.
 
+## ROOT CAUSE of the full-message discrepancy (2026-11-21) - benchmark bug
+
+Instrumented both sides of the same turn (`engineMs` returned by the dedicated
+worker, gateway `TRUST_FAST_NER` duration in the trace). Real trace sample:
+
+| gateway metric | engineMs | input chars |
+|---:|---:|---:|
+| 408 ms | 0 (cache) | 193 |
+| 142 ms | 136 ms | 197 |
+| 608 ms | 277 ms | 557 |
+| 1127 ms | 558 ms | 855 |
+| 1857 ms | 1132 ms | 1563 |
+
+Two findings:
+
+1. **The isolated benchmark was not apples-to-apples.** It used a 65-character
+   sentence. Real turns scan model-envelope chunks of 150-1563 chars (and
+   batched windows up to 855 chars). Fresh uncached engine timings by size:
+
+   | chars | engineMs |
+   |---:|---:|
+   | 92 | 82 |
+   | 246 | 133 |
+   | 453 | 246 |
+   | 661 | 389 |
+   | 870 | 442 |
+
+   Pure-WASM matmul scales linearly. The "51 ms" figure only applies to the
+   65-char probe. At realistic sizes the engine costs 100-1132 ms.
+
+2. **The exact-text result cache masked repeated cost** in the direct probe
+   (876-char text: 649 ms first call, 0-1 ms on repeats). Real turn chunks are
+   unique (history grows every turn), so every call pays full price.
+
+Conclusion: not a wiring bug. ONNX wins on tiny inputs (no network/queue
+overhead) but loses on realistic 500-1500 char chunks because single-threaded
+WASM inference is slower than Cloudflare's optimised Workers AI hardware.
+Llama gets the same large chunks and handles them faster in aggregate.
+
+Real fix direction: restrict ONNX to short suspect windows where it wins
+(`TRUST_NER_SEGMENT`, already implemented as opt-in) instead of whole chunks,
+and let the deterministic nets cover the rest.
+
 ## Fix attempts A and B, and real diagnosis (2026-11-21)
 
 **A. Content-addressed ONNX span cache** (64 entries, in `cli/onnx-ner.ts`):
