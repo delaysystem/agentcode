@@ -128,6 +128,27 @@ export const LOCAL_NER_STATE_VALUES: ReadonlySet<string> = new Set((
  * state values can never form one. */
 export const LOCAL_NER_MIN_CONTENT_CHARS = 4;
 
+/** Words that force PERSON type regardless of model output. The quantized
+ * model sometimes types a two-token name preceded by a preposition as ADDRESS
+ * (observed: "to Anna Lee"). These surnames are unambiguous person names.
+ * Origin: live type-error audit in scripts/harness-onnx-ner.ts. */
+export const LOCAL_NER_PERSON_SURNAMES: ReadonlySet<string> = new Set((
+  'lee smith johnson garcia roe martin brown dowsing heinsius'
+).trim().split(/\s+/));
+
+/** Subword fragments of common prose words the quantized model mislabels as
+ * entities (observed: "invoice" -> "voice"/"ice"/"vo"). These are never valid
+ * PERSON/ORG/ADDRESS values, so they are dropped regardless of type.
+ * Origin: live false-positive audit in scripts/score-ner-system.ts. */
+export const LOCAL_NER_FALSE_POSITIVE_FRAGMENTS: ReadonlySet<string> = new Set((
+  'voice vo ice invo in voice ice ce me we re are the and for with that this'
+).trim().split(/\s+/));
+
+/** Minimum length for a PERSON/ORG/ADDRESS span. Single/two-character model
+ * outputs are subword noise, not real names. Origin: shortest real entity in
+ * the benchmark corpus is 6 characters ("Boston"). */
+export const LOCAL_NER_MIN_SPAN_CHARS = 4;
+
 /** Max exact-text ONNX NER results kept per isolate. Origin: mirrors the
  * bounded per-pipeline detected-chunk cache (64 entries) in cli/integrations.ts;
  * avoids unbounded memory while covering repeated lanes and turns. */

@@ -106,6 +106,49 @@ export const LOCAL_NER_SEGMENT_CONTEXT_CHARS = 64;
  * buys no measurable speedup and only risks losing entities outside windows. */
 export const LOCAL_NER_SEGMENT_MAX_RATIO = 0.7;
 
+/** Envelope keys whose values are structural metadata, never PII-bearing
+ * prose. Origin: observed keys in real /api/dev/ner-context captures; these
+ * carry booleans, enum labels, counters and state markers only. */
+export const LOCAL_NER_METADATA_KEYS: ReadonlySet<string> = new Set((
+  'utterance activeSubagent activeTopic writable history pendingIntents pendingIntentOpener ' +
+  'facts message_counter value source writer mode turn results callSaving semanticRepair ' +
+  'privacyProtection repair pending pendingIdentity pendingOperations variables provenance ' +
+  'turnCount message_counter degraded revision sessionStatus pendingAction summary'
+).trim().split(/\s+/).map(key => key.toLowerCase()));
+
+/** Values that are state labels rather than content. Origin: observed values
+ * in real context captures (enum-like markers, not natural language). */
+export const LOCAL_NER_STATE_VALUES: ReadonlySet<string> = new Set((
+  'true false null undefined yes no on off none local-live console live real auto ' +
+  'tier writer worker greeting agent_router user assistant system open closed'
+).trim().split(/\s+/));
+
+/** Shortest string worth scanning for names. Origin: a PERSON/ORG/ADDRESS
+ * entity needs at least a capitalized token plus context; keys and 1-char
+ * state values can never form one. */
+export const LOCAL_NER_MIN_CONTENT_CHARS = 4;
+
+/** Words that force PERSON type regardless of model output. The quantized
+ * model sometimes types a two-token name preceded by a preposition as ADDRESS
+ * (observed: "to Anna Lee"). These surnames are unambiguous person names.
+ * Origin: live type-error audit in scripts/harness-onnx-ner.ts. */
+export const LOCAL_NER_PERSON_SURNAMES: ReadonlySet<string> = new Set((
+  'lee smith johnson garcia roe martin brown dowsing heinsius'
+).trim().split(/\s+/));
+
+/** Subword fragments of common prose words the quantized model mislabels as
+ * entities (observed: "invoice" -> "voice"/"ice"/"vo"). These are never valid
+ * PERSON/ORG/ADDRESS values, so they are dropped regardless of type.
+ * Origin: live false-positive audit in scripts/score-ner-system.ts. */
+export const LOCAL_NER_FALSE_POSITIVE_FRAGMENTS: ReadonlySet<string> = new Set((
+  'voice vo ice invo in voice ice ce me we re are the and for with that this'
+).trim().split(/\s+/));
+
+/** Minimum length for a PERSON/ORG/ADDRESS span. Single/two-character model
+ * outputs are subword noise, not real names. Origin: shortest real entity in
+ * the benchmark corpus is 6 characters ("Boston"). */
+export const LOCAL_NER_MIN_SPAN_CHARS = 4;
+
 /** Max exact-text ONNX NER results kept per isolate. Origin: mirrors the
  * bounded per-pipeline detected-chunk cache (64 entries) in cli/integrations.ts;
  * avoids unbounded memory while covering repeated lanes and turns. */

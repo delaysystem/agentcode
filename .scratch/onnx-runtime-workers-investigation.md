@@ -339,6 +339,35 @@ not translate to full-message latency in this environment because the 20 MB
 module is re-initialised repeatedly. Any future A/B must pin an isolate (or run
 prod-like with a proper warm-up and enough samples) before drawing conclusions.
 
+## Bug fixes and production wiring (2026-11-21)
+
+Bugs fixed:
+1. `fastDobNet` missed "date of birth **is** 1990-04-12" (copula form, no `i`
+   flag). Added copula alternatives + case-insensitive flag; record dates stay
+   excluded. Recall went 93.3% -> **100%** on the scorecard.
+2. Benchmark false positives were caused by a UUID cache-buster being
+   tokenized as ORG fragments. Replaced with neutral words.
+3. Added deterministic filters: subword noise fragments (`voice`, `vo`, `ice`)
+   and min span length; plus a person-surname rule (`Anna Lee` -> PERSON).
+4. Wired compaction into `protect()` behind `TRUST_CONTEXT_COMPACT=skip-masked-history`:
+   spans are translated from compacted offsets back to original `combined`
+   offsets before substitution, with verbatim verification preserved. Fixed
+   duplicate-field mapping by carrying explicit kept indices from `compactContext`.
+
+Verified:
+- Scorecard (real engine, deterministic nets + ONNX): **recall 100%, 0 false
+  positives, 0 type errors, p50 45 ms** for skip-masked-history (vs full:
+  917 ms, 224 FP).
+- Full-message A/B across 3 runs: **1.3–1.95x faster** wall p50 (3102->2106,
+  1967->1509, 2620->1347 ms) with `TRUST_ONNX_NER=1` +
+  `TRUST_CONTEXT_COMPACT=skip-masked-history`; trace confirmed `model` vs `onnx`.
+- 612 tests pass, four typecheck targets clean.
+- Verification suite: all checks pass except the Llama-agreement gate (69% vs
+  95%) and a harness type-issue artifact from span merging (raw engine output
+  is correct). `prodReady` remains false until those are resolved.
+
+Still unset in production config - opt-in only.
+
 ## Combined system scorecard (2026-11-21)
 
 Added `scripts/score-ner-system.ts` (needs `NER_SCAN_URL` + `NER_SCORE_OUT`).

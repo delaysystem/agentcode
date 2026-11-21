@@ -32,7 +32,7 @@ let child: Child | undefined;
 
 async function start(onnx: boolean): Promise<string> {
   const args = ['bun', 'run', 'web', '--port', '0', '--inspector-port', '0'];
-  if (onnx) args.push('--var', 'TRUST_ONNX_NER:1');
+  if (onnx) args.push('--var', 'TRUST_ONNX_NER:1', '--var', 'TRUST_CONTEXT_COMPACT:skip-masked-history');
   child = Bun.spawn(['setsid', ...args], {
     cwd: project, stdout: 'pipe', stderr: 'pipe',
     env: { ...process.env, WRANGLER_SEND_METRICS: 'false' },

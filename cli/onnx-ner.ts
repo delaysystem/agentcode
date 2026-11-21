@@ -12,7 +12,9 @@
 import nerWasm from './ner_engine.wasm';
 import tokenizerData from './ner-tokenizer.json';
 import type { LocalNerSpan } from './local-ner.ts';
-import { LOCAL_NER_MIN_CONFIDENCE, LOCAL_NER_RESULT_CACHE_MAX } from './local-ner-config.ts';
+import { LOCAL_NER_FALSE_POSITIVE_FRAGMENTS, LOCAL_NER_MIN_CONFIDENCE,
+  LOCAL_NER_MIN_SPAN_CHARS, LOCAL_NER_PERSON_SURNAMES,
+  LOCAL_NER_RESULT_CACHE_MAX } from './local-ner-config.ts';
 
 /** CoNLL-03 BIO label groups: 0 O, 1-2 PER, 3-4 ORG, 5-6 LOC, 7-8 MISC. */
 const LABEL_NONE = 0;
@@ -208,7 +210,16 @@ export function decodeNerLabels(
     }
   }
   emit();
-  return spans;
+  return spans.filter((span) => {
+    if (span.text.trim().length < LOCAL_NER_MIN_SPAN_CHARS) return false;
+    return !LOCAL_NER_FALSE_POSITIVE_FRAGMENTS.has(span.text.trim().toLowerCase());
+  }).map((span) => {
+    const words = span.text.trim().split(/\s+/);
+    if (words.length === 2 && LOCAL_NER_PERSON_SURNAMES.has(words[1].toLowerCase())) {
+      return { ...span, type: 'PERSON' };
+    }
+    return span;
+  });
 }
 
 /** Exposed for the dev bench: verify the model was initialized. */

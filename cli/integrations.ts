@@ -6,6 +6,7 @@ import { isAccountExhaustion, ladderConfigFromEnv, recordDegradedChunk, workersA
 import { NerSpanCache, groundFastNerEntities, remapBatchedSpans, splitNerLines, type FastNerEntity } from './ner-span-cache.ts';
 import { compareNerSpans, localSemanticNer, maybeLogNerShadow, remapWindowSpans, suspectWindows } from './local-ner.ts';
 import { tenantNameGazetteer } from './tenant-name-gazetteer.ts';
+import { compactContext, isAlreadyMasked } from './context-compactor.ts';
 export { groundFastNerEntities } from './ner-span-cache.ts';
 export type { FastNerEntity } from './ner-span-cache.ts';
 
@@ -35,6 +36,9 @@ export interface IntegrationBindings {
   TRUST_ONNX_NER?: string;
   /** Dev-only: capture the exact strings scanned by NER for /api/dev/ner-context. */
   TRUST_DUMP_CONTEXT?: string;
+  /** Opt-in: drop already-masked history and metadata keys from the NER scan,
+   * mapping spans back to the original envelope before substitution. */
+  TRUST_CONTEXT_COMPACT?: string;
   /** Dedicated NER isolate. Service Binding in prod; URL used for local probes. */
   NER_WORKER?: { scan(text: string): Promise<{ spans: Span[]; needsModel: boolean; initCount: number; engineMs: number }> };
   NER_WORKER_URL?: string;
@@ -236,14 +240,17 @@ export const TRUST_FAST_NER_PROMPT='You are a zero-shot PII (Personally Identifi
  * Never spans newlines: a cross-line match would swallow keys and corrupt structured inputs. */
 const FAST_STREET_SOURCE='\\b\\d{1,6} [A-Z0-9][\\w.\\u00C0-\\u024F\\u1E00-\\u1EFF]*(?: [A-Z0-9][\\w.\\u00C0-\\u024F\\u1E00-\\u1EFF]*){0,5} (?:Street|St|Avenue|Ave|Road|Rd|Drive|Dr|Way|Boulevard|Blvd|Lane|Ln|Court|Ct|Circle|Cir|Place|Pl|Terrace|Ter|Trail|Parkway|Pkwy)\\b';
 /** Deterministic labeled-DOB net: a birth label adjacent to a date. Only the date is masked. */
-const FAST_DOB_SOURCE='\\b(?:DOB|Date of Birth|Birthdate|Birthday|born)\\s*:?\\s*(\\d{4}-\\d{2}-\\d{2}|\\d{1,2}[./]\\d{1,2}[./]\\d{2,4}|\\d{1,2}\\s+[A-Za-z]+\\s+\\d{4}|[A-Za-z]+\\s+\\d{1,2},\\s*\\d{4})';
+// Accept the copula form ("date of birth is 1990-04-12") as well as the
+// colon form. Without it a labeled birthdate reaches only the semantic model,
+// which misses it on some quantized checkpoints (observed in scorecard).
+const FAST_DOB_SOURCE='\\b(?:DOB|Date of Birth|Birthdate|Birthday|born)\\s*(?::|is|on|at)?\\s*(\\d{4}-\\d{2}-\\d{2}|\\d{1,2}[./]\\d{1,2}[./]\\d{2,4}|\\d{1,2}\\s+[A-Za-z]+\\s+\\d{4}|[A-Za-z]+\\s+\\d{1,2},\\s*\\d{4})';
 export function fastStreetNet(text:string):Span[] {
   const spans:Span[]=[];const re=new RegExp(FAST_STREET_SOURCE,'g');let match:RegExpExecArray|null;
   while((match=re.exec(text))!==null)spans.push({text:match[0],type:'ADDRESS',start:match.index,end:match.index+match[0].length});
   return spans;
 }
 export function fastDobNet(text:string):Span[] {
-  const spans:Span[]=[];const re=new RegExp(FAST_DOB_SOURCE,'g');let match:RegExpExecArray|null;
+  const spans:Span[]=[];const re=new RegExp(FAST_DOB_SOURCE,'gi');let match:RegExpExecArray|null;
   while((match=re.exec(text))!==null){const date=match[1];const start=match.index+match[0].indexOf(date);spans.push({text:date,type:'DOB',start,end:start+date.length});}
   return spans;
 }
@@ -885,11 +892,47 @@ export class IntegrationPipeline {
     // A minted synthetic must not already occur anywhere in the payload,
     // static text included, or restore() would corrupt that occurrence.
     const staticHay=staticStrings.length?staticStrings.join(separator):'';
+
+    // Optional compaction: build a smaller scan string, but keep an explicit
+    // map from compacted-string offsets back to the ORIGINAL `combined`
+    // offsets. Spans are translated before the substitution loop, so that
+    // loop still verifies against `combined` and uses offsets from `unique`.
+    const compactEnabled=(this.env.TRUST_CONTEXT_COMPACT??'').trim().toLowerCase()==='skip-masked-history';
+    const keptIndices:number[]=[];
+    let scanText=combined;
+    if(compactEnabled && unique.length){
+      const compacted=compactContext({strings:unique,lane},'skip-masked-history');
+      keptIndices.push(...compacted.keptIndices);
+      scanText=compacted.strings.join(separator);
+      if(!scanText)scanText=combined; // never skip scanning entirely
+    }
     let spans:Span[];
-    if(!combined.length)spans=[];
-    else if(this.spanCache())spans=await this.cachedDetect(s,combined,lane);
-    else spans=await this.detectCombined(s,combined,lane);
-    spans=dropRecordDateSpans(spans,combined);
+    if(!scanText.length)spans=[];
+    else if(this.spanCache())spans=await this.cachedDetect(s,scanText,lane);
+    else spans=await this.detectCombined(s,scanText,lane);
+    spans=dropRecordDateSpans(spans,scanText);
+    if(compactEnabled && scanText!==combined && keptIndices.length){
+      // Translate each span from compacted coordinates to original coordinates.
+      const compactedStarts:number[]=[];const originalStarts:number[]=[];
+      let compactCursor=0,originalCursor=0;
+      for(let index=0;index<unique.length;index++){
+        originalStarts[index]=originalCursor;
+        originalCursor+=unique[index].length+separator.length;
+        if(keptIndices.includes(index)){
+          compactedStarts[index]=compactCursor;
+          compactCursor+=unique[index].length+separator.length;
+        }
+      }
+      const translated:Span[]=[];
+      for(const span of spans){
+        const owner=keptIndices.find(index=>span.start>=compactedStarts[index] && span.end<=compactedStarts[index]+unique[index].length);
+        if(owner===undefined)continue;
+        const originalStart=originalStarts[owner]+(span.start-compactedStarts[owner]);
+        translated.push({...span,start:originalStart,end:originalStart+(span.end-span.start)});
+      }
+      // Only use translated spans when they still verify against `combined`.
+      spans=translated.filter(span=>combined.slice(span.start,span.end)===span.text);
+    }
     const replacements=new Map<string,string>();let offset=0;
     for(const text of unique){
       const matching=spans.filter(span=>span.end>offset && span.start<offset+text.length).map(span=>{

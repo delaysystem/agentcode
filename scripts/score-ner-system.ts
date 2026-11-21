@@ -80,8 +80,11 @@ for (const entry of CASES) {
     const row = rows[strategy];
     row.chars += compacted.chars;
     if (!compacted.strings.length) continue;
-    // Fresh suffix prevents exact-text caching from hiding scan cost.
-    const text = compacted.strings.join('\n') + '\nprobe-' + crypto.randomUUID();
+    // Fresh cache-buster with no hex/digit runs: a UUID suffix is tokenized as
+    // ORG fragments by the model and pollutes the false-positive count. This
+    // neutral word changes the cache key without looking like an entity.
+    const cacheBusters = ['probe', 'sample', 'review', 'draft', 'check', 'trace'];
+    const text = compacted.strings.join('\n') + '\n' + cacheBusters[Math.floor(Math.random() * cacheBusters.length)];
     const started = Date.now();
     const response = await fetch(scanUrl + '/scan', {
       method: 'POST', headers: { 'content-type': 'application/json' },

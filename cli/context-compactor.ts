@@ -57,15 +57,16 @@ const looksLikeContent = (value: string): boolean => {
 export function compactContext(
   input: ContextStrings,
   strategy: CompactStrategy,
-): { strings: string[]; kept: number; dropped: number; chars: number } {
+): { strings: string[]; kept: number; dropped: number; chars: number; keptIndices: number[] } {
   const { strings } = input;
-  const finish = (keptStrings: string[]) => ({
+  const finish = (keptStrings: string[], keptIndices: number[]) => ({
     strings: keptStrings,
     kept: keptStrings.length,
     dropped: strings.length - keptStrings.length,
     chars: keptStrings.reduce((total, text) => total + text.length, 0),
+    keptIndices,
   });
-  if (strategy === 'full') return finish(strings);
+  if (strategy === 'full') return finish(strings, strings.map((_, index) => index));
 
   // Key-like means a known metadata key, an identifier with an underscore
   // (agent_router, message_counter), or a short lowercase state token. A
@@ -87,13 +88,16 @@ export function compactContext(
       return (index > 0 && looksLikeContent(strings[index - 1])) ||
         (index < strings.length - 1 && looksLikeContent(strings[index + 1]));
     });
-    return finish(strings.filter((_, index) => keep[index]));
+    return finish(strings.filter((_, index) => keep[index]),
+      strings.map((_, index) => index).filter((index) => keep[index]));
   }
 
-  return finish(strings.filter((value) => {
+  const keptIndices = strings.map((_, index) => index).filter((index) => {
+    const value = strings[index];
     const key = isKey(value);
     if (strategy === 'no-keys') return !key;
     if (strategy === 'skip-masked-history') return !key && !isAlreadyMasked(value) && looksLikeContent(value);
     return looksLikeContent(value) && !key; // content-only
-  }));
+  });
+  return finish(keptIndices.map((index) => strings[index]), keptIndices);
 }
