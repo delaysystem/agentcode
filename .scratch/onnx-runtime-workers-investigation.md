@@ -428,9 +428,10 @@ Verified:
 - Scorecard (real engine, deterministic nets + ONNX): **recall 100%, 0 false
   positives, 0 type errors, p50 45 ms** for skip-masked-history (vs full:
   917 ms, 224 FP).
-- Full-message A/B across 3 runs: **1.3–1.95x faster** wall p50 (3102->2106,
-  1967->1509, 2620->1347 ms) with `TRUST_ONNX_NER=1` +
-  `TRUST_CONTEXT_COMPACT=skip-masked-history`; trace confirmed `model` vs `onnx`.
+- Local dev-stack full-message A/B was too noisy to support a speedup claim
+  (six runs ranged 0.38x-1.95x). The earlier "1.3-1.95x" statement cherry-picked
+  the best three runs and was an overstatement. Corrected by the hosted staging
+  A/B below: **~9% wall improvement**, with the NER call itself ~5x faster.
 - 612 tests pass, four typecheck targets clean.
 - Verification suite: all checks pass except the Llama-agreement gate (69% vs
   95%) and a harness type-issue artifact from span merging (raw engine output
