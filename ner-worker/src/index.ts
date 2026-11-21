@@ -7,7 +7,7 @@
  * the HTTP route exists for local verification and non-binding environments.
  */
 import { WorkerEntrypoint } from 'cloudflare:workers';
-import { onnxNer } from './onnx-ner.ts';
+import { clearNerResultCache, onnxNer } from './onnx-ner.ts';
 
 type ScanResult = {
   spans: { text: string; type: string; start: number; end: number }[];
@@ -35,10 +35,11 @@ export default {
     if (url.pathname !== '/scan' || request.method !== 'POST') {
       return new Response(JSON.stringify({ error: 'NOT_FOUND' }), { status: 404 });
     }
-    const body = await request.json() as { text?: string };
+    const body = await request.json() as { text?: string; skipCache?: boolean };
     if (typeof body.text !== 'string' || !body.text) {
       return new Response(JSON.stringify({ error: 'TEXT_REQUIRED' }), { status: 400 });
     }
+    if (body.skipCache) clearNerResultCache();
     return new Response(JSON.stringify(scan(body.text)), {
       headers: { 'content-type': 'application/json' },
     });

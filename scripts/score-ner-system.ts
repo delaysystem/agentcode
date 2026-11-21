@@ -73,7 +73,7 @@ for (const strategy of STRATEGIES) rows[strategy] = {
   strategy, chars: 0, latencies: [], hits: 0, total: 0, falsePositives: 0, typeErrors: 0, missed: [],
 };
 
-for (const entry of CASES) {
+for (const [caseIndex, entry] of CASES.entries()) {
   const strings = envelope(entry.text, 6);
   for (const strategy of STRATEGIES) {
     const compacted = compactContext({ strings, lane: 'input' }, strategy);
@@ -83,12 +83,13 @@ for (const entry of CASES) {
     // Fresh cache-buster with no hex/digit runs: a UUID suffix is tokenized as
     // ORG fragments by the model and pollutes the false-positive count. This
     // neutral word changes the cache key without looking like an entity.
-    const cacheBusters = ['probe', 'sample', 'review', 'draft', 'check', 'trace'];
-    const text = compacted.strings.join('\n') + '\n' + cacheBusters[Math.floor(Math.random() * cacheBusters.length)];
+    // Ask the worker to clear its cache instead of appending synthetic text;
+    // a cache-buster changes the very spans being measured.
+    const text = compacted.strings.join('\n');
     const started = Date.now();
     const response = await fetch(scanUrl + '/scan', {
       method: 'POST', headers: { 'content-type': 'application/json' },
-      body: JSON.stringify({ text }), signal: AbortSignal.timeout(300_000),
+      body: JSON.stringify({ text, skipCache: true }), signal: AbortSignal.timeout(300_000),
     });
     if (!response.ok) throw new Error(`scan failed: ${response.status}`);
     const scan = await response.json() as { spans: { text: string; type: string }[] };

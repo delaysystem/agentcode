@@ -222,5 +222,8 @@ export function decodeNerLabels(
   });
 }
 
+/** Dev benchmark: clear the exact-text cache so repeated evals pay full cost. */
+export function clearNerResultCache(): void { resultCache.clear(); }
+
 /** Exposed for the dev bench: verify the model was initialized. */
 export function onnxNerInitMs(): number { return initMs; }

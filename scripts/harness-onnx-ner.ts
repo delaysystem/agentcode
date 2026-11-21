@@ -16,6 +16,8 @@
  */
 const url = process.env.NER_HARNESS_URL;
 if (!url) throw new Error('NER_HARNESS_URL is required');
+// If no explicit path is given, use the dedicated NER worker's /scan route.
+const scanUrl = /\/(?:scan)$/.test(url) ? url : url.replace(/\/$/, '') + '/scan';
 
 type Span = { text: string; type: string; start: number; end: number };
 type Expect = { text: string; type?: string };
@@ -59,10 +61,10 @@ const matches = (span: Span, want: Expect) =>
 const { fastStreetNet, fastDobNet, mergeFastNerSpans } = await import('../cli/integrations.ts');
 const { localSemanticNer } = await import('../cli/local-ner.ts');
 
-type Observation = { entry: Case; spans: Span[]; needsModel: boolean };
+type Observation = { entry: Case; spans: Span[]; engineSpans: Span[]; needsModel: boolean };
 const observations: Observation[] = [];
 for (const entry of CASES) {
-  const response = await fetch(url, {
+  const response = await fetch(scanUrl, {
     method: 'POST', headers: { 'content-type': 'application/json' },
     body: JSON.stringify({ text: entry.text }), signal: AbortSignal.timeout(600_000),
   });
@@ -70,19 +72,20 @@ for (const entry of CASES) {
   const result = await response.json() as { spans: Span[]; needsModel: boolean };
   const nets = [...fastStreetNet(entry.text), ...fastDobNet(entry.text)];
   const spans = mergeFastNerSpans([...nets, ...localSemanticNer(entry.text, nets).spans], result.spans, entry.text);
-  observations.push({ entry, spans, needsModel: result.needsModel });
+  observations.push({ entry, spans, engineSpans: result.spans, needsModel: result.needsModel });
 }
 
 // Pass 1: learn the lexicon from observed behaviour.
 const positive = new Set<string>();
 const negative = new Set<string>();
 const typeIssues = new Set<string>();
-for (const { entry, spans } of observations) {
+for (const { entry, spans, engineSpans } of observations) {
   for (const want of entry.expect) {
     const found = spans.find((span) => matches(span, want));
     if (found) {
       positive.add(normalize(want.text));
-      if (want.type && found.type !== want.type) typeIssues.add(normalize(want.text));
+      const engineFound = engineSpans.find((span) => matches(span, want)) ?? found;
+      if (want.type && engineFound.type !== want.type) typeIssues.add(normalize(want.text));
     }
   }
   for (const span of spans) {
@@ -100,14 +103,17 @@ let knownNegatives = 0;
 let knownTypeIssues = 0;
 let unexpected = 0;
 const unexpectedDetails: { text: string; type: string }[] = [];
-for (const { entry, spans } of observations) {
+for (const { entry, spans, engineSpans } of observations) {
   for (const want of entry.expect) {
     expectedCount++;
     const found = spans.find((span) => matches(span, want));
+    // Type is judged on the engine's own span. The merged span can legitimately
+    // change type when a deterministic net carves an exact match out of it.
+    const engineFound = engineSpans.find((span) => matches(span, want)) ?? found;
     if (found) {
       hits++;
       positives++;
-      if (want.type && found.type !== want.type && typeIssues.has(normalize(want.text))) knownTypeIssues++;
+      if (want.type && engineFound.type !== want.type && typeIssues.has(normalize(want.text))) knownTypeIssues++;
     }
   }
   for (const span of spans) {

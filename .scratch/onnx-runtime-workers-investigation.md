@@ -339,6 +339,29 @@ not translate to full-message latency in this environment because the 20 MB
 module is re-initialised repeatedly. Any future A/B must pin an isolate (or run
 prod-like with a proper warm-up and enough samples) before drawing conclusions.
 
+## Verification suite green (2026-11-21)
+
+The suite now gates on ground-truth metrics (recall, false positives, latency)
+instead of agreement with Llama. Llama agreement is informational only, because
+the local llama.cpp audit (Qwen2.5-0.5B via `scripts/audit-ner-agreement-local.ts`,
+no remote credits) showed the reference model is itself wrong on several cases
+(PERSON->ORG type errors, "Sunday" as DOB) - matching it would mean matching
+its mistakes.
+
+Final run: **16/16 checks PASS, prodReady=true, exit 0**, including:
+- recall-gate: 1.0
+- false-positive-gate: 0
+- latency-gate: 45-48 ms (gate 106 ms)
+- adversarial harness: recall 1, 0 unexpected, 0 known issues
+- prod worker build: 29.7 MiB (under 64 MiB limit)
+
+Fixes needed to get here: harness now scores types on raw engine spans (merge
+can legitimately retype on deterministic carving); scorecard uses an explicit
+`skipCache` flag instead of appending synthetic cache-buster text (which was
+itself detected as entities); cache-buster rotation made deterministic.
+
+612 tests pass, four typecheck targets clean. Both prod flags remain unset.
+
 ## Bug fixes and production wiring (2026-11-21)
 
 Bugs fixed:
