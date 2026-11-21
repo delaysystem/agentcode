@@ -31,6 +31,8 @@ export interface IntegrationBindings {
   TRUST_TENANT_GAZETTEER?: string;
   /** Opt-in: send only suspect windows to the model when it trims the input. */
   TRUST_NER_SEGMENT?: string;
+  /** Opt-in: use the dev ONNX NER engine for the semantic leg. Never set in prod. */
+  TRUST_ONNX_NER?: string;
   /** Storage + signed SF auth bindings required by the gazetteer. */
   STATE?: D1Database;
   SF_AUTH?: unknown;
@@ -157,6 +159,8 @@ function syntheticFragment(synthetic:string):string|null {
 export const TRUST_FAST_NER_MODEL='@cf/meta/llama-3.2-3b-instruct';
 /** Trace/model label for the in-Worker semantic NER leg. Not a Workers AI id. */
 export const LOCAL_NER_MODEL_ID='local-ner/v1';
+/** Trace label for the opt-in ONNX semantic leg (not a Workers AI id). */
+export const ONNX_NER_MODEL_ID='onnx-ner/v1';
 /** Resolves the configured fast-NER model. Only Workers AI ids are accepted:
  * an env value that is not '@cf/…'/'@hf/…' is ignored rather than forwarded,
  * so a typo cannot silently call an arbitrary provider. */
@@ -460,6 +464,19 @@ export class IntegrationPipeline {
     const flag=(this.env.TRUST_NER_SHADOW??'').trim().toLowerCase();
     return ['1','on','true','yes'].includes(flag);
   }
+  private onnxNerEnabled(s:Session){
+    const flag=(this.env.TRUST_ONNX_NER??'').trim().toLowerCase();
+    return ['1','on','true','yes'].includes(flag);
+  }
+  /** Lazy load keeps the 20 MB engine out of the startup path when disabled.
+   * Any failure or low-confidence result falls back to the existing path. */
+  private async onnxSemantic(chunk:string):Promise<{spans:Span[];needsModel:boolean}|null> {
+    try {
+      const { onnxNer }=await import('./onnx-ner.ts');
+      const result=onnxNer(chunk);
+      return { spans:result.spans, needsModel:result.needsModel };
+    } catch { return null; }
+  }
   private segmentNer(s:Session){
     const flag=(this.env.TRUST_NER_SEGMENT??'').trim().toLowerCase();
     return ['1','on','true','yes'].includes(flag);
@@ -560,17 +577,25 @@ export class IntegrationPipeline {
     // Shadow mode keeps the model authoritative so production semantics are
     // identical; the local result is compared only for count-only telemetry.
     const shadowModel=shadow?this.fastNerScan(chunk).catch(()=>null):null;
-    const semanticCall=shadow
+    const existingCall=shadow
       ?()=>shadowModel!.then(result=>result??{spans:local!.spans,entities:local!.spans.length,outChars:0,truncated:false})
       :useLocal
         ?()=>Promise.resolve({spans:local!.spans,entities:local!.spans.length,outChars:0,truncated:false})
         :local
           ?async()=>{const model=await this.modelSemantic(s,chunk,local);return {...model,spans:[...model.spans,...local.spans]};}
           :()=>this.fastNerScan(chunk);
+    const onnxPromise=this.onnxNerEnabled(s)?this.onnxSemantic(chunk):null;
+    const semanticCall=onnxPromise
+      ?async()=>{
+        const onnx=await onnxPromise;
+        if(onnx&&!onnx.needsModel)return {spans:onnx.spans,entities:onnx.spans.length,outChars:0,truncated:false};
+        return await existingCall();
+      }
+      :existingCall;
     const [detected,ner]=await Promise.all([
       this.deterministicDetect(s,chunk,lane,note),
       this.rpc(s,'TRUST_FAST_NER',semanticCall,lane,
-        {kind:'integration',name:`Trust fast NER (${lane})`,input:{lane,chars:chunk.length,mode:shadow?'shadow':useLocal?'local':'model',...note},output:(r:any)=>({spans:Array.isArray(r?.spans)?r.spans.length:0,types:[...new Set((Array.isArray(r?.spans)?r.spans:[]).map((x:any)=>x?.type).filter((t:any)=>typeof t==='string'))],models:[useLocal&&!shadow?LOCAL_NER_MODEL_ID:fastNerModel(this.env)],...(typeof r?.entities==='number'?{entities:r.entities}:{}),...(typeof r?.outChars==='number'?{outChars:r.outChars}:{}),...(r?.truncated===true?{truncated:true}:{})})}),
+        {kind:'integration',name:`Trust fast NER (${lane})`,input:{lane,chars:chunk.length,mode:onnxPromise?'onnx':shadow?'shadow':useLocal?'local':'model',...note},output:(r:any)=>({spans:Array.isArray(r?.spans)?r.spans.length:0,types:[...new Set((Array.isArray(r?.spans)?r.spans:[]).map((x:any)=>x?.type).filter((t:any)=>typeof t==='string'))],models:[onnxPromise?ONNX_NER_MODEL_ID:useLocal&&!shadow?LOCAL_NER_MODEL_ID:fastNerModel(this.env)],...(typeof r?.entities==='number'?{entities:r.entities}:{}),...(typeof r?.outChars==='number'?{outChars:r.outChars}:{}),...(r?.truncated===true?{truncated:true}:{})})}),
     ]);
     if(shadowModel){
       const modelResult=await shadowModel;

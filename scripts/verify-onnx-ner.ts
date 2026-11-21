@@ -79,8 +79,10 @@ const integrations = await readFile(join(repoRoot, 'cli/integrations.ts'), 'utf8
 const wrangler = await readFile(join(repoRoot, 'wrangler.jsonc'), 'utf8');
 record('dev-route-gated', webWorker.includes("path==='/api/dev/onnx-ner'") && webWorker.includes("NER_BENCH==='1'"),
   'dev route exists and requires NER_BENCH=1');
-record('prod-path-untouched', !gateway.includes('onnx-ner') && !integrations.includes('./onnx-ner.ts') &&
-  !wrangler.includes('TRUST_ONNX_NER'), 'no ONNX import or flag in production gateway/config');
+record('prod-path-untouched', !gateway.includes('onnx-ner') &&
+  !wrangler.includes('TRUST_ONNX_NER') && integrations.includes('TRUST_ONNX_NER') &&
+  integrations.includes("./onnx-ner.ts") && integrations.includes('onnxNerEnabled'),
+  'ONNX is flag-gated in the pipeline; gateway has no ONNX code and prod config does not set the flag');
 
 // 7. Full-stack shadow against live Llama is mandatory for prod, not optional.
 if (process.env.NER_FULLSTACK_URL) {

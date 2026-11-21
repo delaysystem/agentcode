@@ -293,6 +293,30 @@ Full-stack gate result: recall 100%, extra/run 0.63, warm inference 44 ms
 The verification suite now runs all checks with both URLs; the only remaining
 failures are `zero-known-defects` (3) and `fullstack-llama-gate` (agreement 62%).
 
+## Full-message A/B: Llama NER vs ONNX NER (2026-11-21)
+
+Added `scripts/measure-full-message.ts` (requires `NER_MEASURE_OUT`) which
+starts two identical real web stacks — the second with `--var TRUST_ONNX_NER:1`
+— and sends the same five messages through real sessions, recording wall time
+and TRUST_FAST_NER durations from integration metrics. The trace sample
+confirmed `mode: "onnx"` in the ONNX run, so the switch actually engaged.
+
+Final run (5 messages per mode):
+
+| | Llama NER | ONNX NER |
+|---|---:|---:|
+| Full-message wall p50 | **2,977 ms** | 3,216 ms |
+| TRUST_FAST_NER p50 | **472 ms** | 676 ms |
+
+ONNX was ~0.93x (i.e. slightly slower) at the full-message level and its NER
+RPC was slower inside the full stack than Llama's. The isolated 44 ms figure
+does not survive the multi-worker stack: module init and ISV scheduling dominate.
+Full-turn latency is dominated by model reasoning (~2-3 s), so optimizing NER
+alone does not move the user-visible number.
+
+Conclusion: do not switch production to ONNX NER on latency grounds. The opt-in
+`TRUST_ONNX_NER` flag exists only for further measurement and is unset in prod.
+
 ## Model search (second sweep) - no off-the-shelf model passes the gate
 
 Screened 171 `onnx-community` token-classification models plus targeted PII/NER

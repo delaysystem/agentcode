@@ -8,5 +8,5 @@
     "types": ["bun", "@cloudflare/workers-types"],
     "allowImportingTsExtensions": true
   },
-  "include": ["src/**/*.ts", "src/**/*.tsx", "contracts.ts"]
+  "include": ["src/**/*.ts", "src/**/*.tsx", "contracts.ts", "*.d.ts"]
 }
