@@ -339,6 +339,35 @@ not translate to full-message latency in this environment because the 20 MB
 module is re-initialised repeatedly. Any future A/B must pin an isolate (or run
 prod-like with a proper warm-up and enough samples) before drawing conclusions.
 
+## skip-masked-history strategy (2026-11-21)
+
+Added `isAlreadyMasked()` and a fifth strategy `skip-masked-history` which
+drops strings carrying synthetic substitutes (Person/Organization `<hex>`,
+`email-<hex>@example.invalid`, `<hex> Example Street`, reserved IPv6/IPv4)
+plus metadata keys. Raw new PII is always kept.
+
+Safety bug found and fixed during testing: the first heuristic treated any
+`555` phone as masked, which dropped a real new message containing
+`+1-415-555-0199`. Removed that rule; only explicit synthetic markers count.
+
+Real envelope capture (352 chars, 15 strings): content-only kept 3 strings /
+222 chars; skip-masked-history kept 2 / 108 chars — the new raw message and a
+reply — dropping masked history entirely. All 4 benchmark entities survived.
+
+Targeted latency test with a long masked history (970 chars of repeated masked
+utterance plus one 49-char raw message):
+
+| input | chars | engineMs | spans |
+|---|---:|---:|---:|
+| full (masked history + new) | 970 | **1037** | 51 |
+| skip-masked-history (new only) | 49 | **75** | 7 |
+
+~14x faster on that envelope shape, with the raw message's entities preserved.
+On short captured envelopes the latency difference was within noise (~75 ms),
+as expected — the win scales with how much masked history has accumulated.
+
+Not wired into `protect()` yet (offset re-grounding still needs a careful change).
+
 ## Deterministic context compactor (2026-11-21)
 
 Added `cli/context-compactor.ts` with four strategies and a dev benchmark

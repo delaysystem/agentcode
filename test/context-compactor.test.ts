@@ -1,5 +1,5 @@
 import { expect, test } from 'bun:test';
-import { compactContext } from '../cli/context-compactor.ts';
+import { compactContext, isAlreadyMasked } from '../cli/context-compactor.ts';
 
 const REAL_ENVELOPE = [
   'utterance',
@@ -42,6 +42,28 @@ test('content-plus-keys keeps an adjacent key for content values', () => {
   const result = compactContext({ strings: ['utterance', 'Bob Smith called today'], lane: 'input' },
     'content-plus-keys');
   expect(result.strings).toEqual(['utterance', 'Bob Smith called today']);
+});
+
+test('isAlreadyMasked detects every synthetic substitute shape', () => {
+  expect(isAlreadyMasked('My name is Person 7e672843879a4b0b and I live at c445866d0ec9437b Example Street.')).toBe(true);
+  expect(isAlreadyMasked('Organization aaaa1111bbbb2222 hired someone')).toBe(true);
+  expect(isAlreadyMasked('email-abcd1234abcd1234@example.invalid')).toBe(true);
+  expect(isAlreadyMasked('My name is Alice Johnson and I live at 42 Oak Street.')).toBe(false);
+});
+
+test('skip-masked-history drops masked strings but keeps raw new PII', () => {
+  const strings = [
+    'utterance',
+    'Contact Bob Smith at Acme Corp.',
+    'My name is Person 7e672843879a4b0b and I live at c445866d0ec9437b Example Street.',
+    'history',
+    'assistant',
+    'email-abcd1234abcd1234@example.invalid',
+  ];
+  const result = compactContext({ strings, lane: 'input' }, 'skip-masked-history');
+  expect(result.strings).toContain('Contact Bob Smith at Acme Corp.');
+  expect(result.strings.some(text => text.includes('Person 7e67'))).toBe(false);
+  expect(result.strings.some(text => text.includes('@example.invalid'))).toBe(false);
 });
 
 test('empty input is a clean no-op', () => {

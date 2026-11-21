@@ -15,10 +15,23 @@ import {
   LOCAL_NER_STATE_VALUES,
 } from './local-ner-config.ts';
 
-export type CompactStrategy = 'full' | 'no-keys' | 'content-only' | 'content-plus-keys';
+export type CompactStrategy = 'full' | 'no-keys' | 'content-only' | 'content-plus-keys' | 'skip-masked-history';
 
 /** The raw unique-string list captured before joining. */
 export interface ContextStrings { strings: string[]; lane: 'input' | 'output' }
+
+/**
+ * True when a string already carries a PII substitute produced by
+ * `substitute()` in cli/integrations.ts. Such strings contain no raw PII, so
+ * re-scanning them wastes NER time and risks re-detecting hex ids as entities.
+ * Patterns mirror `syntheticFragment()` plus the derived numeric formats.
+ */
+export const isAlreadyMasked = (value: string): boolean =>
+  /(?:Person|Organization) [0-9a-f]{16}\b/.test(value) ||
+  /email-[0-9a-f]{16}@example\.invalid\b/.test(value) ||
+  /\b[0-9a-f]{16} Example Street\b/.test(value) ||
+  /\b2001:db8:[0-9a-f:]+\b/.test(value) ||
+  /\b198\.1[89]\.\d+\.\d+\b/.test(value);
 
 const looksLikeContent = (value: string): boolean => {
   const trimmed = value.trim();
@@ -37,6 +50,9 @@ const looksLikeContent = (value: string): boolean => {
  * `content-only` keeps only strings that look like PII-bearing content.
  * `content-plus-keys` keeps content plus its adjacent key (useful when a key
  * name itself hints at an entity type).
+ * `skip-masked-history` keeps everything except strings already carrying a PII
+ * substitute (masked history) and structural keys - it is the safest aggressive
+ * strategy for long conversations.
  */
 export function compactContext(
   input: ContextStrings,
@@ -77,6 +93,7 @@ export function compactContext(
   return finish(strings.filter((value) => {
     const key = isKey(value);
     if (strategy === 'no-keys') return !key;
+    if (strategy === 'skip-masked-history') return !key && !isAlreadyMasked(value) && looksLikeContent(value);
     return looksLikeContent(value) && !key; // content-only
   }));
 }

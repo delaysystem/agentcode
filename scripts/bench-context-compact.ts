@@ -13,7 +13,7 @@ const webUrl = process.env.NER_CONTEXT_URL ?? 'http://127.0.0.1:3107';
 const scanUrl = process.env.NER_SCAN_URL ?? 'http://127.0.0.1:8898';
 import { compactContext, type CompactStrategy } from '../cli/context-compactor.ts';
 
-const STRATEGIES: CompactStrategy[] = ['full', 'no-keys', 'content-only', 'content-plus-keys'];
+const STRATEGIES: CompactStrategy[] = ['full', 'content-only', 'skip-masked-history'];
 const ENTITIES = ['Alice Johnson', '42 Oak Street', 'Springfield', 'Acme Corp', 'Bob Smith'];
 
 const captured = await fetch(webUrl + '/api/dev/ner-context').then((response) => response.json())
