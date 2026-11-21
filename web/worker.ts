@@ -352,6 +352,12 @@ export default {
         }
         return json({models:['local-ner/v1'],reps,samples});
       }
+      // Dev-only: show the exact strings the NER leg scanned in real turns.
+      if(path==='/api/dev/ner-context' && request.method==='GET') {
+        assert((env as any).NER_BENCH==='1','NOT_FOUND');
+        const { readNerContextSamples }=await import('../cli/integrations.ts');
+        return json({samples:readNerContextSamples()});
+      }
       // Dev-only in-Worker ONNX NER check. Loaded lazily so the 25 MB engine
       // never counts against the Worker's 1 s global-scope startup budget.
       if(path==='/api/dev/onnx-ner' && request.method==='POST') {
@@ -374,7 +380,7 @@ export default {
         }
         const text=typeof input.text==='string'?input.text:'My name is Alice Johnson and I work at Acme Corp in Seattle.';
         const result=onnxNer(text);
-        return json({initMs:onnxNerInitMs(),inferMs:Date.now()-started,spans:combined(text,result),...(input.labels?{labels:result.labels,onnxSpans:result.spans,tokens:tokenizeForNer(text).map(t=>text.slice(t.start,t.end))}:{})});
+        return json({initMs:onnxNerInitMs(),initCount:result.initCount,inferMs:Date.now()-started,spans:combined(text,result),...(input.labels?{labels:result.labels,onnxSpans:result.spans,tokens:tokenizeForNer(text).map(t=>text.slice(t.start,t.end))}:{})});
       }
       // Dev-only ONNX-vs-Llama comparison. Returns counts only, never text.
       if(path==='/api/dev/onnx-shadow' && request.method==='POST') {

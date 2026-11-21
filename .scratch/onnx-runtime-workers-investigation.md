@@ -339,6 +339,33 @@ not translate to full-message latency in this environment because the 20 MB
 module is re-initialised repeatedly. Any future A/B must pin an isolate (or run
 prod-like with a proper warm-up and enough samples) before drawing conclusions.
 
+## What the "full context" actually contains (2026-11-21)
+
+Added dev-only `TRUST_DUMP_CONTEXT=1` + `/api/dev/ner-context` (gated by
+`NER_BENCH=1`) which captures the exact `unique` string array passed to
+`detectCombined` in `protect()`. Real turn sample (2 messages, HelloWorld agent):
+
+Turn 1 input (150 chars, 11 strings): utterance key + message, activeSubagent,
+activeTopic, writable, history, pendingIntents, pendingIntentOpener,
+privacyProtection, repair.
+
+Turn 2 input (281 chars, 15 strings): the same plus the prior assistant reply
+and the prior user message inside `history` — i.e. **conversation history is
+rescanned every turn** because the span cache is keyed by line/adjacency and
+history keeps growing.
+
+Turn 2's second input scan (370 chars, 25 strings): adds `facts` with
+`message_counter`, `source`/`writer`/`mode`/`turn`, `results`, and callSaving /
+semanticRepair / privacyProtection / repair. Notice the utterance was already
+substituted (`Person 67d3…`, `…Example Street`) — correct PII masking.
+
+Output lane (172–199 chars, 2 strings): `reply` plus a 194-char generated poem.
+
+Key insight: the NER envelope is mostly **keys and state metadata**, not prose.
+Each string is joined with `\n` and chunked; the chunker's 512-char overlap and
+the cross-round seam planner multiply the work. The actual user text is only
+33–66 chars of a 150–370 char envelope, and history grows every turn.
+
 ## ROOT CAUSE of the full-message discrepancy (2026-11-21) - benchmark bug
 
 Instrumented both sides of the same turn (`engineMs` returned by the dedicated

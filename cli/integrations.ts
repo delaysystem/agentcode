@@ -33,6 +33,8 @@ export interface IntegrationBindings {
   TRUST_NER_SEGMENT?: string;
   /** Opt-in: use the dev ONNX NER engine for the semantic leg. Never set in prod. */
   TRUST_ONNX_NER?: string;
+  /** Dev-only: capture the exact strings scanned by NER for /api/dev/ner-context. */
+  TRUST_DUMP_CONTEXT?: string;
   /** Dedicated NER isolate. Service Binding in prod; URL used for local probes. */
   NER_WORKER?: { scan(text: string): Promise<{ spans: Span[]; needsModel: boolean; initCount: number; engineMs: number }> };
   NER_WORKER_URL?: string;
@@ -376,6 +378,16 @@ export function mergeFastNerSpans(deterministic:Span[],semantic:Span[],text:stri
   }
   const mergedSem=union(carved.sort((a,b)=>a.start-b.start||b.end-a.end));
   return [...mergedDet,...mergedSem].sort((a,b)=>a.start-b.start||b.end-a.end).reverse();
+}
+/** Dev-only capture of the exact strings handed to NER. Bounded, never logged
+ * automatically; only readable through the gated /api/dev/ner-context route. */
+export interface NerContextSample { lane: string; strings: string[]; chars: number }
+const nerContextSamples: NerContextSample[] = [];
+export function readNerContextSamples(): NerContextSample[] { return [...nerContextSamples]; }
+function captureNerContext(lane: string, strings: string[]) {
+  if (nerContextSamples.length >= 16) nerContextSamples.shift();
+  nerContextSamples.push({ lane, strings: strings.map(text => text.slice(0, 4000)),
+    chars: strings.reduce((total, text) => total + text.length, 0) });
 }
 function trustDetectionOutput(r:any){return {spans:Array.isArray(r?.spans)?r.spans.length:0,types:[...new Set((Array.isArray(r?.spans)?r.spans:[]).map((x:any)=>x?.type).filter((t:any)=>typeof t==='string'))],...(Array.isArray(r?.models)?{models:r.models}:{}),...(r?.cached===true?{cached:true}:{}),...(r?.degraded===true?{degraded:true}:{})};}
 /** Session content (including this mapping) is encrypted by Store. No vault keys cross the API. */
@@ -869,6 +881,7 @@ export class IntegrationPipeline {
     const unique=[...new Set(strings)];
     assert(new TextEncoder().encode(unique.join('')).length<=131072,'TRUST_PAYLOAD_TOO_LARGE');
     const separator='\n';const combined=unique.join(separator);
+    if(this.env.TRUST_DUMP_CONTEXT==='1')captureNerContext(lane,unique);
     // A minted synthetic must not already occur anywhere in the payload,
     // static text included, or restore() would corrupt that occurrence.
     const staticHay=staticStrings.length?staticStrings.join(separator):'';
