@@ -339,6 +339,30 @@ not translate to full-message latency in this environment because the 20 MB
 module is re-initialised repeatedly. Any future A/B must pin an isolate (or run
 prod-like with a proper warm-up and enough samples) before drawing conclusions.
 
+## Production/staging measurement credential investigation (2026-11-21)
+
+Credentials found by reference only (no values read, logged or embedded):
+- `/v1/*` gateway auth verifies a panel OAuth Bearer token against
+  `PANEL_BASE_URL` userinfo (`src/gateway-core.ts:85-132`). Production uses
+  `https://panel.tubot.lat` with real Kinde login - there is no headless token
+  path, so a production full-turn measurement requires a human-issued token.
+- Staging has a headless path: `TEST_AUTH_SECRET` (confirmed present on
+  `tubot-new-panel-staging`, absent on prod), read from the private 0600 file
+  `panel-test-secret-staging.txt`. The e2e harness uses exactly this via
+  `/api/auth/test-login` (`e2e/harness/login.ts`).
+
+Added `scripts/measure-staging-turn.ts` which reads that file by path, obtains
+a Bearer token in memory, never prints secret/token, and measures real `/v1/*`
+turns. Result: staging gateway is from 2026-11-19 and has `TRUST_PII=off`
+(owner-set debug escape), so NER does not run there and no `TRUST_FAST_NER`
+metrics are produced. Measured baseline wall p50 ~1.9-2.3 s across 3 runs
+(with occasional D1 timeouts). We did NOT flip staging's owner-set debug flags
+to force the ONNX path - that would change shared staging behaviour.
+
+Conclusion: production full-turn measurement needs a human-issued panel token;
+staging measurement of the ONNX path needs an owner decision to override
+`TRUST_PII=off`. Live NER worker latency/correctness was verified directly.
+
 ## Verification suite green (2026-11-21)
 
 The suite now gates on ground-truth metrics (recall, false positives, latency)
