@@ -7,6 +7,8 @@
  * Every check runs against real files/processes/workers. No mocks. Evidence is
  * written as JSON to NER_VERIFY_DIR. Exits 1 if any check fails or is not run,
  * so a green run is an actual prod-readiness signal rather than a report.
+ * If a dev stack never reaches Ready, run scripts/cleanup-dev-workers.sh
+ * first - stale workerd processes cause port conflicts, not OOM.
  */
 import { createHash } from 'node:crypto';
 import { mkdir, readFile, writeFile } from 'node:fs/promises';

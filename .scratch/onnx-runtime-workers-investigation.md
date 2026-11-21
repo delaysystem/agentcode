@@ -275,6 +275,24 @@ Two harness defects were found and fixed during validation: a mistyped model
 hash in the manifest, and Bun's `spawn.exited` returning a number rather than
 an object with `exitCode`.
 
+## "OOM" diagnosis - actually a port conflict (2026-11-21)
+
+The full stack repeatedly failed to start and was assumed to OOM with the
+20 MB WASM. Real diagnosis: `free -m` showed ~3 GB available (15.8 GB total),
+and `wrangler` logs showed
+`bind(): Address already in use (os error 98)`. There were **28 stale
+`workerd` processes** from earlier interrupted runs, with dev parents still
+respawning them.
+
+Fix: `scripts/cleanup-dev-workers.sh` kills dev parents (bun/node with
+wrangler/start-integrations) first, then remaining `workerd` processes. After
+cleanup the full stack started cleanly and the live Llama gate ran.
+
+Full-stack gate result: recall 100%, extra/run 0.63, warm inference 44 ms
+(passes 106 ms gate), **Llama agreement 62%** (fails 95% gate), 0/8 fallback.
+The verification suite now runs all checks with both URLs; the only remaining
+failures are `zero-known-defects` (3) and `fullstack-llama-gate` (agreement 62%).
+
 ## Model search (second sweep) - no off-the-shelf model passes the gate
 
 Screened 171 `onnx-community` token-classification models plus targeted PII/NER
