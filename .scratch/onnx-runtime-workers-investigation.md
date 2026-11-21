@@ -317,6 +317,28 @@ alone does not move the user-visible number.
 Conclusion: do not switch production to ONNX NER on latency grounds. The opt-in
 `TRUST_ONNX_NER` flag exists only for further measurement and is unset in prod.
 
+## Replication of the "ONNX is faster" number (2026-11-21)
+
+The earlier ~44 ms figure was reproduced in the same full dev stack, using the
+isolated `/api/dev/onnx-ner` route on one 13-token text, six calls:
+ONNX inferMs **581 (cold), 51, 70, 65, 43, 45**; Llama on the same text:
+**594, 758, 1047, 424, 1020** ms. Warm ONNX is ~10x faster for the NER call
+alone. That measurement is real and repeatable.
+
+Why the full-message A/B did not show it: the semantic NER metric inside real
+turns with `TRUST_ONNX_NER=1` showed repeated multi-second values across 12
+messages in one session — e.g. 1394, 390, 63, 63, 509, 903, 2006, 1216, 940,
+4562, 1133, 1454, 2321, 2645, 1488, 1353, 1111, 2367, 3525, 195, 2603, 1978,
+751, 2621, 9189, 400, 2264, 4064, 197, 1740, 3290, 731, 4560, 11465, 990, 1449.
+This is repeated engine init / isolate churn under the multi-worker local stack,
+not steady-state inference. The earlier `warmNerP50` (first call dropped) was
+therefore not actually warm.
+
+Conclusion: the ~44 ms claim is correct for a warm isolated NER call; it does
+not translate to full-message latency in this environment because the 20 MB
+module is re-initialised repeatedly. Any future A/B must pin an isolate (or run
+prod-like with a proper warm-up and enough samples) before drawing conclusions.
+
 ## Model search (second sweep) - no off-the-shelf model passes the gate
 
 Screened 171 `onnx-community` token-classification models plus targeted PII/NER
