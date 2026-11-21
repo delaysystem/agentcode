@@ -244,6 +244,13 @@ excused away.
 Result against the shipped NeuroBERT v2: recall 1.0, unexpectedExtras 0,
 typeErrors 0, knownIssueHits 3, exit 0.
 
+The harness was then changed from a hardcoded known-issue list to a two-pass
+automatic classifier: pass 1 derives `learnedPositive` from every expected
+entity found and `learnedNegative` from every unexplained extra; pass 2 labels
+each span positive / known-negative / unexpected and each entity found or
+false-negative. Live result: 16 learned positives, `voice` learned negative,
+`Anna Lee` learned as a type issue, 0 unexpected, exit 0. New defects still fail.
+
 Added harder unit tests for WordPiece continuation, per-span confidence,
 adjacent-B merging, and punctuation-only carving slivers. Full suite: 601 pass,
 0 fail; four typecheck targets clean.
