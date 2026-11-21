@@ -19,6 +19,27 @@ export function validateSchemaSubset(schema:any,depth=0):void {
 // dispatched. Returns top-level names with ungrounded scalar leaves.
 // Deliberately lenient: short plain strings (enums the model may infer) and
 // booleans are skipped; numbers and identifiers must match exactly.
+const MONTH_WORDS=[['january','jan'],['february','feb'],['march','mar'],['april','apr'],['may'],['june','jun'],['july','jul'],['august','aug'],['september','sep','sept'],['october','oct'],['november','nov'],['december','dec']];
+// Month and day mentions must sit this close (chars) to ground an ISO value:
+// covers "9th of december" and "december, the 9th" while excluding
+// cross-clause coincidences ("may I ... 9 ... december").
+const ISO_DATE_EVIDENCE_WINDOW=24;
+// An ISO date value is derived (not invented) when the evidence names its
+// month and day near each other ("9 of december" → 2026-12-09). The year is
+// clock-inferred, like relative dates. String-typed date params (production
+// Check_Weather: Date-typed invocable vars GACK the deploy) need this because
+// the inferred ISO spelling never appears verbatim in the utterance.
+function isoDateMentioned(iso:string,blob:string):boolean {
+  const parts=iso.match(/^(\d{4})-(\d{2})-(\d{2})$/);
+  if(!parts)return false;
+  const month=Number(parts[2]),day=Number(parts[3]);
+  if(!(month>=1&&month<=12&&day>=1&&day<=31))return false;
+  const monthHits=[...blob.matchAll(new RegExp('\\b('+MONTH_WORDS[month-1].join('|')+')\\b','g'))].map(hit=>hit.index??-1);
+  if(!monthHits.length)return false;
+  const dayHits=[...blob.matchAll(new RegExp('\\b0?'+day+'(?:st|nd|rd|th)?\\b','g'))].map(hit=>hit.index??-1);
+  if(!dayHits.length)return false;
+  return monthHits.some(mpos=>dayHits.some(dpos=>Math.abs(mpos-dpos)<=ISO_DATE_EVIDENCE_WINDOW));
+}
 export function ungroundedValues(values:any,texts:string[],isoDates:string[]=[]):string[] {
   const blob=texts.join('\n').toLowerCase();
   const alnumBlob=blob.replace(/[^a-z0-9]/g,'');
@@ -38,7 +59,7 @@ export function ungroundedValues(values:any,texts:string[],isoDates:string[]=[])
     if(typeof value!=='string')return true;
     const folded=value.trim().toLowerCase();
     if(!folded||(!/\d/.test(folded)&&folded.length<8))return true;
-    if(/^\d{4}-\d{2}-\d{2}$/.test(folded)&&isoDates.includes(folded))return true;
+    if(/^\d{4}-\d{2}-\d{2}$/.test(folded)&&(isoDates.includes(folded)||isoDateMentioned(folded,blob)))return true;
     if(!/\s/.test(folded))return blob.includes(folded)||alnumBlob.includes(folded.replace(/[^a-z0-9]/g,''));
     const words=folded.split(/\s+/).filter(w=>w.length>=4);
     if(!words.length)return blob.includes(folded);

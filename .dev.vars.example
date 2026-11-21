@@ -8,12 +8,15 @@ AGENTCODE_STATE_KEY=""
 # Optional account selection for Wrangler logins with multiple accounts.
 # CLOUDFLARE_ACCOUNT_ID=""
 
-# Tester reasoning: Gemini 3.5 Flash-Lite via Cloudflare AI Gateway.
+# Default reasoning: Qwen3.8-27B via Groq Cloud through the Cloudflare AI Gateway.
 # Wrangler login authenticates the remote AI binding; no gateway token is needed.
-GOOGLE_API_KEY=""
-# Alternative reasoning: Qwen3.8-27B via Groq Cloud through the same AI Gateway.
-# Selected with GATEWAY_PROVIDER=groq.
 GROQ_API_KEY=""
+# Alternative reasoning: Gemini 3.5 Flash-Lite via the same AI Gateway.
+# Selected with GATEWAY_PROVIDER=google.
+GOOGLE_API_KEY=""
+# L1 fallback reasoning: GPT OSS 120B via Cerebras through the same AI Gateway.
+# Armed automatically when set (tried after the Workers AI alternates).
+CEREBRAS_API_KEY=""
 # The default gateway is created automatically on first authenticated use.
 # Optionally select an existing gateway in the same Wrangler account.
 # CLOUDFLARE_AI_GATEWAY_ID="default"
@@ -48,3 +51,12 @@ SF_AUTH_CALLER_KEY=""
 # SEARCHER_CALLER_KEY_AGENTCODE in 1action-searcher/.dev.vars or real-mode
 # dispatch fails with SEARCHER_BINDING_REQUIRED / rpc errors.
 SEARCHER_CALLER_KEY=""
+
+# Zero Trust service token for the sandbox.tubot.lat Access application.
+# Local record only: the worker never reads these (the edge enforces them).
+# Send as CF-Access-Client-Id / CF-Access-Client-Secret headers on every
+# request (curl -H flags, or a URL-filtered ModHeader rule for browsers).
+# Created under Zero Trust -> Access controls -> Service Tokens in the same
+# account that owns the tubot.lat zone. The secret is shown once at creation.
+ACCESS_CLIENT_ID=""
+ACCESS_CLIENT_SECRET=""

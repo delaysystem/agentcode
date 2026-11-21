@@ -175,8 +175,8 @@ bun run gateway:dev -- --port 8792 --ip 127.0.0.1 --persist-to /tmp/gw-state \
 [integration controls](README.integrations.md).)
 
 Secrets (never in `wrangler.jsonc`): `AGENTCODE_STATE_KEY` (32-byte hex),
-`GOOGLE_API_KEY`. Vars: `PANEL_BASE_URL`, `GATEWAY_PROVIDER`
-(`google` default, or `workers-ai`), `GATEWAY_RATE_LIMIT_PER_MIN`.
+`GROQ_API_KEY`, `GOOGLE_API_KEY`, `CEREBRAS_API_KEY` (L1 fallback). Vars: `PANEL_BASE_URL`, `GATEWAY_PROVIDER`
+(`groq` default; `google`, `google-direct`, or `workers-ai`), `GATEWAY_RATE_LIMIT_PER_MIN`.
 
 ## 7. Verification
 

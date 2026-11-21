@@ -37,6 +37,7 @@ abstract class JsonReasoningProvider implements ReasoningProvider {
     if(typeof input.semanticRepair==='string' && input.semanticRepair.startsWith('PROMPT_RAW_MERGE_EXPOSED'))instruction+=' Rewrite your last reply as a natural agent response: explain what the structured facts mean without repeating their serialized form or describing their source.';
     if(input.privacyProtection)instruction+=' Personal details in the supplied data may be descriptive synthetic substitutes. Treat their types normally, preserve their exact values when copying or calling tools, and never guess the original identities.';
     if(input.datetime){const clock=input.datetime;instruction+=' Current datetime: '+clock.weekday+' '+clock.instant+'. Session timezone: '+clock.timeZone+' ('+clock.utcOffset+'). Current local date: '+clock.localDate+'. Tomorrow: '+clock.relativeDates.tomorrow+'. Yesterday: '+clock.relativeDates.yesterday+'. This runtime clock is authoritative. A date later than '+clock.localDate+' is a future date. Resolve relative dates from the latest request, not an earlier request or training knowledge. Call necessary exposed tools when their required inputs are available.';}
+    if(Array.isArray(input.resolvedDates)&&input.resolvedDates.length)instruction+=' Resolved dates from the latest request (authoritative; use these exact ISO spellings, never recompute or reinterpret): '+input.resolvedDates.map((d:any)=>'"'+String(d?.expression??'').replaceAll('"',"'").slice(0,80)+'" is '+String(d?.isoDate??'?')+' ('+String(d?.tense??'?')+(input.datetime?.localDate?' relative to '+input.datetime.localDate:'')+')').join('; ')+'.';
     if(input.renderedPrompt)instruction+=' Follow the managed prompt instructions for formatting and output shaping. Use only its resolved evidence; never fill unavailable sources with invented facts.';
     const trusted=input.agentforce?{role:'system' as const,content:'Agentforce agent configuration (trusted metadata and explicitly configured runtime profile):\n'+JSON.stringify(input.agentforce)}:null;
     const {agentforce,sourcePolicies,tools,...userInput}=input.agentforce?input:{...input,sourcePolicies:input.sourcePolicies};
@@ -51,7 +52,7 @@ abstract class JsonReasoningProvider implements ReasoningProvider {
     this.lastExchange={parameters,raw:null};
     try {data=await Promise.race([this.request(parameters),timeout]);}catch(e){
       this.lastExchange={...this.lastExchange,parameters,raw:null};
-      if(e instanceof Error && /^(GOOGLE|GROQ|BYOK)_[A-Z_0-9]+$/.test(e.message))throw e;
+      if(e instanceof Error && /^(GOOGLE|GROQ|CEREBRAS|BYOK)_[A-Z_0-9]+$/.test(e.message))throw e;
       const error=e as {name?:string;status?:number;code?:string|number;message?:string};
       if(error.message==='PROVIDER_TIMEOUT' || error.name==="TimeoutError" || /^(3007|3008):/.test(error.message??""))throw new Error("PROVIDER_TIMEOUT");
       // Daily neuron allocation exhausted (observed REST shape: HTTP 429 with
@@ -103,6 +104,7 @@ export class WorkersAiProvider extends JsonReasoningProvider {
 }
 export const GEMINI_3_5_FLASH_LITE_MODEL='gemini-3.5-flash-lite';
 export const GROQ_QWEN_27B_MODEL='qwen/qwen3.8-27b';
+export const CEREBRAS_GPT_OSS_120B_MODEL='gpt-oss-120b';
 export class GoogleProvider extends JsonReasoningProvider {
   provider='cloudflare-ai-gateway/google-ai-studio';
   readonly model:string;
@@ -173,6 +175,26 @@ export class GroqProvider extends JsonReasoningProvider {
     if(finish!=='STOP')throw new Error('GROQ_GENERATION_INCOMPLETE_'+(/^[A-Z_0-9]+$/.test(finish)?finish:'UNKNOWN'));
     const content=choice?.message?.content;
     assert(typeof content==='string'&&content.trim(),'GROQ_RESPONSE_MISSING');
+    return {choices:[{message:{content}}],usage:{prompt_tokens:data.usage?.prompt_tokens,completion_tokens:data.usage?.completion_tokens}};
+  }
+}
+export class CerebrasProvider extends JsonReasoningProvider {
+  provider='cloudflare-ai-gateway/cerebras';
+  readonly model:string;
+  constructor(private apiKey:string|undefined,model=CEREBRAS_GPT_OSS_120B_MODEL,private ai?:Ai,private gatewayId='default'){super();assert(ai && typeof ai.gateway==='function','AI_GATEWAY_BINDING_REQUIRED');assert(/^[a-zA-Z0-9_-]{1,64}$/.test(gatewayId),'AI_GATEWAY_ID_INVALID');assert(apiKey && apiKey.trim(),'CEREBRAS_API_KEY_REQUIRED');assert(/^[a-zA-Z0-9._/-]{1,100}$/.test(model),'CEREBRAS_MODEL_INVALID');this.model=model;}
+  protected async request(parameters:any){
+    const body={model:this.model,messages:parameters.messages,temperature:parameters.temperature,max_completion_tokens:parameters.max_completion_tokens,response_format:parameters.response_format};
+    const transport={request:body,response:null as any,status:null as number|null};
+    if(this.lastExchange)this.lastExchange.transport=transport;
+    let response:Response;
+    try{response=await this.ai!.gateway(this.gatewayId).run({provider:'cerebras',endpoint:'chat/completions',headers:{'Authorization':'Bearer '+this.apiKey!,'Content-Type':'application/json'},query:body},{gateway:{id:this.gatewayId,skipCache:true,collectLog:false},signal:AbortSignal.timeout(60000)});}catch(e){throw new Error((e as Error).name==='TimeoutError'?'CEREBRAS_TIMEOUT':'CEREBRAS_GATEWAY_NETWORK_ERROR');}
+    transport.status=response.status;
+    if(!response.ok){const failure=await response.json().catch(()=>null) as any;transport.response=failure;const message=String(failure?.error?.message??'');const category=/json[\s_-]*schema|response_format/i.test(message)?'_SCHEMA_REJECTED':/invalid api key|authentication|unauthorized/i.test(message)?'_KEY_REJECTED':/model/i.test(message)&&/not found|does not exist|decommissioned/i.test(message)?'_MODEL_REJECTED':'';throw new Error('CEREBRAS_HTTP_'+response.status+category);}
+    const data=await response.json() as any,choice=data.choices?.[0];transport.response=data;
+    const finish=String(choice?.finish_reason??'MISSING_FINISH_REASON').toUpperCase();
+    if(finish!=='STOP')throw new Error('CEREBRAS_GENERATION_INCOMPLETE_'+(/^[A-Z_0-9]+$/.test(finish)?finish:'UNKNOWN'));
+    const content=choice?.message?.content;
+    assert(typeof content==='string'&&content.trim(),'CEREBRAS_RESPONSE_MISSING');
     return {choices:[{message:{content}}],usage:{prompt_tokens:data.usage?.prompt_tokens,completion_tokens:data.usage?.completion_tokens}};
   }
 }

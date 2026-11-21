@@ -10,7 +10,7 @@ const source=join(project,'agents-example-2/retrieved-agent-definitions/genAiPla
 const future=new Date(Date.now()+3*86400000).toISOString().slice(0,10);
 const context=await write(out,'context.json',{subject:userInfo().username,channel:'cli',timeZone:'UTC'});
 const messages=await write(out,'messages.json',['Check the weather for '+future,'Check the weather for tomorrow','Check the weather for today','Check the weather for yesterday']);
-const child=Bun.spawn(['bun',join(project,'tester.ts'),source,'--non-interactive','--tenant',tenant,'--context',context,'--messages',messages,'--out',out],{stdout:'pipe',stderr:'pipe'});
+const child=Bun.spawn(['bun',join(project,'tester.ts'),source,'--metadata-root',join(project,'agents-example-2/retrieved-agent-definitions'),'--non-interactive','--tenant',tenant,'--context',context,'--messages',messages,'--out',out],{stdout:'pipe',stderr:'pipe'});
 const [stdout,stderr,code]=await Promise.all([new Response(child.stdout).text(),new Response(child.stderr).text(),child.exited]);assert.equal(code,0,stderr||stdout);
 const result=await read(join(out,'result.json')),session=await independentSession({project,state:join(out,'state'),tenant} as any,result.sessionId);
 for(const [index,turn] of session.trace.slice(1).entries()) {

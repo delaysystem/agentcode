@@ -1,16 +1,18 @@
 import { assert } from './common.ts';
 import { recordGlobalAttempt } from './ai-meter.ts';
 import {
-  GEMINI_3_5_FLASH_LITE_MODEL, GROQ_QWEN_27B_MODEL, WORKERS_AI_MODELS,
-  GoogleDirectProvider, GoogleProvider, GroqProvider, WorkersAiProvider, buildTeamProvider, liveProvider,
+  CEREBRAS_GPT_OSS_120B_MODEL, GEMINI_3_5_FLASH_LITE_MODEL, GROQ_QWEN_27B_MODEL, WORKERS_AI_MODELS,
+  CerebrasProvider, GoogleDirectProvider, GoogleProvider, GroqProvider, WorkersAiProvider, buildTeamProvider, liveProvider,
   teamAiFromEnv, type ModelOperation, type ReasoningProvider,
 } from './providers.ts';
 
 /** Workers AI fallback ladder: ordered rungs over the `runAiModel` choke point.
  *
- * Rungs (reasoning): primary (policy provider) -> L1 alternate Workers AI
- * model (per-model limits only) -> L2 alternate gateway provider (Groq/Google,
- * only where keys are configured) -> L4 explicit temporarily-unavailable
+ * Rungs (reasoning): primary (policy provider) -> L1 fast alternates
+ * (alternate Workers AI model for per-model limits, then Cerebras
+ * gpt-oss-120b where its key is configured) -> L2 alternate gateway
+ * provider (Groq/Google, only where keys are configured) -> L4 explicit
+ * temporarily-unavailable
  * (turn-level conversion, never faked content). L3 is the trust path:
  * deterministic-only detection (trust deterministic layers + local fast nets)
  * with an explicit DEGRADED flag and a recall-gate exemption per degraded
@@ -71,7 +73,7 @@ export function isAvailabilityFailure(code: string): boolean {
   if (typeof code !== 'string' || !code) return false;
   if (code === 'PROVIDER_TIMEOUT' || code === 'PRIMARY_TAIL_TIMEOUT' || code === 'PROVIDER_RATE_LIMIT') return true;
   if (code.startsWith('WORKERS_AI_')) return true;
-  if (code.startsWith('GOOGLE_') || code.startsWith('GROQ_') || code.startsWith('BYOK_')) {
+  if (code.startsWith('GOOGLE_') || code.startsWith('GROQ_') || code.startsWith('CEREBRAS_') || code.startsWith('BYOK_')) {
     // Construction-time key/binding codes never reach a turn, but exclude
     // them anyway: they are operator config, not provider availability.
     return !/_(KEY_REQUIRED|KEY_REJECTED|KEY_RESTRICTED|KEY_REVOKED|BINDING_REQUIRED|MODEL_INVALID|MODEL_REQUIRED|SCHEMA_REJECTED|LOCATION_RESTRICTED|PROVIDER_UNSUPPORTED|TRANSPORT_INVALID)$/.test(code);
@@ -527,7 +529,8 @@ function hasKey(env: unknown, name: string): boolean {
 
 /** Builds the live reasoning provider: primary wrapped in the ordered
  * ladder, or the bare primary when FALLBACK_LADDER=0. L1 = alternate
- * Workers AI models (auto or FALLBACK_L1_MODELS, primary excluded); L2 =
+ * Workers AI models (auto or FALLBACK_L1_MODELS, primary excluded) plus
+ * Cerebras gpt-oss-120b last when CEREBRAS_API_KEY is configured; L2 =
  * FALLBACK_L2_PROVIDERS in order — gateway providers with configured keys,
  * direct Google REST, and FALLBACK_L2_WORKERS_AI_MODELS (exact transport
  * id excluded when it is the primary). */
@@ -550,6 +553,12 @@ export function liveReasoningProvider(policy: any, env: unknown): ReasoningProvi
       if (model === (primary as ReasoningProvider).model) continue;
       l1.push(new WorkersAiProvider(ai as Pick<Ai, 'run'>, model));
     }
+  }
+  // Cerebras gpt-oss-120b rides L1 last (after the Workers AI alternates),
+  // armed by its own key: it needs the gateway binding, not the AI run
+  // binding, so it sits outside the same-account block above.
+  if (config.l1 && hasGateway(ai) && hasKey(env, 'CEREBRAS_API_KEY')) {
+    l1.push(new CerebrasProvider((env as { CEREBRAS_API_KEY?: string }).CEREBRAS_API_KEY, CEREBRAS_GPT_OSS_120B_MODEL, ai, gatewayId));
   }
   const l2: ReasoningProvider[] = [];
   if (config.l2) {

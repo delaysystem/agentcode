@@ -13,6 +13,7 @@ import { schemaMatches, ungroundedValues } from './schema.ts';
 import type { NativeExpression, NativeStep, NativeTool } from './native.ts';
 import { LiveServices, mergePromptContext, missingPromptContext, promptBodyMergeReferences, promptMergeIsStructured, promptContextOutputSchema, providerOutputSchema, renderPrompt } from './prompts.ts';
 import { turnClock, validateTimeZone, relativeDate } from './time-context.ts';
+import { extractDates } from './date-extract.ts';
 import { TraceRecorder } from './trace.ts';
 import { parseToolProxyScope, type SignedSearcherBinding } from './searcher.ts';
 import { wrapModerateWithCache } from './moderation-cache.ts';
@@ -1022,11 +1023,25 @@ export class Runtime {
           // Needle disabled: request=await this.integrations.tools(this.activeState,request);
           // Needle-specific Agentforce tool-list rebuild disabled: if(request.agentforce){request.agentforce=buildAgentforceInput(this.bundle,{...activeState!,history:request.history??activeState!.history},clock,this.integrations.restore(this.activeState,request.tools??[]).map((tool:any)=>tool.id).filter((id:string)=>id!=='userInput'));request.agentforce=await this.integrations.protect(this.activeState,request.agentforce,'input');}
         }
+        // Deterministic date resolution on the request text (post-protection,
+        // so masked dates stay masked and extract nothing): the model
+        // receives exact ISO spellings plus tense instead of parsing dates.
+        const dateText=request.utterance??request.latestRequest??request.objective;
+        if(typeof dateText==='string'&&dateText){
+          const resolved=extractDates(dateText,clock);
+          if(resolved.length)request.resolvedDates=resolved;
+        }
         assert(Date.now()-this.started<this.timeLimit,'TURN_TIME_BUDGET_EXHAUSTED');
         requestProtected=true;
         const raw=await this.provider.call(operation,request,turn,round);
-        if(!this.activeState?.integrations?.outputPii)response=raw;
-        if(this.integrations && this.activeState){const [,guarded]=await Promise.all([this.integrations.moderate(this.activeState,JSON.stringify(raw),'output'),this.integrations.protect(this.activeState,raw,'output')]);response=guarded;}else response=raw;
+        // Infer returns a routing decision (topic candidates, slot ops, flags),
+        // never visitor-visible text: output PII substitution and toxicity
+        // moderation over that JSON cost a moderation + NER round (~450ms live)
+        // without guarding anything the visitor sees. Its content re-enters the
+        // synthesize input, which is input-guarded, and the reply itself is
+        // output-guarded below under its own lane settings.
+        const internalDecision=operation==='infer';
+        if(!internalDecision && this.integrations && this.activeState){const [,guarded]=await Promise.all([this.integrations.moderate(this.activeState,JSON.stringify(raw),'output'),this.integrations.protect(this.activeState,raw,'output')]);response=guarded;}else response=raw;
         const value=this.integrations && this.activeState?this.integrations.restore(this.activeState,response):response;
         assert(Date.now()-this.started<this.timeLimit,'TURN_TIME_BUDGET_EXHAUSTED');
   // Needle selection enforcement disabled.

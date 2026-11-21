@@ -35,6 +35,7 @@ test('static envelope subtrees skip detection while dynamic fields scan', async 
     tools: [{ id: 't', description: 'TOOLMARKER static schema text' }],
     instructions: ['INSTRMARKER static topic text'],
     sourcePolicies: { planner: 'POLICYMARKER static prose' },
+    topics: [{ id: 't1', description: 'TOPICMARKER compiled topic catalogue' }],
     facts: { contact: 'DYNAMICMARKER live fact' },
     history: [],
     results: [],
@@ -47,10 +48,11 @@ test('static envelope subtrees skip detection while dynamic fields scan', async 
   const out = await pipe.protect(s, envelope, 'input');
   const scanned = stub.seen.join('\n');
   for (const marker of ['Ada Lovelace', 'DYNAMICMARKER', 'CTXMARKER']) expect(scanned).toContain(marker);
-  for (const marker of ['TOOLMARKER', 'INSTRMARKER', 'POLICYMARKER', 'AGENTFORCEMARKER', 'FNMARKER']) expect(scanned).not.toContain(marker);
+  for (const marker of ['TOOLMARKER', 'INSTRMARKER', 'POLICYMARKER', 'TOPICMARKER', 'AGENTFORCEMARKER', 'FNMARKER']) expect(scanned).not.toContain(marker);
   // Static subtrees pass through byte-identical (no map entries, no spans).
   expect(out.tools).toEqual(envelope.tools);
   expect(out.instructions).toEqual(envelope.instructions);
+  expect(out.topics).toEqual(envelope.topics);
   expect(out.sourcePolicies).toEqual(envelope.sourcePolicies);
   expect(out.agentforce.topic).toBe('AGENTFORCEMARKER static topic');
   expect(s.piiMap).toHaveLength(0);

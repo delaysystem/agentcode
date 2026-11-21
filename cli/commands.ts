@@ -16,7 +16,7 @@ import { exportSession } from './session-report.ts';
 import { signedSearcherBinding, type SearcherBindings } from './searcher.ts';
 import { signedWarmupBinding, type SfWarmupBindings } from './sf-warmup.ts';
 
-export type RuntimeEnv=IntegrationBindings & Omit<Env,'CEL'|'LAYA'|'TRUST_LAYER'|'SF_AUTH'> & SearcherBindings & SfWarmupBindings & {CEL:CelBinding;CONNECTED_CONFIG?:string;LIVE_CONNECTION_SECRET?:string;GOOGLE_API_KEY?:string;CLOUDFLARE_AI_GATEWAY_ID?:string;SEARCHER_CALLER_KEY?:string;SF_AUTH_CALLER_KEY?:string};
+export type RuntimeEnv=IntegrationBindings & Omit<Env,'CEL'|'LAYA'|'TRUST_LAYER'|'SF_AUTH'> & SearcherBindings & SfWarmupBindings & {CEL:CelBinding;CONNECTED_CONFIG?:string;LIVE_CONNECTION_SECRET?:string;GOOGLE_API_KEY?:string;CEREBRAS_API_KEY?:string;CLOUDFLARE_AI_GATEWAY_ID?:string;SEARCHER_CALLER_KEY?:string;SF_AUTH_CALLER_KEY?:string};
 /** Real-mode tool proxy factory: undefined when the SEARCHER binding is not
  * configured (dispatch then fails closed); the caller key is checked when the
  * factory runs at dispatch time, so console/live sessions never require it. */

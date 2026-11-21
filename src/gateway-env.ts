@@ -33,6 +33,8 @@ export interface GatewaySecrets {
   /** Google AI Studio key used through the AI Gateway binding (secret). */
   GOOGLE_API_KEY?: string;
   GROQ_API_KEY?: string;
+  /** Cerebras key for the L1 fallback rung, used through the AI Gateway binding (secret). */
+  CEREBRAS_API_KEY?: string;
   WORKERS_AI_MODEL?: string;
   CLOUDFLARE_AI_GATEWAY_ID?: string;
   GATEWAY_RATE_LIMIT_PER_MIN?: string;

@@ -9,7 +9,7 @@ import {
 } from '../cli/fallback-ladder.ts';
 import { IntegrationPipeline, integrationSettings } from '../cli/integrations.ts';
 import {
-  GEMINI_3_5_FLASH_LITE_MODEL, GROQ_QWEN_27B_MODEL, WORKERS_AI_GEMMA_4_MODEL, WORKERS_AI_MODEL,
+  CEREBRAS_GPT_OSS_120B_MODEL, GEMINI_3_5_FLASH_LITE_MODEL, GROQ_QWEN_27B_MODEL, WORKERS_AI_GEMMA_4_MODEL, WORKERS_AI_MODEL,
   WorkersAiProvider,
 } from '../cli/providers.ts';
 import { Runtime } from '../cli/runtime.ts';
@@ -127,12 +127,14 @@ test('availability class covers provider-side failures, never verdicts or budget
     'GOOGLE_HTTP_429', 'GOOGLE_HTTP_400', 'GOOGLE_TIMEOUT', 'GOOGLE_GATEWAY_NETWORK_ERROR',
     'GOOGLE_RESPONSE_MISSING', 'GOOGLE_GENERATION_INCOMPLETE_MAX_TOKENS',
     'GROQ_HTTP_500', 'GROQ_TIMEOUT', 'GROQ_HTTP_429',
+    'CEREBRAS_HTTP_412', 'CEREBRAS_HTTP_500', 'CEREBRAS_TIMEOUT', 'CEREBRAS_GATEWAY_NETWORK_ERROR',
   ]) expect(isAvailabilityFailure(code)).toBe(true);
   for (const code of [
     'REASONING_SCHEMA_INVALID', 'REASONING_JSON_INVALID', 'TRUST_DETECTION_TIMEOUT',
     'TOXICITY_INPUT_BLOCKED', 'PII_MAPPING_BUDGET_EXHAUSTED', 'MODEL_BUDGET_EXHAUSTED',
     'TURN_TIME_BUDGET_EXHAUSTED', 'SESSION_EXPIRED', 'GOOGLE_API_KEY_REQUIRED',
-    'GOOGLE_HTTP_403_KEY_RESTRICTED', 'GROQ_HTTP_401_KEY_REJECTED', 'UNKNOWN_PROVIDER_FAILURE', '',
+    'GOOGLE_HTTP_403_KEY_RESTRICTED', 'GROQ_HTTP_401_KEY_REJECTED',
+    'CEREBRAS_API_KEY_REQUIRED', 'CEREBRAS_HTTP_401_KEY_REJECTED', 'UNKNOWN_PROVIDER_FAILURE', '',
   ]) expect(isAvailabilityFailure(code)).toBe(false);
 });
 
@@ -466,6 +468,31 @@ test('gateway primary excludes its own kind from L2 and keeps keyed alternates',
   ]);
   // Own kind excluded even though its key is configured; groq kept.
   expect(description.l2).toEqual([`cloudflare-ai-gateway/groq:${GROQ_QWEN_27B_MODEL}`]);
+});
+
+test('cerebras joins L1 last when its key is configured, skipped without it', () => {
+  const keyed = liveReasoningProvider(
+    { provider: { kind: 'groq' } },
+    { AI: gatewayAi(), GROQ_API_KEY: 'synthetic-groq', CEREBRAS_API_KEY: 'synthetic-cerebras' },
+  ) as LadderReasoningProvider;
+  expect(keyed.describe().l1).toEqual([
+    `cloudflare-workers-ai:${WORKERS_AI_MODEL}`,
+    `cloudflare-workers-ai:${WORKERS_AI_GEMMA_4_MODEL}`,
+    `cloudflare-ai-gateway/cerebras:${CEREBRAS_GPT_OSS_120B_MODEL}`,
+  ]);
+  const keyless = liveReasoningProvider(
+    { provider: { kind: 'groq' } },
+    { AI: gatewayAi(), GROQ_API_KEY: 'synthetic-groq' },
+  ) as LadderReasoningProvider;
+  expect(keyless.describe().l1).toEqual([
+    `cloudflare-workers-ai:${WORKERS_AI_MODEL}`,
+    `cloudflare-workers-ai:${WORKERS_AI_GEMMA_4_MODEL}`,
+  ]);
+  const killed = liveReasoningProvider(
+    { provider: { kind: 'groq' } },
+    { AI: gatewayAi(), GROQ_API_KEY: 'synthetic-groq', CEREBRAS_API_KEY: 'synthetic-cerebras', FALLBACK_L1: 'off' },
+  ) as LadderReasoningProvider;
+  expect(killed.describe().l1).toEqual([]);
 });
 
 test('L2 honors provider allowlist order and per-layer kill switches', () => {

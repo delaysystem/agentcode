@@ -38,10 +38,46 @@ Individual steps (run automatically by `preweb`):
 - `GET /api/sessions/:id/inspect` — live worker state
 - `DELETE /api/sessions/:id` — close session
 
+## Hosted sandbox (sandbox.tubot.lat)
+
+The same worker deploys as `agentcode-web-sandbox` (`env.sandbox` in
+`wrangler.web.jsonc`) behind the `sandbox.tubot.lat` custom domain:
+
+```sh
+bun run web:corpora && bun run web:build
+npx wrangler deploy --config wrangler.web.jsonc --env sandbox
+```
+
+Secrets (per env, never in vars): `AGENTCODE_STATE_KEY`, `GOOGLE_API_KEY`,
+`SF_AUTH_CALLER_KEY`, `SEARCHER_CALLER_KEY`.
+Set each with `npx wrangler secret put --config wrangler.web.jsonc --env
+sandbox <NAME>`. The sandbox shares the staging D1 (`agentcode-gateway-staging`)
+and staging sf-auth; sessions stay isolated by tenant/session keys.
+(`SF_AUTH_CALLER_KEY` here equals the `AUTH_CALLER_KEY_AGENTCODE_NEXT`
+rotation slot on `tubot-sf-auth-staging`, so staging keeps its own key.)
+
+Access is guarded at the Cloudflare edge by a Zero Trust Access application
+on `sandbox.tubot.lat` with a service-token-only policy (no interactive
+login). The worker sets `TRUST_ACCESS_EDGE=true` and `workers_dev=false`, so
+the Access-guarded custom domain is the only entry point; there is no unlock
+screen and no worker-side key. Every request must carry the service token:
+
+```sh
+curl -H "CF-Access-Client-Id: <id>" -H "CF-Access-Client-Secret: <secret>" \
+  https://sandbox.tubot.lat/api/sources
+```
+
+Browsers cannot send these headers natively, so use a header-injecting
+extension (e.g. ModHeader with both headers on `sandbox.tubot.lat`). To
+rotate: create a new service token, swap the policy to it, delete the old one.
+To add interactive login later, add an identity rule (e.g. email OTP) to the
+same policy. Localhost needs no token.
+
 ## Limits
 
-- Local development only (`wrangler dev`, never deployed). Encrypted sessions,
-  registrations and execution traces survive restarts in local D1.
+- Local dev (`wrangler dev`) or the Access-guarded sandbox above; never an
+  open deployment. Encrypted sessions, registrations and execution traces
+  survive restarts in local D1.
 - All web sessions share one local D1 (`agentcode-simulation`); rows are
   isolated by tenant/session keys.
 - No auth: loopback only.

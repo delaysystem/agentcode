@@ -58,6 +58,48 @@
           "database_id": "411122ef-4a99-4a0a-ba99-c15d7acffe27",
           "migrations_dir": "migrations"
         }
+      ],
+      // Explicitly no routes: a future top-level route must never be
+      // inherited here. sandbox.tubot.lat lives on env.sandbox only.
+      "routes": []
+    },
+    "sandbox": {
+      "name": "agentcode-web-sandbox",
+      // No workers.dev URL: the custom domain is the only entry point, and
+      // it is guarded by the Zero Trust Access application (service-token
+      // policy). Nothing bypasses the edge.
+      "workers_dev": false,
+      "observability": {
+        "enabled": true,
+        // Billing: automatic invocation logs + traces bill per persisted event.
+        // App console logs still persist.
+        "logs": { "enabled": true, "invocation_logs": false },
+        "traces": { "enabled": false }
+      },
+      // Sandbox-only: sandbox.tubot.lat must live here, never top-level.
+      // Top-level routes are inherited by every env, and a local or
+      // staging deploy would steal the domain.
+      "routes": [
+        {
+          "pattern": "sandbox.tubot.lat",
+          "custom_domain": true
+        }
+      ],
+      "vars": { "SIMULATION_LOCAL": "true", "TRUST_ACCESS_EDGE": "true" },
+      "ai": { "binding": "AI", "remote": true },
+      "services": [
+        {"binding":"LAYA","service":"tubot-laya","entrypoint":"LayaRpc"},
+        {"binding":"TRUST_LAYER","service":"tubot-trust-layer","entrypoint":"TrustLayerWorkerEntrypoint"},
+        {"binding":"SF_AUTH","service":"tubot-sf-auth-staging","entrypoint":"TubotSfAuthEntrypoint"},
+        {"binding":"SEARCHER","service":"1action-searcher","entrypoint":"ActionSearcherEntrypoint"}
+      ],
+      "d1_databases": [
+        {
+          "binding": "STATE",
+          "database_name": "agentcode-gateway-staging",
+          "database_id": "411122ef-4a99-4a0a-ba99-c15d7acffe27",
+          "migrations_dir": "migrations"
+        }
       ]
     }
   }

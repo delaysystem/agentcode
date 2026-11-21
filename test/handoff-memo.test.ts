@@ -51,6 +51,9 @@ test('steady-state turn scans only new message + new history, not static rules',
   const warmModerate = calls.moderateChars - cold.moderateChars;
   expect(warmDetect).toBeLessThan(2000); // ~1 small message + 1 small history turn
   expect(warmModerate).toBeLessThan(2000);
+  // Message and uncached history batch into one detection RPC: the per-call
+  // fixed cost dominates, so a warm turn must not pay one call per text.
+  expect(calls.detect - cold.detect).toBe(1);
 });
 
 test('rules change invalidates the memo and re-scans rules once', async () => {

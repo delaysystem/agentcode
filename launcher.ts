@@ -31,7 +31,7 @@ export async function loadSettings() {
   let settings:Record<string,string>={};
   try {settings=Object.fromEntries(Object.entries(parseEnv(await readFile(join(project,'.dev.vars'),'utf8'))).filter((entry):entry is [string,string]=>typeof entry[1]==='string'));}
   catch(e){if((e as NodeJS.ErrnoException).code!=='ENOENT')throw e;}
-  for(const name of ['AGENTCODE_STATE_KEY','CLOUDFLARE_ACCOUNT_ID','GOOGLE_API_KEY','CLOUDFLARE_AI_GATEWAY_ID'])if(settings[name]!==undefined)process.env[name]=settings[name];
+  for(const name of ['AGENTCODE_STATE_KEY','CLOUDFLARE_ACCOUNT_ID','GOOGLE_API_KEY','CEREBRAS_API_KEY','CLOUDFLARE_AI_GATEWAY_ID'])if(settings[name]!==undefined)process.env[name]=settings[name];
   return settings;
 }
 export class Harness {

@@ -2,4 +2,4 @@
 // Split from corpora.gen.ts so the gateway (which serves Salesforce
 // snapshots, never the local corpus) pays bytes for the version string
 // without evaluating 6MB of corpus literals on every cold isolate.
-export const CEL_ENGINE_VERSION = "n-cel-wasm:25f4c2d9011651d0f07e24ce401057e8009643172203c65cefd7fee7a30809f9";
+export const CEL_ENGINE_VERSION = "n-cel-wasm:887ef6baf222031cd412c307d864242ec2a1de7f453039c887465b1849b9df20";

@@ -8,13 +8,13 @@
 #   --slowest  after the run, print the execution trace ordered slowest-first
 #              (server model calls + client request round trips)
 #   --legacy   send callSaving:false (legacy 5-call path, optimizations off)
-#   --provider reasoning provider for the gateway: google (default), groq, workers-ai
+#   --provider reasoning provider for the gateway: groq (default), google, workers-ai
 #   --workers-model Workers AI model id (with --provider workers-ai)
 #   --keep     leave panel/gateway running and print the token + session id
 #   --reuse    skip boot; use an already-running panel+gateway pair
 set -euo pipefail
 
-SLOWEST=0; KEEP=0; LEGACY=0; REUSE=""; MESSAGE="search for john and louie"; PROVIDER="google"; WORKERS_MODEL=""
+SLOWEST=0; KEEP=0; LEGACY=0; REUSE=""; MESSAGE="search for john and louie"; PROVIDER="groq"; WORKERS_MODEL=""
 while [ $# -gt 0 ]; do
   case "$1" in
     --slowest) SLOWEST=1; shift ;;

@@ -116,3 +116,11 @@ test('Provider records the raw exchange: prompt parameters in, raw response out'
   expect(failed.exchange.parameters.messages[1].content).toContain('synthetic input');
   expect(failed.exchange.raw).toBeNull();
 });
+test('Hosted instruction carries deterministic resolved dates with tense',async()=>{
+  const datetime={weekday:'Tuesday',instant:'2026-11-17T22:00:00.000Z',timeZone:'UTC',utcOffset:'+00:00',localDate:'2026-11-17',relativeDates:{today:'2026-11-17',tomorrow:'2026-11-18',yesterday:'2026-11-16'}};
+  const resolvedDates=[{expression:'9 of december',isoDate:'2026-12-09',tense:'future'}];
+  const result=await call({operation:'synthesize',context:{datetime,resolvedDates,utterance:'weather for 9 of december'},response:{response:{reply:'synthetic reply'}}});
+  const system=result.invocation.body.messages[0].content as string;
+  expect(system).toContain('"9 of december" is 2026-12-09 (future relative to 2026-11-17)');
+  expect(system).toContain('never recompute or reinterpret');
+});

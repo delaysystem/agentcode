@@ -50,6 +50,32 @@ test('pure: multi-token values need word overlap, clock dates are accepted', () 
   expect(ungroundedValues({ day: '2031-01-01' }, ['tomorrow'], ['2026-10-08', '2026-10-09', '2026-10-07'])).toEqual(['day']);
 });
 
+test('pure: ISO dates derived from month+day mentions are grounded', () => {
+  // Production Check_Weather carries dateToCheck as String (Date-typed
+  // invocable vars GACK the deploy), so the inferred ISO value must ground
+  // against the utterance's month+day evidence, not a literal ISO echo.
+  expect(ungroundedValues({ dateToCheck: '2026-12-09' }, ['weather for 9 of december'])).toEqual([]);
+  expect(ungroundedValues({ dateToCheck: '2026-12-09' }, ['weather for 9th of december'])).toEqual([]);
+  expect(ungroundedValues({ dateToCheck: '2026-12-09' }, ['Check the weather for December 9'])).toEqual([]);
+  expect(ungroundedValues({ dateToCheck: '2026-12-09' }, ['weather Dec 9'])).toEqual([]);
+  expect(ungroundedValues({ dateToCheck: '2026-12-09' }, ['weather for 09 december'])).toEqual([]);
+  // Year is clock-inferred (like relative dates); month+day evidence suffices.
+  expect(ungroundedValues({ dateToCheck: '2027-12-09' }, ['weather for 9 of december'])).toEqual([]);
+});
+
+test('pure: ISO dates without month+day evidence stay ungrounded', () => {
+  expect(ungroundedValues({ dateToCheck: '2026-12-25' }, ['weather for 9 of december'])).toEqual(['dateToCheck']);
+  expect(ungroundedValues({ dateToCheck: '2026-11-09' }, ['weather for 9 of december'])).toEqual(['dateToCheck']);
+  expect(ungroundedValues({ dateToCheck: '2026-12-09' }, ['weather please'])).toEqual(['dateToCheck']);
+  // Proximity leniency: month+day near each other ground even when the digit
+  // might be another quantity; far-apart coincidences do not (see below).
+  expect(ungroundedValues({ dateToCheck: '2026-12-09' }, ['issue a 9 credit in december'])).toEqual([]);
+  // Day digits embedded in longer numbers do not count ("912" is not day 9).
+  expect(ungroundedValues({ dateToCheck: '2026-12-09' }, ['call 912 on december'])).toEqual(['dateToCheck']);
+  // Month and day far apart are unrelated mentions, not one date.
+  expect(ungroundedValues({ dateToCheck: '2026-05-09' }, ['may I have the weather for the ninth of december please'])).toEqual(['dateToCheck']);
+});
+
 test('pure: nesting attributes to the top field; non-strings skipped', () => {
   expect(ungroundedValues({ record: { id: '003g500000RnDPdAAN' } }, ['id 003g500000RnDPdAAN'])).toEqual([]);
   expect(ungroundedValues({ record: { id: '003g500000RnDPdAAN' } }, ['no ids'])).toEqual(['record']);
@@ -88,6 +114,21 @@ test('wiring: PII-masked args restore to originals before grounding', async () =
   await expect(bare.validateArguments(action, s, { amount: 37, contactid: '95f7b0bd904c4197' })).rejects.toThrow(
     'ACTION_ARGUMENT_UNGROUNDED:contactid',
   );
+});
+
+test('wiring: String-typed date args ground inferred ISO dates from month+day', async () => {
+  const stringDateAction: any = {
+    id: 'Check_Weather', target: 'apex://CheckWeatherNC', class: 'C', gate: 'true',
+    inputs: { dateToCheck: { 'lightning:type': 'lightning__textType', required: true } },
+    outputs: {}, bindings: { dateToCheck: { model: true } }, writes: {}, faults: [],
+    inputSchema: { type: 'object', properties: { dateToCheck: { type: 'string' } }, required: ['dateToCheck'], additionalProperties: false },
+  };
+  const content: any = { engine: 'agentforce', irVersion: '2', celEngine: 'test-cel', parsedSource: { planner: {}, topics: [] }, policy: { simulationOnly: true, synthetic: true, executionMode: 'local-live', actions: { Check_Weather: stringDateAction } } };
+  const live = new Runtime({ ...content, bundleHash: hash(content) } as any, { version: 'test-cel' } as any, null as any,
+    { provider: 'google', model: 'test-model', call: async () => { throw new Error('UNUSED'); } } as any, { mode: 'local-live', seed: 'evidence-test' } as any) as any;
+  await live.validateArguments(stringDateAction, sessionFor('weather for 9 of december'), { dateToCheck: '2026-12-09' });
+  await expect(live.validateArguments(stringDateAction, sessionFor('weather for 9 of december'), { dateToCheck: '2026-12-25' }))
+    .rejects.toThrow('ACTION_ARGUMENT_UNGROUNDED:dateToCheck');
 });
 
 test('wiring: all providers reject invented args; evidenced args pass', async () => {

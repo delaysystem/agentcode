@@ -116,7 +116,7 @@ export function normalizeDateValue(value:unknown,clock?:Pick<TurnClock,'relative
   if(m)return isoDate(Number(m[1]),Number(m[2]),Number(m[3]));
   m=text.match(/^(\d{4})\/(\d{1,2})\/(\d{1,2})$/);
   if(m)return isoDate(Number(m[1]),Number(m[2]),Number(m[3]));
-  m=lower.match(/^(\d{1,2})(?:st|nd|rd|th)?[\s\/.\-]+([a-z]+)\.?[\s\/.\-]+(\d{4})$/);
+  m=lower.match(/^(\d{1,2})(?:st|nd|rd|th)?[\s\/.\-]+(?:of[\s\/.\-]+)?([a-z]+)\.?,?[\s\/.\-]+(\d{4})$/);
   if(m){const month=MONTHS[m[2]];if(month)return isoDate(Number(m[3]),month,Number(m[1]));}
   m=lower.match(/^([a-z]+)\.?[\s\/.\-]+(\d{1,2})(?:st|nd|rd|th)?,?[\s\/.\-]+(\d{4})$/);
   if(m){const month=MONTHS[m[1]];if(month)return isoDate(Number(m[3]),month,Number(m[2]));}
