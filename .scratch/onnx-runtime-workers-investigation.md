@@ -210,6 +210,28 @@ no fallback needed on the corpus. TinyBERT is more accurate on CoNLL but too
 slow (median ~149 ms). This remains a dev-only prototype; production still uses
 the deployed rule/gazetteer + Llama path.
 
+## Extra fine-tuning rounds (false-positive experiment)
+
+Trained two further NeuroBERT variants to target the `invoice` -> `ice`/`vo`
+false positives, using added hard-negative vocabulary and templates:
+
+| variant | epochs | CoNLL F1 | false positives on probe | extra/run | recall |
+|---|---:|---:|---|---:|---:|
+| v1 (shipped earlier) | 3 | 0.786 | `ice`, `vo` | 0.75 | 100% |
+| v2 | 6 | **0.808** | `voice` only | **0.625** | 100% |
+| v3 (v2 + fragment negatives, 2 more epochs) | 8 total | 0.810 | `ice`, `vo` again | worse | 100% |
+
+Conclusion: more rounds reduce errors up to a point (v2), then regress (v3).
+Negative fragments like `vo`/`ice` as standalone tokens teach the model the
+wrong boundary and reintroduce both errors. v2 is kept: 100% recall, 0.625
+extra/run, 0/8 fallback. The committed training script was reverted to the v2
+recipe so it reproduces the shipped model.
+
+Residual error: `voice` from "invoice" is still tagged PERSON in both cased and
+lowercase text; `needsModel` stays false, so this is not caught by the
+confidence gate. It would require a different data strategy (token-level
+hard-negative mining from real traffic), not simply more epochs.
+
 ## Model search (second sweep) - no off-the-shelf model passes the gate
 
 Screened 171 `onnx-community` token-classification models plus targeted PII/NER

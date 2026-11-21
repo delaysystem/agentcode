@@ -65,6 +65,20 @@ ORG_SUFFIXES = ("Hotel", "Corp", "Inc", "LLC", "Ltd", "Company", "Group",
 # Birth-date generation bounds. Origin: adult customer records; keeps the
 # synthetic DOB distribution realistic without copying any real record.
 DOB_YEAR_MIN, DOB_YEAR_MAX = 1950, 2000
+# Hard-negative vocabulary. Origin: subword fragments the fine-tuned NeuroBERT
+# mislabelled as PERSON/ADDRESS in live probes ("invoice" -> "ice"/"vo").
+# These must stay O in every context; varied templates prevent memorising one sentence.
+HARD_NEGATIVES = ("invoice", "voice", "choice", "device", "service", "office",
+                  "notice", "balance", "advance", "software", "silence", "finance")
+NEGATIVE_TEMPLATES = (
+    "The {neg} was sent to {person} at {org}.",
+    "Please review the {neg} before contacting {person}.",
+    "Our {neg} team in {city} will call {person} tomorrow.",
+    "I have a question about the {neg} from {org} in {city}.",
+    "Send the {neg} to {street}, {city} for {person}.",
+    "The {neg} is ready; thank you, {person} at {org}.",
+    "{neg} records for {person} were filed in {city}.",
+)
 
 
 def tags_for(words, labels):
@@ -90,17 +104,18 @@ def load_pii_rows(limit):
         month, day = rng.randint(1, 12), rng.randint(1, 28)
         dob = f"{year:04d}-{month:02d}-{day:02d}"
         rows.append({"person": f"{first} {last}", "street": street,
-                     "city": city, "org": org, "dob": dob})
+                     "city": city, "org": org, "dob": dob,
+                     "neg": rng.choice(HARD_NEGATIVES)})
     return rows
 
 
-def synthetic_rows(rows):
+def synthetic_rows(rows, templates=TEMPLATES):
     rng = random.Random(SEED)
     out = []
     fields = (("street", "ADDRESS"), ("person", "PERSON"), ("org", "ORGANIZATION"),
               ("city", "ADDRESS"), ("dob", "DOB"))
     for row in rows:
-        template = rng.choice(TEMPLATES)
+        template = rng.choice(templates)
         words = template.format(**row).split()
         labels = ["O"] * len(words)
         index = 0
@@ -150,9 +165,13 @@ def build_dataset(limit):
 
     train = conll["train"].map(convert, batched=False, remove_columns=conll["train"].column_names)
     test = conll["test"].map(convert, batched=False, remove_columns=conll["test"].column_names)
-    extra = synthetic_rows(load_pii_rows(limit))
-    train = Dataset.from_list(list(train) + extra)
-    return train, Dataset.from_list(list(test)), len(extra)
+    pii_rows = load_pii_rows(limit)
+    extra = synthetic_rows(pii_rows)
+    # Hard negatives double the coverage of the failure shapes observed in
+    # probes; the negative word is never in `fields`, so it is labelled O.
+    negatives = synthetic_rows(pii_rows, NEGATIVE_TEMPLATES)
+    train = Dataset.from_list(list(train) + extra + negatives)
+    return train, Dataset.from_list(list(test)), len(extra) + len(negatives)
 
 
 def tokenize_and_align(batch, tokenizer):
