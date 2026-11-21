@@ -63,9 +63,21 @@ for (const text of messages) {
   const started = Date.now();
   const turn = await api(prefix + '/messages', 'POST', { id: crypto.randomUUID(), text });
   wall.push(Date.now() - started);
+  if (process.env.MEASURE_DEBUG === '1') {
+    const trace = turn.turn?.executionTrace;
+    const values = trace?.values ?? [];
+    for (const step of trace?.steps ?? []) {
+      if (String(step.name ?? '').includes('fast NER')) {
+        const output = typeof step.output === 'number' ? values[step.output] : step.output;
+        console.error('NER_TRACE', JSON.stringify({ mode: (typeof step.input === 'number' ? values[step.input] : step.input)?.value?.mode,
+          models: output?.value?.models, initCount: output?.value?.initCount }));
+      }
+    }
+  }
   for (const metric of turn.turn?.integrationMetrics ?? []) {
     if (metric.operation !== 'TRUST_FAST_NER') continue;
     ner.push(metric.durationMs);
+    if (process.env.MEASURE_DEBUG === '1') console.error('NER_METRIC', JSON.stringify(metric));
     for (const model of metric.models ?? []) models.add(model);
   }
 }

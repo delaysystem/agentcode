@@ -129,10 +129,12 @@
 				// normally and handed_off never records). Never copy to
 				// production vars (prod never carried the kill switch).
 				"LAYA_HANDOFF": "on",
-				// Staging-only: skip PII detection/substitution (owner-ordered
-				// debugging escape 2026-10-30). Raw chat text reaches the
-				// model. Never copy this to production vars.
-				"TRUST_PII": "off"
+				// Staging override 2026-11-21 (owner-approved): PII detection on
+				// so the ONNX NER path can be measured on real hosted turns.
+				// Was "off" (debug escape). Restore after the measurement.
+				"TRUST_PII": "on",
+				"TRUST_ONNX_NER": "1",
+				"TRUST_CONTEXT_COMPACT": "skip-masked-history"
 			}
 		}
 	}

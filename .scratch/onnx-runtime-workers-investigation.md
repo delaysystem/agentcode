@@ -339,6 +339,29 @@ not translate to full-message latency in this environment because the 20 MB
 module is re-initialised repeatedly. Any future A/B must pin an isolate (or run
 prod-like with a proper warm-up and enough samples) before drawing conclusions.
 
+## Hosted staging A/B measurement (2026-11-21, owner-approved override)
+
+With owner approval, staging's debug `TRUST_PII=off` was overridden to `on`,
+plus `TRUST_ONNX_NER=1` + `TRUST_CONTEXT_COMPACT=skip-masked-history`, deployed
+to `agentcode-gateway-staging`, and four real `/v1/*` turns measured via
+`scripts/measure-staging-turn.ts` (3 runs each). Trace confirmed
+`mode=onnx`, `models=[onnx-ner/v1]`, `initCount=1` on every NER span.
+
+| run | ONNX wall p50 | ONNX NER p50 | baseline wall p50 | baseline NER p50 |
+|---:|---:|---:|---:|---:|
+| 1 | 2,382 ms | 47 ms | 2,488 ms | 318 ms |
+| 2 | 2,254 ms | 66 ms | 2,571 ms | 183 ms |
+| 3 | 1,838 ms | 62 ms | 2,483 ms | 437 ms |
+| **median** | **2,254 ms** | **62 ms** | **2,488 ms** | **318 ms** |
+
+NER call itself: **~5x faster** on hosted staging (62 vs 318 ms), matching the
+5x goal. Full-message wall: only **~9% faster** (2,254 vs 2,488 ms) because
+model reasoning dominates the turn, as diagnosed earlier.
+
+The baseline used `TRUST_ONNX_NER=0` + `TRUST_CONTEXT_COMPACT=off` with
+`TRUST_PII=on` kept, so the comparison is apples-to-apples. Both config states
+were deployed and measured; staging was restored to the ONNX config afterwards.
+
 ## Production/staging measurement credential investigation (2026-11-21)
 
 Credentials found by reference only (no values read, logged or embedded):
