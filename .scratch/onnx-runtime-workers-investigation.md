@@ -339,6 +339,33 @@ not translate to full-message latency in this environment because the 20 MB
 module is re-initialised repeatedly. Any future A/B must pin an isolate (or run
 prod-like with a proper warm-up and enough samples) before drawing conclusions.
 
+## Turn latency breakdown (hosted staging, 2026-11-21)
+
+`scripts/breakdown-turn-latency.ts` drives a real turn and prints trace phase
+durations. Three runs showed enormous variance: 2,831 ms / 7,120 ms / 52,258 ms
+wall. The trace explains it:
+
+| phase (fast run, 2,831 ms) | ms | share |
+|---|---:|---:|
+| Agent reasoning | 2,253 | **97%** |
+| └ Model infer | 2,218 | 96% |
+| Trust PII detection (input) | 43 | 1.5% |
+| Trust PII detection (output) | 42 | 1.5% |
+| Trust fast NER (input) | 33 | 1.2% |
+| Trust fast NER (output) | 22 | 0.8% |
+
+In the 7 s and 52 s runs the dominant phase was **Model synthesize**
+(5,330 ms and 50,781 ms respectively) — the second LLM call in the turn.
+So the wall time is almost entirely hosted model inference (infer + synthesize),
+with NER and trust detection contributing ~2-10% combined.
+
+Why the system is not much faster despite ~5x NER:
+1. **Two model calls per turn** (infer + synthesize) dominate; NER is ~2%.
+2. **Model latency is highly variable** (1 s - 50 s on staging's Nemotron/gemma
+   providers), dwarfing the ~250 ms NER saving.
+3. Switching to a faster inference model, caching/reusing synthesis, or reducing
+   the number of model calls would move wall time far more than any NER work.
+
 ## Hosted staging A/B measurement (2026-11-21, owner-approved override)
 
 With owner approval, staging's debug `TRUST_PII=off` was overridden to `on`,
