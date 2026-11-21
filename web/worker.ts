@@ -405,6 +405,8 @@ export default {
             model:model.length,
             missing:[...modelKeys].filter(k=>!localKeys.has(k)).length,
             extra:[...localKeys].filter(k=>!modelKeys.has(k)).length,
+            ...(input.debug?{missingKeys:[...modelKeys].filter(k=>!localKeys.has(k)),
+              extraKeys:[...localKeys].filter(k=>!modelKeys.has(k))}:{}),
           });
         }
         return json({samples});
