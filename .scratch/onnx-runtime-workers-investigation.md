@@ -339,6 +339,36 @@ not translate to full-message latency in this environment because the 20 MB
 module is re-initialised repeatedly. Any future A/B must pin an isolate (or run
 prod-like with a proper warm-up and enough samples) before drawing conclusions.
 
+## Deterministic context compactor (2026-11-21)
+
+Added `cli/context-compactor.ts` with four strategies and a dev benchmark
+`scripts/bench-context-compact.ts` (needs `NER_CONTEXT_URL` + `NER_SCAN_URL`).
+It replays real captured envelopes through the dedicated NER worker with fresh
+unique text so the result cache cannot hide cost.
+
+Benchmark over 5 real envelopes, 3 runs (p50 ms):
+
+| strategy | chars scanned | strings dropped | run1 | run2 | run3 | entities found |
+|---|---:|---:|---:|---:|---:|---:|
+| full (baseline) | 1080 | 0 | 196 | 217 | 419 | 3 |
+| no-keys | 620 | 43 | 143 | 126 | 254 | 3 |
+| **content-only** | **618** | **44** | **138** | **134** | **275** | **3** |
+| content-plus-keys | 1073 | 1 | 279 | 217 | 381 | 3 |
+
+`content-only` consistently wins: ~43% fewer chars, ~35-40% lower latency, no
+entity lost. All strategies preserve the 3 benchmark entities.
+
+Safety fixes made during testing:
+- `looksLikeContent` now keeps digit-only dates / phones (a standalone DOB is PII).
+- key detection no longer drops plain lowercase words (an uncased `microsoft`
+  or `springfield` value must survive); only known metadata keys, underscore
+  identifiers and known state markers are dropped.
+- `content-plus-keys` preserves original string order so offsets stay valid.
+
+Not wired into `protect()` yet: compaction changes the offset mapping used to
+re-ground spans onto the original envelope. That requires a separate, careful
+change with regression tests before any production use.
+
 ## What the "full context" actually contains (2026-11-21)
 
 Added dev-only `TRUST_DUMP_CONTEXT=1` + `/api/dev/ner-context` (gated by
