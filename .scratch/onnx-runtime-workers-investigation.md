@@ -339,6 +339,34 @@ not translate to full-message latency in this environment because the 20 MB
 module is re-initialised repeatedly. Any future A/B must pin an isolate (or run
 prod-like with a proper warm-up and enough samples) before drawing conclusions.
 
+## Fused vs baseline: rigorous quality + latency measurement (2026-11-21)
+
+`scripts/measure-fusion-quality.ts` (N=15 hosted staging sessions × 2 messages,
+interleaved modes) measured per-operation model durations from callRecords and
+reply/action quality with the runtime's own validators. Final run:
+
+| metric | baseline | fused |
+|---|---:|---:|
+| model calls per turn | 1.70 (infer 3,143 ms p50 + synthesize 2,069 ms p50) | **1.00** (fuse 5,103 ms p50) |
+| total model time per turn p50 | **8,488 ms** | 9,774 ms |
+| reply quality | 1.00 | 1.00 |
+| failed model calls | 0 | 0 |
+
+Call count drops **41%**, and reply quality is identical (1.00) — no lowering
+of intelligence. But the single fused call is slower than the cheap `infer`
+call alone, so **aggregate model time is ~15% worse**, not better. The two-call
+path benefits from a fast routing call + a focused synthesis call; the fused
+call must do both in one larger generation.
+
+Two `UNSORTED_TOPIC_CANDIDATES` turn failures appeared in fused mode (model
+returned unsorted candidates, caught by the existing staged validation) and
+none in baseline in this run; earlier runs showed the reverse. These are
+model-output variance, not a fusion defect, but fusion does remove the separate
+infer validation opportunity.
+
+Conclusion: fusion is a **cost/call-count optimization**, not a latency win.
+Do not enable it for latency reasons. Keep it off in production.
+
 ## Fusion fixed (2026-11-21)
 
 Root cause of the permanent `instructions-mismatch`: phase 2's fuse call built
