@@ -1,0 +1,15 @@
+{
+  "_origin": "SHA-256 of the committed ONNX NER artifacts, computed with sha256sum at prototype acceptance. Any change to the model, wasm or tokenizer invalidates the verification suite.",
+  "wasm": {
+    "path": "cli/ner_engine.wasm",
+    "sha256": "c6feaa8803f7131bc897439f823482ca3e61953b58fd0f202a02fb8e808d2f24"
+  },
+  "model": {
+    "path": "crates/ner_engine/src/model.onnx",
+    "sha256": "8e4cf73205a63b2ad744f6780cbcdbe3219eb427706f096e7c2801fbf8102e2d"
+  },
+  "tokenizer": {
+    "path": "cli/ner-tokenizer.json",
+    "sha256": "d241a60d5e8f04cc1b2b3e9ef7a4921b27bf526d9f6050ab90f9267a1f9e5c66"
+  }
+}

@@ -255,6 +255,26 @@ Added harder unit tests for WordPiece continuation, per-span confidence,
 adjacent-B merging, and punctuation-only carving slivers. Full suite: 601 pass,
 0 fail; four typecheck targets clean.
 
+## Production-readiness verification suite (2026-11-21)
+
+Added `scripts/verify-onnx-ner.ts` + `scripts/onnx-ner-artifacts.json`. Requires
+`NER_VERIFY_DIR` (writable evidence directory) and `NER_HARNESS_URL` (real
+Worker for the harness); optionally `NER_FULLSTACK_URL` for the live Llama gate.
+All checks are real processes/files/workers - no mocks. Evidence JSON is written
+to `NER_VERIFY_DIR/onnx-ner-verify.json`.
+
+13 checks: artifact SHA-256s (wasm/model/tokenizer), unit+regression tests,
+four typecheck targets, adversarial harness, zero-known-defects gate, dev-route
+gating, prod-path isolation, live Llama gate, and prod-worker dry-run build.
+
+Result: 11 PASS, 2 blockers - `zero-known-defects` FAIL (3 known issues) and
+`fullstack-llama-gate` NOT-RUN (full stack OOMs with the 20 MB wasm). Overall
+`prodReady: false`, exit 1 - the correct verdict for the current prototype.
+
+Two harness defects were found and fixed during validation: a mistyped model
+hash in the manifest, and Bun's `spawn.exited` returning a number rather than
+an object with `exitCode`.
+
 ## Model search (second sweep) - no off-the-shelf model passes the gate
 
 Screened 171 `onnx-community` token-classification models plus targeted PII/NER
