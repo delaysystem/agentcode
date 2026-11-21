@@ -339,6 +339,34 @@ not translate to full-message latency in this environment because the 20 MB
 module is re-initialised repeatedly. Any future A/B must pin an isolate (or run
 prod-like with a proper warm-up and enough samples) before drawing conclusions.
 
+## Combined system scorecard (2026-11-21)
+
+Added `scripts/score-ner-system.ts` (needs `NER_SCAN_URL` + `NER_SCORE_OUT`).
+Builds 9 realistic envelopes (metadata keys + 6 masked-history repetitions +
+one raw new message), scans each through the real embedded engine with fresh
+text, and scores the **combined span set** (deterministic street/DOB nets +
+ONNX), because that is what the production pipeline assembles. Offsets are
+scoped per source text, so scoring combines by text+value, not by merging.
+
+Final result (stable across 3 runs):
+
+| strategy | chars scanned | recall | FP (9 cases) | type errors | p50 | p95 |
+|---|---:|---:|---:|---:|---:|---:|
+| full | 9,321 | 93.3% | 364 | 2 | 916 ms | 942 ms |
+| content-only | 6,747 | 93.3% | 355 | 1 | 762 ms | 768 ms |
+| **skip-masked-history** | **429** | **93.3%** | **37** | **1** | **84 ms** | **92 ms** |
+
+`skip-masked-history`: **~11x lower p50**, **~90% fewer false positives**,
+identical recall. The remaining missed entity (`1990-04-12`) is a stable model
+limitation on all strategies, not caused by compaction.
+
+Important nuance: the FP count for full/content-only is inflated by scanning
+masked history — the engine re-detects hex ids and `Example Street` as new
+entities (51 bogus spans per masked repetition). skip-masked-history removes
+that entire error class. This is the strongest argument for the strategy.
+
+Still not wired into `protect()` (offset re-grounding needs a careful change).
+
 ## skip-masked-history strategy (2026-11-21)
 
 Added `isAlreadyMasked()` and a fifth strategy `skip-masked-history` which
