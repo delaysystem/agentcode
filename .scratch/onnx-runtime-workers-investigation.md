@@ -339,6 +339,46 @@ not translate to full-message latency in this environment because the 20 MB
 module is re-initialised repeatedly. Any future A/B must pin an isolate (or run
 prod-like with a proper warm-up and enough samples) before drawing conclusions.
 
+## Model latency brainstorm (2026-11-21)
+
+Request audit (`scripts/audit-model-requests.ts`, real staging turn, after the
+key-corruption fix): infer request ~1,107 B (topics 290 B, sourcePolicies 242 B,
+datetime 233 B, utterance 114 B); synthesize ~1,291 B (sourcePolicies 418 B,
+datetime 233 B, instructions 215 B, utterance 114 B). Payloads are tiny, so
+context pruning of these fields saves little input-token cost - the 1-50 s
+latency is model-serving variance on the hosted provider, not prompt bytes.
+
+Ideas ranked by expected impact / risk:
+
+1. **Provider/model choice (high impact, low code risk).** Staging's default
+   `@cf/google/gemma-4-26b-a4b-it` showed 1-50 s stalls; production uses
+   `groq` gateway. Benchmark the same bundle on each allowed provider/model
+   and pin the fastest that keeps schema-valid outputs. Biggest lever by far.
+2. **Per-call timeout + fast failover (high, medium risk).** Cap each model call
+   (e.g. 5 s) and fall back to the configured ladder rung. The existing
+   fallback ladder already ranks providers; a stuck synthesize currently burns
+   50 s. Needs care to avoid double-charging/cancelling cleanly.
+3. **Hedge/duplicate calls (medium, cost risk).** Fire the same call to two
+   providers and take the first valid response; cancels the loser. Cuts tail
+   latency at the cost of duplicate inference. Only for the slow path.
+4. **Prompt/context compaction (low impact here).** `datetime` (233 B) is
+   repeated in each call but is authoritative and small; sourcePolicies
+   (242-418 B) are static per bundle and already minimal. Trimming them risks
+   correctness for <0.5 KB savings - not worth it at these sizes.
+5. **Reduce output tokens (medium, quality risk).** Constrain schema to emit
+   shorter replies / fewer topic candidates. Helps decode time, but may lower
+   intelligence - needs an A/B on reply quality.
+6. **Cache/reuse synthesis (medium, quality risk).** Deterministic echo path
+   (`composeEchoReply`) and template mode already short-circuit safely. A
+   semantic cache keyed on (utterance, facts, results, instructions) would need
+   strict validation and tenant scoping; wrong hits leak stale facts. Not done.
+7. **Fix fusion properly (medium, quality risk).** Make phase 2 and phase 5 use
+   identical instruction inputs so the substitution gate matches; then one call
+   instead of two. Currently always `instructions-mismatch` (see above).
+
+Deployed the key-corruption fix to both staging (be03fa27) and production
+(fae911fa); the request audit after the fix shows clean field names.
+
 ## Model-call reduction investigation (2026-11-21)
 
 Goal: cut the 2 model calls/turn (infer + synthesize) without lowering
