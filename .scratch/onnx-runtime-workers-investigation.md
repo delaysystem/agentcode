@@ -177,6 +177,39 @@ Practical speed path: fine-tune/distil a smaller architecture. `NeuroBERT-NER`
 recall is the problem to solve with fine-tuning, not its latency. This is the
 recommended base for a 5x-capable local NER.
 
+## Fine-tuning both models on the GPU (2026-11-21)
+
+Environment: GTX 1650 SUPER 4 GB, torch 2.6+cu124, transformers 4.57.6.
+Scripts added: `scripts/train-ner.py` (CoNLL-2003 Parquet + 991 synthetic PII
+rows from the tenant fixtures, 9-label BIO schema, subword-continuity labels)
+and `scripts/export-ner-onnx.py` (Optimum ONNX export + ORT dynamic int8).
+
+| | TinyBERT v3 | NeuroBERT v1 |
+|---|---:|---:|
+| CoNLL test F1 | 0.862 | 0.786 |
+| int8 ONNX | 14.5 MB | 9.6 MB |
+| init | 901 ms | 1,805 ms |
+| warm inference (13 tokens) | 121-247 ms | 50-88 ms |
+| combined recall (8-text corpus) | **100%** | **100%** |
+| extra spans/run | 0.625 | 0.75 |
+| fallback-needed of 8 | 1 | 0 |
+
+Three corrective changes made this possible:
+1. Targeted synthetic data (numbered streets, generic hotel/company ORGs,
+   explicit DOB formats) plus I- tagging on all continuation WordPieces.
+2. The gate now unions deterministic nets and the local rule/DOB layer before
+   computing recall - the same span set the deployed path uses.
+3. The engine returns per-token softmax confidence; spans below
+   `LOCAL_NER_MIN_CONFIDENCE` mark `needsModel` for the Llama fallback.
+
+Also fixed `mergeFastNerSpans` dropping punctuation-only carving slivers.
+
+Decision: keep the **NeuroBERT** fine-tune as the prototype model - it meets the
+5x latency target (median ~69 ms vs Llama 411 ms) at 100% combined recall with
+no fallback needed on the corpus. TinyBERT is more accurate on CoNLL but too
+slow (median ~149 ms). This remains a dev-only prototype; production still uses
+the deployed rule/gazetteer + Llama path.
+
 ## Model search (second sweep) - no off-the-shelf model passes the gate
 
 Screened 171 `onnx-community` token-classification models plus targeted PII/NER

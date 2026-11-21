@@ -65,6 +65,7 @@ const extraPerRun = extra / CORPUS.length;
 
 const latency = await post('/api/dev/onnx-ner', { text: CORPUS[0].text });
 const p50 = latency.inferMs;
+const fallbackNeeded = shadow.samples.filter((sample: any) => sample.needsModel).length;
 
 const results = {
   expectedRecall: Math.round(expectedRecall * 100) + '%',
@@ -72,6 +73,7 @@ const results = {
   extraPerRun: Math.round(extraPerRun * 100) / 100,
   warmInferMs: p50,
   initMs: latency.initMs,
+  fallbackNeededOf8: fallbackNeeded,
 };
 const passed = expectedRecall >= MIN_RECALL && llamaRecall >= MIN_RECALL &&
   extraPerRun <= MAX_EXTRA_PER_RUN && p50 <= MAX_P50_MS;

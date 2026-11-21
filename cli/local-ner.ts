@@ -39,6 +39,8 @@ export interface LocalNerSpan {
   type: string;
   start: number;
   end: number;
+  /** Softmax confidence of the weakest token; ONNX path only. */
+  confidence?: number;
 }
 
 export interface LocalNerResult {

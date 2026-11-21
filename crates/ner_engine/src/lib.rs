@@ -94,18 +94,29 @@ pub unsafe extern "C" fn ner_scan(json_ptr: *const u8, json_len: usize) -> *mut 
             .map_err(|e| format!("run: {}", e))?;
         let logits = outputs[0].to_plain_array_view::<f32>().map_err(|e| e.to_string())?;
         let mut labels = Vec::with_capacity(seq);
+        let mut scores = Vec::with_capacity(seq);
         for token in 0..seq {
             let row = logits.slice(tract_ndarray::s![0, token, ..]);
             let mut best = 0usize;
             let mut best_value = f32::NEG_INFINITY;
+            let mut max_exp = 0f32;
+            let mut total = 0f32;
             for (index, value) in row.iter().enumerate() {
                 if *value > best_value {
                     best_value = *value;
                     best = index;
                 }
+                let exponential = value.exp();
+                if exponential > max_exp { max_exp = exponential; }
+                total += exponential;
             }
             labels.push(best);
+            // Softmax confidence of the winning label, used by the host to
+            // decide whether a span needs the model fallback.
+            scores.push(max_exp / total);
         }
-        Ok(format!("{{\"labels\":{}}}", serde_json::to_string(&labels).map_err(|e| e.to_string())?))
+        Ok(format!("{{\"labels\":{},\"scores\":{}}}",
+            serde_json::to_string(&labels).map_err(|e| e.to_string())?,
+            serde_json::to_string(&scores).map_err(|e| e.to_string())?))
     })())
 }

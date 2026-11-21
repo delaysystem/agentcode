@@ -12,6 +12,7 @@
 import nerWasm from './ner_engine.wasm';
 import tokenizerData from './ner-tokenizer.json';
 import type { LocalNerSpan } from './local-ner.ts';
+import { LOCAL_NER_MIN_CONFIDENCE } from './local-ner-config.ts';
 
 /** CoNLL-03 BIO label groups: 0 O, 1-2 PER, 3-4 ORG, 5-6 LOC, 7-8 MISC. */
 const LABEL_NONE = 0;
@@ -132,12 +133,22 @@ function getEngine(): Engine {
   return engine;
 }
 
+export interface OnnxNerResult {
+  spans: LocalNerSpan[];
+  initMs: number;
+  labels: number[];
+  scores: number[];
+  /** True when any span is too uncertain to use without the model fallback. */
+  needsModel: boolean;
+}
+
 /** Run the ONNX NER and return grounded PERSON/ORG/ADDRESS spans. */
-export function onnxNer(text: string): { spans: LocalNerSpan[]; initMs: number; labels: number[] } {
-  if (!text) return { spans: [], initMs, labels: [] };
+export function onnxNer(text: string): OnnxNerResult {
+  const empty = { spans: [], initMs, labels: [], scores: [], needsModel: false };
+  if (!text) return empty;
   const active = getEngine();
   const tokens = tokenizeForNer(text);
-  if (!tokens.length) return { spans: [], initMs, labels: [] };
+  if (!tokens.length) return empty;
   const ids = [CLS_ID, ...tokens.map((token) => token.id), SEP_ID];
   const request = JSON.stringify({ input_ids: ids, attention_mask: ids.map(() => 1) });
   const bytes = new TextEncoder().encode(request);
@@ -145,36 +156,51 @@ export function onnxNer(text: string): { spans: LocalNerSpan[]; initMs: number; 
   new Uint8Array(active.memory.buffer, ptr, bytes.length).set(bytes);
   const resultPtr = active.ner_scan(ptr, bytes.length);
   active.ner_free(ptr, bytes.length);
-  const parsed = JSON.parse(readString(active, resultPtr)) as { labels?: number[]; error?: string };
+  const parsed = JSON.parse(readString(active, resultPtr)) as
+    { labels?: number[]; scores?: number[]; error?: string };
   if (!parsed.labels) throw new Error(`ONNX_NER_FAILED: ${parsed.error ?? 'unknown'}`);
-
-  return { spans: decodeNerLabels(text, tokens, parsed.labels), initMs, labels: parsed.labels };
+  const scores = parsed.scores ?? [];
+  const spans = decodeNerLabels(text, tokens, parsed.labels, scores);
+  return {
+    spans, initMs, labels: parsed.labels, scores,
+    needsModel: spans.some((span) => (span.confidence ?? 1) < LOCAL_NER_MIN_CONFIDENCE),
+  };
 }
 
 /** Group CoNLL BIO labels into verbatim, offset-accurate entity spans. */
-export function decodeNerLabels(text: string, tokens: Token[], labels: number[]): LocalNerSpan[] {
+export function decodeNerLabels(
+  text: string, tokens: Token[], labels: number[], scores: readonly number[] = [],
+): LocalNerSpan[] {
   const spans: LocalNerSpan[] = [];
-  let open: { type: string; start: number; end: number } | null = null;
+  let open: { type: string; start: number; end: number; score: number } | null = null;
+  const emit = () => {
+    if (!open) return;
+    spans.push({ text: text.slice(open.start, open.end), type: open.type,
+      start: open.start, end: open.end, confidence: open.score });
+    open = null;
+  };
   for (let i = 0; i < tokens.length; i++) {
     const label = labels[i + 1] ?? LABEL_NONE; // token 0 is [CLS]
+    const confidence = scores[i + 1] ?? 1;
     const group = LABEL_GROUPS.find((candidate) => label >= candidate.start && label < candidate.start + 2);
     const type = group?.type ?? null;
     const isStart = LABEL_GROUPS.some((candidate) => label === candidate.start);
     if (type && (!open || open.type !== type)) {
-      if (open) spans.push({ text: text.slice(open.start, open.end), type: open.type, start: open.start, end: open.end });
-      open = { type, start: tokens[i].start, end: tokens[i].end };
+      emit();
+      open = { type, start: tokens[i].start, end: tokens[i].end, score: confidence };
     } else if (type && isStart && open) {
       // Some quantized checkpoints emit B- for every subword; adjacent
       // same-type starts are one entity, not several.
       open.end = tokens[i].end;
+      open.score = Math.min(open.score, confidence);
     } else if (open && type === open.type) {
       open.end = tokens[i].end;
+      open.score = Math.min(open.score, confidence);
     } else if (open && !type) {
-      spans.push({ text: text.slice(open.start, open.end), type: open.type, start: open.start, end: open.end });
-      open = null;
+      emit();
     }
   }
-  if (open) spans.push({ text: text.slice(open.start, open.end), type: open.type, start: open.start, end: open.end });
+  emit();
   return spans;
 }
 

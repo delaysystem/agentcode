@@ -1,4 +1,4 @@
-import { defaultIntegrations, fastDobNet, fastNerModel, fastNerOutputTruncated, fastNerRawString, fastStreetNet, integrationSettings, isJunkFastNerEntity, parseFastNerEntities, TRUST_FAST_NER_MAX_TOKENS, TRUST_FAST_NER_PROMPT } from '../cli/integrations.ts';
+import { defaultIntegrations, fastDobNet, fastNerModel, fastNerOutputTruncated, fastNerRawString, fastStreetNet, integrationSettings, isJunkFastNerEntity, mergeFastNerSpans, parseFastNerEntities, TRUST_FAST_NER_MAX_TOKENS, TRUST_FAST_NER_PROMPT } from '../cli/integrations.ts';
 import { compareNerSpans, localSemanticNer } from '../cli/local-ner.ts';
 import { groundFastNerEntities } from '../cli/ner-span-cache.ts';
 import { normalizeOrgId, parseSfAuthSelector, sfSnapshotSource, signedAuthBinding, type SfAuthBinding, type SfAgentSummary } from '../cli/sf-auth.ts';
@@ -357,15 +357,24 @@ export default {
       if(path==='/api/dev/onnx-ner' && request.method==='POST') {
         assert((env as any).NER_BENCH==='1','NOT_FOUND');
         const { onnxNer, onnxNerInitMs, tokenizeForNer }=await import('../cli/onnx-ner.ts');
+        const { localSemanticNer }=await import('../cli/local-ner.ts');
         const input=await body(request);
         const started=Date.now();
+        // The deployed path always unions the deterministic nets with the
+        // semantic layer; the gate must measure that combined span set.
+        const combined=(text:string,r:{spans:{text:string;type:string;start:number;end:number}[]})=>{
+          const nets=[...fastStreetNet(text),...fastDobNet(text)];
+          // The deployed path also unions the local rule/DOB layer.
+          const local=localSemanticNer(text,nets).spans;
+          return mergeFastNerSpans([...nets,...local],r.spans,text);
+        };
         if(Array.isArray(input.texts)) {
-          const samples=input.texts.map((text:string)=>{const r=onnxNer(text);return {text,spans:r.spans,...(input.labels?{labels:r.labels}:{})};});
+          const samples=input.texts.map((text:string)=>{const r=onnxNer(text);return {text,spans:combined(text,r),needsModel:r.needsModel,...(input.labels?{labels:r.labels,scores:r.scores}:{})};});
           return json({initMs:onnxNerInitMs(),inferMs:Date.now()-started,samples});
         }
         const text=typeof input.text==='string'?input.text:'My name is Alice Johnson and I work at Acme Corp in Seattle.';
         const result=onnxNer(text);
-        return json({initMs:onnxNerInitMs(),inferMs:Date.now()-started,spans:result.spans,...(input.labels?{labels:result.labels,tokens:tokenizeForNer(text).map(t=>text.slice(t.start,t.end))}:{})});
+        return json({initMs:onnxNerInitMs(),inferMs:Date.now()-started,spans:combined(text,result),...(input.labels?{labels:result.labels,onnxSpans:result.spans,tokens:tokenizeForNer(text).map(t=>text.slice(t.start,t.end))}:{})});
       }
       // Dev-only ONNX-vs-Llama comparison. Returns counts only, never text.
       if(path==='/api/dev/onnx-shadow' && request.method==='POST') {
@@ -376,7 +385,9 @@ export default {
         assert(Array.isArray(input.texts)&&input.texts.length>0&&input.texts.length<=40,'NER_BENCH_TEXTS_REQUIRED');
         const samples:any[]=[];
         for(const text of input.texts as string[]){
-          const local=onnxNer(text).spans;
+          const onnx=onnxNer(text);
+          const nets=[...fastStreetNet(text),...fastDobNet(text)];
+          const local=mergeFastNerSpans(nets,onnx.spans,text);
           const raw=await (env.AI as any).run(fastNerModel(env),{messages:[{role:'system',content:TRUST_FAST_NER_PROMPT},{role:'user',content:text}],temperature:0,max_tokens:TRUST_FAST_NER_MAX_TOKENS},{gateway:{id:env.CLOUDFLARE_AI_GATEWAY_ID??'default',skipCache:true}});
           const entities=fastNerOutputTruncated(raw)?[]:parseFastNerEntities(raw);
           const model=groundFastNerEntities(entities,text);

@@ -106,6 +106,11 @@ export const LOCAL_NER_SEGMENT_CONTEXT_CHARS = 64;
  * buys no measurable speedup and only risks losing entities outside windows. */
 export const LOCAL_NER_SEGMENT_MAX_RATIO = 0.7;
 
+/** Minimum softmax confidence for an ONNX NER span to be used without the
+ * model fallback. Origin: 0.5 is the point below which the winning label is
+ * less likely than all alternatives combined (coin-flip reliability). */
+export const LOCAL_NER_MIN_CONFIDENCE = 0.5;
+
 /** Any uppercase letter means the chunk has the casing signal the local net
  * needs. A chunk with no uppercase at all cannot be scanned for proper nouns:
  * names are indistinguishable from ordinary words without a model. Fail

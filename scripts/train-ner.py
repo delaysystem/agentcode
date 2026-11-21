@@ -45,7 +45,26 @@ TEMPLATES = (
     "{person} was born on {dob} and lives in {city}.",
     "The customer {person} with date of birth {dob} called today.",
     "Hello, my name is {person}. I am in {city}.",
+    "Send the package to {street}, {city}.",
+    "The {org} in {city} is hiring {person}.",
+    "{person} works at {org} near {street}.",
+    "Please forward the invoice to {org}, {street}, {city}.",
+    "DOB: {dob}. Customer {person} lives at {street}, {city}.",
+    "Meet {person} at the {org} on {street} in {city}.",
 )
+# Generic vocabulary for synthetic entity shapes. Origin: standard US street
+# suffixes and generic company-name descriptors used in PII benchmarks; never
+# sourced from a tenant or hardcoded to a specific org.
+STREET_SUFFIXES = ("Street", "St", "Avenue", "Ave", "Road", "Rd", "Drive", "Dr",
+                   "Way", "Boulevard", "Blvd", "Lane", "Ln", "Court", "Ct",
+                   "Circle", "Cir", "Place", "Pl", "Trail", "Parkway", "Pkwy")
+ORG_DESCRIPTORS = ("Grand", "Acme", "North", "South", "East", "West", "Central",
+                   "Royal", "Union", "National", "First", "Prime", "Metro")
+ORG_SUFFIXES = ("Hotel", "Corp", "Inc", "LLC", "Ltd", "Company", "Group",
+                "Systems", "Solutions", "Bank", "Clinic")
+# Birth-date generation bounds. Origin: adult customer records; keeps the
+# synthetic DOB distribution realistic without copying any real record.
+DOB_YEAR_MIN, DOB_YEAR_MAX = 1950, 2000
 
 
 def tags_for(words, labels):
@@ -53,22 +72,33 @@ def tags_for(words, labels):
 
 
 def load_pii_rows(limit):
+    """Derive names/cities from fixtures; vary street/org/DOB shapes so the
+    model sees the boundary forms it misses in production."""
     records = json.loads(FIXTURES.read_text()).get("records", [])
     rows = []
+    rng = random.Random(SEED)
     for record in records[:limit]:
         first, last = record.get("FirstName"), record.get("LastName")
-        street, city = record.get("MailingStreet"), record.get("MailingCity")
-        if not all([first, last, street, city]):
+        raw_street, city = record.get("MailingStreet"), record.get("MailingCity")
+        if not all([first, last, raw_street, city]):
             continue
-        dob = record.get("Birthdate") or record.get("Birth_Date__c") or "1990-04-12"
-        rows.append({"person": f"{first} {last}", "street": street, "city": city, "dob": dob})
+        street_name = " ".join(str(raw_street).split()[1:]) or str(raw_street)
+        number = rng.randint(1, 9999)
+        street = f"{number} {street_name} {rng.choice(STREET_SUFFIXES)}"
+        org = f"{rng.choice(ORG_DESCRIPTORS)} {rng.choice(ORG_SUFFIXES)}"
+        year = rng.randint(DOB_YEAR_MIN, DOB_YEAR_MAX)
+        month, day = rng.randint(1, 12), rng.randint(1, 28)
+        dob = f"{year:04d}-{month:02d}-{day:02d}"
+        rows.append({"person": f"{first} {last}", "street": street,
+                     "city": city, "org": org, "dob": dob})
     return rows
 
 
 def synthetic_rows(rows):
     rng = random.Random(SEED)
     out = []
-    fields = (("street", "ADDRESS"), ("person", "PERSON"), ("city", "ADDRESS"), ("dob", "DOB"))
+    fields = (("street", "ADDRESS"), ("person", "PERSON"), ("org", "ORGANIZATION"),
+              ("city", "ADDRESS"), ("dob", "DOB"))
     for row in rows:
         template = rng.choice(TEMPLATES)
         words = template.format(**row).split()
@@ -127,6 +157,12 @@ def build_dataset(limit):
 
 def tokenize_and_align(batch, tokenizer):
     tokenized = tokenizer(batch["tokens"], is_split_into_words=True, truncation=True, max_length=MAX_LENGTH)
+    # Continuation WordPieces of an entity keep an I- tag. Without this the
+    # model truncates multi-subword names ("Ac" labelled, "me" ignored).
+    continuation = {LABEL2ID[f"B-{entity}"]: LABEL2ID[f"I-{entity}"] for entity in
+                    ("PERSON", "ORGANIZATION", "ADDRESS", "DOB")}
+    continuation.update({LABEL2ID[f"I-{entity}"]: LABEL2ID[f"I-{entity}"] for entity in
+                         ("PERSON", "ORGANIZATION", "ADDRESS", "DOB")})
     aligned = []
     for index, labels in enumerate(batch["ner_tags"]):
         word_ids = tokenized.word_ids(batch_index=index)
@@ -138,7 +174,7 @@ def tokenize_and_align(batch, tokenizer):
             elif word_id != previous:
                 current.append(labels[word_id])
             else:
-                current.append(-100)
+                current.append(continuation.get(labels[word_id], -100))
             previous = word_id
         aligned.append(current)
     tokenized["labels"] = aligned

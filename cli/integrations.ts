@@ -360,9 +360,10 @@ export function mergeFastNerSpans(deterministic:Span[],semantic:Span[],text:stri
       if(!pieces.length)break;
     }
     for(const piece of pieces){
-      // Carving can leave bare numeric slivers (e.g. "10" beside a phone
-      // match); they carry no entity identity, so drop them like grounding does.
-      if(/^\d{1,3}$/.test(text.slice(piece.start,piece.end)))continue;
+      // Carving can leave bare numeric or punctuation-only slivers beside an
+      // exact net match; they carry no entity identity, so drop them.
+      const fragment=text.slice(piece.start,piece.end);
+      if(/^\d{1,3}$/.test(fragment)||!/[\p{L}\p{N}]/u.test(fragment))continue;
       carved.push({...span,start:piece.start,end:piece.end,text:text.slice(piece.start,piece.end)});
     }
   }
