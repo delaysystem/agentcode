@@ -339,6 +339,35 @@ not translate to full-message latency in this environment because the 20 MB
 module is re-initialised repeatedly. Any future A/B must pin an isolate (or run
 prod-like with a proper warm-up and enough samples) before drawing conclusions.
 
+## Fusion fixed (2026-11-21)
+
+Root cause of the permanent `instructions-mismatch`: phase 2's fuse call built
+`fuseInstructions` from `nativeAgent.bundleInstructions ?? topic.instructions`,
+but phase 5 passes `nativeFrame.fragments` — which starts with the *prepared*
+frame's before-step fragments and then the target agent's bundleInstructions.
+Different sources, so the gate never matched and synthesis always ran.
+
+Fix (`cli/runtime.ts`):
+- Fuse instructions now snapshot `nativeFrame.fragments` (already prepared at
+  line 1522) plus the target agent's `bundleInstructions` — the exact prefix
+  phase 5 will use.
+- `fuseContextReason` / `fuseMatchesContext` accept phase-5 fragments that
+  *extend* this prefix (dynamic `text` steps), and still reject any different
+  prefix. The same reply validators (grounding/coverage/labels/synthetic-leak)
+  gate the draft, so intelligence is not lowered.
+- Added unit tests for prefix acceptance and rejection.
+
+Hosted staging A/B (`scripts/measure-fusion-ab.ts`, multiple runs):
+- Fused turns make **one** model call (`fuse`) instead of two (`infer` +
+  `synthesize`) — verified deterministically from phase callRecords.
+- "Fused reply substituted" appears on the substituted turns.
+- Wall-time improvements are **inconsistent** (-99% to +56%) because hosted
+  model serving variance (1-50 s) dominates; do not claim a wall speedup.
+- Safest interpretation: reduces model call count (cost) without lowering
+  quality gates; latency benefit depends on the provider.
+
+Staging deployed with the fix (4a8e74df). Production not flipped to fuse.
+
 ## Model latency brainstorm (2026-11-21)
 
 Request audit (`scripts/audit-model-requests.ts`, real staging turn, after the

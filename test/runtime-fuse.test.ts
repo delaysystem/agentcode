@@ -91,6 +91,18 @@ test('action-needed assessment falls back to the legacy call', async () => {
   expect(provider.seen[0].operation).toBe('synthesize');
 });
 
+test('fuse accepts phase-5 fragments that extend the fused instruction prefix', () => {
+  const fused = { ...fusedBase(), instructions: ['Be nice.'] };
+  const input = { ...synthInput(), instructions: ['Be nice.', 'dynamic: Alice'] };
+  expect(fuseMatchesContext(input, [], fused)).toBe(true);
+});
+
+test('fuse rejects a different instruction prefix', () => {
+  const fused = { ...fusedBase(), instructions: ['Be nice.'] };
+  const input = { ...synthInput(), instructions: ['Be evil.', 'dynamic: Alice'] };
+  expect(fuseMatchesContext(input, [], fused)).toBe(false);
+});
+
 test('context mismatch falls back to the legacy call', async () => {
   const provider = scriptedProvider({ reply: 'legacy reply' });
   const runtime = runtimeFor(provider);

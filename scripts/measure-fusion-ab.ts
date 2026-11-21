@@ -69,6 +69,12 @@ async function measure(fuse: boolean) {
     for (const [model, info] of Object.entries(turn.turn?.aiUsage?.byModel ?? {})) {
       calls.set(model, (calls.get(model) ?? 0) + (info as any).calls);
     }
+    if (process.env.MEASURE_DEBUG === '1') {
+      const records = [...(turn.turn?.phases?.phase2_joint_inference?.callRecords ?? []),
+        ...(turn.turn?.phases?.phase5_execution_synthesis?.callRecords ?? [])];
+      console.error('CALL_RECORDS', JSON.stringify(records.map((r: any) => ({
+        op: r.operation, status: r.status, error: r.errorCode, ms: r.durationMs }))));
+    }
   }
   const p50 = walls.slice().sort((a, b) => a - b)[Math.floor((walls.length - 1) * 0.5)];
   return { fuse, wallP50Ms: p50, allWallMs: walls, modelCalls: Object.fromEntries(calls),

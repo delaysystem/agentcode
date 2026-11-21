@@ -56,7 +56,13 @@ export function fuseContextReason(input:any,requirements:unknown[],fused:any):st
   if(!Array.isArray(requirements)||requirements.length)return 'verbatim-requirements';
   if(hash(input.history??[])!==hash(fused.history))return 'history-mismatch';
   if(hash(input.facts??{})!==hash(fused.facts))return 'facts-mismatch';
-  if(hash(input.instructions??[])!==hash(fused.instructions))return 'instructions-mismatch';
+  // The fused call saw the instruction prefix available before phase 5's
+  // dynamic `text` steps render additional fragments. Accept a prefix match:
+  // the draft was authored against those exact instructions, and phase 5's
+  // same validators (grounding/coverage/labels/synthetic-leak) still gate it.
+  const actual=input.instructions??[],expected=fused.instructions??[];
+  if(!Array.isArray(actual)||!Array.isArray(expected)||actual.length<expected.length)return 'instructions-mismatch';
+  if(expected.some((value:unknown,index:number)=>hash(value)!==hash(actual[index])))return 'instructions-mismatch';
   return 'match';
 }
 export function fuseMatchesContext(input:any,requirements:unknown[],fused:{assessment:{needsAction:boolean};utterance:string;history:any;facts:any;instructions:any}):boolean {
@@ -1557,10 +1563,15 @@ export class Runtime {
       try {
         if(fuseEligible) {
           const fuseFacts=Object.fromEntries(fuseTopic!.visible.filter(name=>this.bundle.policy.variables[name]?.tier>0).map(name=>[name,{value:s.variables[name],source:s.provenance[name]}]));
-          const fuseInstructions=clone(this.nativeAgent(s)?.bundleInstructions??fuseTopic!.instructions??[]);
+          // Phase 5 passes `nativeFrame.fragments` to synthesis. That frame is
+          // already prepared here (before-steps + transitions ran at line 1522),
+          // and phase 5 starts by pushing the target agent's bundleInstructions
+          // onto the same array. Build the fused reply against exactly those
+          // instructions so `fuseMatchesContext` can actually match.
+          const fuseInstructions=clone([...nativeFrame.fragments, ...(this.nativeAgent(s)?.bundleInstructions??[])]);
           const fused=await this.call('fuse',{...input,pendingIntents:s.pendingIntents,pendingIntentOpener:s.pendingIntents[0]??null,fuseReply:{instructions:fuseInstructions,facts:fuseFacts}},s.turn,0);
           inference=fused.inference;
-          s.working.fused={assessment:fused.assessment,reply:fused.reply,utterance:message.text,history:clone(s.history),facts:clone(fuseFacts),instructions:clone(fuseInstructions)};
+          s.working.fused={assessment:fused.assessment,reply:fused.reply,utterance:message.text,history:clone(s.history),facts:clone(fuseFacts),instructions:fuseInstructions};
         } else {
           inference=await this.call('infer',{...input,pendingIntents:s.pendingIntents,pendingIntentOpener:s.pendingIntents[0]??null},s.turn,0);
         }
