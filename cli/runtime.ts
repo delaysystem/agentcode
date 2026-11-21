@@ -47,14 +47,20 @@ const inferValid=ajv.compile(inferenceSchema),synthesisValid=ajv.compile(synthes
  * no action results (the fused call never saw any), and no verbatim
  * requirements (those need the full legacy path with its repair fallback).
  */
+export function fuseContextReason(input:any,requirements:unknown[],fused:any):string {
+  if(!fused)return 'no-fused';
+  if(typeof fused.assessment?.needsAction!=='boolean')return 'no-assessment';
+  if(fused.assessment.needsAction)return 'action-needed';
+  if(input?.utterance!==fused.utterance)return 'utterance-mismatch';
+  if(!Array.isArray(input?.results)||input.results.length)return 'results-present';
+  if(!Array.isArray(requirements)||requirements.length)return 'verbatim-requirements';
+  if(hash(input.history??[])!==hash(fused.history))return 'history-mismatch';
+  if(hash(input.facts??{})!==hash(fused.facts))return 'facts-mismatch';
+  if(hash(input.instructions??[])!==hash(fused.instructions))return 'instructions-mismatch';
+  return 'match';
+}
 export function fuseMatchesContext(input:any,requirements:unknown[],fused:{assessment:{needsAction:boolean};utterance:string;history:any;facts:any;instructions:any}):boolean {
-  return !!fused && typeof fused.assessment?.needsAction==='boolean' && fused.assessment.needsAction===false
-    && input?.utterance===fused.utterance
-    && Array.isArray(input?.results) && input.results.length===0
-    && Array.isArray(requirements) && requirements.length===0
-    && hash(input.history??[])===hash(fused.history)
-    && hash(input.facts??{})===hash(fused.facts)
-    && hash(input.instructions??[])===hash(fused.instructions);
+  return fuseContextReason(input,requirements,fused)==='match';
 }
 export const phases=['phase1_intercept','phase2_joint_inference','phase3_state_transition','phase4_action_gating','phase5_execution_synthesis'];
 // Proof-less success claims are errors: a reply claiming a completed lookup
@@ -1040,7 +1046,12 @@ export class Runtime {
         // without guarding anything the visitor sees. Its content re-enters the
         // synthesize input, which is input-guarded, and the reply itself is
         // output-guarded below under its own lane settings.
-        const internalDecision=operation==='infer';
+        // `fuse` is a structured internal decision like `infer`: its JSON keys
+        // are schema field names (topicCandidates, selfScore), not visitor text.
+        // Running output PII protection over it substitutes those keys (e.g.
+        // topicCandidates -> topicCanOrganization <hex>), causing
+        // REASONING_SCHEMA_INVALID and two wasted model retries per call.
+        const internalDecision=operation==='infer'||operation==='fuse'||operation==='plan';
         if(!internalDecision && this.integrations && this.activeState){const [,guarded]=await Promise.all([this.integrations.moderate(this.activeState,JSON.stringify(raw),'output'),this.integrations.protect(this.activeState,raw,'output')]);response=guarded;}else response=raw;
         const value=this.integrations && this.activeState?this.integrations.restore(this.activeState,response):response;
         assert(Date.now()-this.started<this.timeLimit,'TURN_TIME_BUDGET_EXHAUSTED');
@@ -1121,7 +1132,7 @@ export class Runtime {
           await this.trace.run('fuse','Fuse fallback',{reason:'fused-reply-rejected:'+(e as Error).message},()=>({substituted:false}));
         }
       } else {
-        await this.trace.run('fuse','Fuse fallback',{reason:fused.assessment?.needsAction===true?'action-needed':'context-mismatch'},()=>({substituted:false}));
+        await this.trace.run('fuse','Fuse fallback',{reason:fuseContextReason(input,requirements,fused)},()=>({substituted:false}));
       }
     }
     try {

@@ -339,6 +339,41 @@ not translate to full-message latency in this environment because the 20 MB
 module is re-initialised repeatedly. Any future A/B must pin an isolate (or run
 prod-like with a proper warm-up and enough samples) before drawing conclusions.
 
+## Model-call reduction investigation (2026-11-21)
+
+Goal: cut the 2 model calls/turn (infer + synthesize) without lowering
+intelligence. Investigated the existing `fuseInference` path
+(`cli/runtime.ts:1539-1555`, `1108-1126`): one `fuse` call returns inference +
+a drafted reply; phase 5 substitutes the draft only when context matches,
+running the same validators as the legacy synthesize path.
+
+Two real bugs found and fixed:
+1. **Structured-output key corruption**: `modelCall` ran output PII protection
+   over `fuse` responses (because `internalDecision` only covered `infer`),
+   substituting JSON *keys* — `topicCandidates` -> `topicCanOrganization <hex>`,
+   `selfScore` -> `selfOrganization <hex>` — causing `REASONING_SCHEMA_INVALID`
+   and two wasted 5-10 s retries per fuse call. Fixed by treating `fuse` and
+   `plan` as internal decisions like `infer` (`cli/runtime.ts:1041`). Verified:
+   fuse schema failures gone after redeploy.
+2. Added `fuseContextReason()` so fallback reasons are diagnosable in the trace.
+
+Measured fused vs baseline on hosted staging (3 runs each) after the fix:
+- Fused was still **1.7x-4.1x SLOWER** (wall p50 7.7-16.3 s vs 2.1-6.8 s).
+- Trace showed the draft is always rejected with `instructions-mismatch`.
+- Root cause: the fuse call captures `fuseInstructions` from the topic/native
+  agent at phase 2, while phase 5 passes `frame.fragments` — different values.
+  The `fuseMatchesContext` gate is intentional and unit-tested
+  (`test/runtime-fuse.test.ts:35`); weakening it would risk reply quality.
+- Conclusion: fusion cannot be safely enabled without a deeper refactor making
+  phase 2 and phase 5 consume identical instruction inputs. Not done here.
+
+Safe existing alternatives (deterministic, no quality loss): `composeEchoReply`
+short-circuits synthesis when results can be echoed verbatim and pass grounding/
+coverage validators (`cli/runtime.ts:614`); template-mode agents skip synthesis
+entirely (`cli/runtime.ts:1520`). These fire only in their narrow conditions.
+
+Normal path after the key-corruption fix: wall p50 1,985/2,282 ms, NER 36-59 ms.
+
 ## Turn latency breakdown (hosted staging, 2026-11-21)
 
 `scripts/breakdown-turn-latency.ts` drives a real turn and prints trace phase
