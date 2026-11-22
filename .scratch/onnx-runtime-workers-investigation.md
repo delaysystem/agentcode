@@ -339,6 +339,38 @@ not translate to full-message latency in this environment because the 20 MB
 module is re-initialised repeatedly. Any future A/B must pin an isolate (or run
 prod-like with a proper warm-up and enough samples) before drawing conclusions.
 
+## "agent notification delivered" — diagnosis (2026-11-21)
+
+Measured 1.2–7 s p50 in real runs. This phase is **E2E test scaffolding**
+(`tubot-sf-app/e2e/scaffolding/verify.ts:437`), not product code. It polls
+`ConvMessageSendRequest` via `sfRows` every 4 s until `RequestStatus=Completed`,
+then extracts the text.
+
+Product path: agentcode returns reply → `tubot-sf-proxy` calls `broker.echo()`
+(`tubot-sf-proxy/src/index.ts:1152`) → auto-launched flow
+`Tubot_Proxy_Send_Notification` → Salesforce standard action
+`sendConversationMessages` (`flows/Tubot_Proxy_Send_Notification.flow-meta.xml`)
+→ returns a `requestId`. The timer starts *after* submit and ends when the poll
+sees completion, so it measures only Salesforce Messaging API async processing
+plus poll granularity — not agent reasoning.
+
+What actually consumes the 1–7 s:
+- **Salesforce platform `sendConversationMessages` async processing** — controlled
+  by Salesforce, not our code. The flow uses `isEnforceMessagingChannelConsent=true`
+  and a consent check; disabling that to shave time would be a security regression.
+- **4 s poll cadence** — adds up to ~4 s of measurement granularity. Reducing it
+  would make the *measured* number smaller but would NOT make the notification
+  arrive faster for users, and multiplies SF API calls against the 24h budget
+  (the code comment flags this explicitly).
+
+Conclusion: there is no safe product change that makes this phase meaningfully
+faster — the time is Salesforce platform work plus a test-only poll artifact.
+Possible (optional, clearly-labelled) actions:
+1. Adaptive poll (250 ms→2 s backoff) to tighten E2E measurement accuracy only.
+2. Ask Salesforce whether `sendConversationMessages` can be tuned for this use case.
+No change made; would be a cheap fix to claim the 4 s cadence reduction is a
+delivery speedup.
+
 ## E2E message latency phase breakdown (2026-11-21)
 
 `scripts/breakdown-e2e-latency.ts` normalizes the fragmented stage timing
