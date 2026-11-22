@@ -402,78 +402,39 @@ export class LadderReasoningProvider implements ReasoningProvider {
     return preferred.find((d) => d !== this.primary) ?? other.find((d) => d !== this.primary) ?? null;
   }
 
-  /** Delayed cross-provider hedge. Both calls are raw; every runtime validator
-   * (schema, grounding, coverage, PII) still runs on the winner, so this cuts
-   * provider tail latency without lowering reply quality. A failed hedge is
-   * ignored; a failed primary can still be rescued by an in-flight hedge. */
-  private async hedgedCall(
-    operation: ModelOperation, input: any, turn: number, round: number,
-    secondary: ReasoningProvider, deadline: () => number, trace: LadderAttempt[],
-  ): Promise<any> {
-    const started = Date.now();
+  /** Race one primary call against a delayed second provider. Returns the raw
+   * winner AND the provider that produced it, so the caller's existing rung
+   * bookkeeping (and, on primary failure, the normal L1/L2 fallback) stays
+   * intact. A hedge failure is non-fatal; a primary failure still rejects so
+   * the caller's catch can advance to the next rung. All reply validators run
+   * later in the runtime on the raw winning response - no quality is traded. */
+  private async hedgeRace(
+    primaryCall: () => Promise<any>, primary: ReasoningProvider,
+    secondary: ReasoningProvider, operation: ModelOperation,
+    input: any, turn: number, round: number,
+  ): Promise<{ value: any; winner: ReasoningProvider }> {
     let hedgeTimer: ReturnType<typeof setTimeout> | undefined;
-    let tailTimer: ReturnType<typeof setTimeout> | undefined;
-    let hedgeStarted = false;
-    const primaryPromise = this.primary.call(operation, input, turn, round)
-      .then((value) => ({ value, lane: 'primary' as const, provider: this.primary }));
-    const hedgePromise = new Promise<{ value: any; lane: 'hedge'; provider: ReasoningProvider } | null>((resolve) => {
+    const primaryPromise = primaryCall().then((value) => ({ value, winner: primary }));
+    const hedgePromise = new Promise<{ value: any; winner: ReasoningProvider } | null>((resolve) => {
       hedgeTimer = setTimeout(() => {
-        hedgeStarted = true;
         secondary.call(operation, input, turn, round).then(
-          (value) => resolve({ value, lane: 'hedge', provider: secondary }),
-          () => resolve(null), // hedge failure is non-fatal: primary is untouched
+          (value) => resolve({ value, winner: secondary }),
+          () => resolve(null), // a failed hedge never fails the turn
         );
       }, this.config.hedge.delayMs);
     });
-    // A hedge that fails resolves null; map it to a never-settling promise so
-    // it cannot win the race. Timers are cleared in finally on the fast path.
+    // A hedge that fails resolves null; map it to a never-settling promise so it
+    // cannot win the race. The timer is cleared in finally on the fast path.
     const hedgeWinner = hedgePromise.then((h) => h ?? new Promise<never>(() => {}));
-    const tail = new Promise<never>((_, reject) => {
-      tailTimer = setTimeout(() => reject(new Error('PRIMARY_TAIL_TIMEOUT')),
-        Math.max(0, Math.min(deadline() - Date.now(), this.config.primaryTailMs)));
-    });
     try {
-      let winner: { value: any; lane: 'primary' | 'hedge'; provider: ReasoningProvider };
-      try {
-        winner = await Promise.race([primaryPromise, hedgeWinner, tail]);
-      } catch (error) {
-        // Primary failed before the hedge started: give an in-flight hedge the
-        // remaining budget as a last resort, else rethrow the primary error.
-        if (!hedgeStarted) throw error;
-        const rescued = await Promise.race([hedgeWinner, tail]).catch(() => null);
-        if (!rescued) throw error;
-        winner = rescued;
-      }
-      this.lastRung = { provider: winner.provider.provider, model: winner.provider.model };
-      this.lastUsage = winner.provider.lastUsage ?? null;
-      this.lastExchange = winner.provider.lastExchange ?? null;
-      this.recordLadder(operation, winner.provider, true, winner.provider.lastUsage);
-      trace.push({
-        rung: winner.lane === 'primary' ? 'primary' : (this.config.hedge.lane === 'l1' ? 'L1' : 'L2'),
-        provider: winner.provider.provider, model: winner.provider.model,
-        ok: true, tries: 1, durationMs: Date.now() - started,
-        ...(this.usageOf(winner.provider.lastUsage)),
-      });
-      if (winner.lane === 'primary') ladderMetrics.primaryWins++;
-      else ladderMetrics.hedgeWins++;
-      this.lastLadderTrace = trace;
-      this.context?.onPass?.(trace);
-      return winner.value;
+      return await Promise.race([primaryPromise, hedgeWinner]);
     } finally {
       if (hedgeTimer) clearTimeout(hedgeTimer);
-      if (tailTimer) clearTimeout(tailTimer);
     }
   }
 
   async call(operation: ModelOperation, input: any, turn: number, round: number): Promise<any> {
     const trace: LadderAttempt[] = [];
-    // Opt-in delayed hedge (staging experiments only). The second provider is
-    // already in the ladder; no new dependency or key handling is introduced.
-    if (this.config.hedge.enabled && this.config.hedge.operations.includes(operation)) {
-      const secondary = this.hedgeDelegate();
-      if (secondary && (this.context?.deadline ?? (() => Date.now() + 60_000))() - Date.now() >= this.config.minRungMs)
-        return this.hedgedCall(operation, input, turn, round, secondary, this.context?.deadline ?? (() => Date.now() + 60_000), trace);
-    }
     const deadline = this.context?.deadline ?? (() => Date.now() + 60_000);
     ladderMetrics.passes++;
     const groups: { id: LadderRungId; delegates: ReasoningProvider[]; attempts: number; enabled: boolean }[] = [
@@ -494,6 +455,10 @@ export class LadderReasoningProvider implements ReasoningProvider {
         continue;
       }
       for (const delegate of group.delegates) {
+        // The hedge is scoped to the primary rung. It races inside this rung
+        // so a primary failure still falls through to L1/L2 exactly as before.
+        const hedgeSecondary = group.id === 'primary' && this.config.hedge.enabled
+          && this.config.hedge.operations.includes(operation) && this.hedgeDelegate();
         const gated = sameAccount(delegate);
         if (gated && skipSameAccount) {
           trace.push({ rung: group.id, provider: delegate.provider, model: delegate.model, ok: false, tries: 0, skipped: true, skipReason: 'account-exhaustion' });
@@ -529,22 +494,30 @@ export class LadderReasoningProvider implements ReasoningProvider {
             const raced = group.id === 'primary' ? Math.min(budgetLeft, this.config.primaryTailMs) : budgetLeft;
             const raceCode = group.id === 'primary' && this.config.primaryTailMs < budgetLeft
               ? 'PRIMARY_TAIL_TIMEOUT' : 'TURN_TIME_BUDGET_EXHAUSTED';
-            const value = await Promise.race([
-              delegate.call(operation, input, turn, round),
+            const callPromise = hedgeSecondary
+              ? this.hedgeRace(() => delegate.call(operation, input, turn, round), delegate, hedgeSecondary, operation, input, turn, round)
+              : delegate.call(operation, input, turn, round).then((value) => ({ value, winner: delegate }));
+            const racedResult = await Promise.race([
+              callPromise,
               new Promise<never>((_, reject) => {
                 timer = setTimeout(() => reject(new Error(raceCode)), Math.max(0, raced));
               }),
             ]);
+            const value = racedResult.value;
+            const winner = racedResult.winner;
+            const wonByHedge = hedgeSecondary !== null && winner !== delegate;
             if (gated) this.breaker.record('success');
-            this.lastUsage = delegate.lastUsage ?? null;
-            this.lastExchange = delegate.lastExchange ?? null;
-            this.recordLadder(operation, delegate, true, delegate.lastUsage);
+            this.lastRung = { provider: winner.provider, model: winner.model };
+            this.lastUsage = winner.lastUsage ?? null;
+            this.lastExchange = winner.lastExchange ?? null;
+            this.recordLadder(operation, winner, true, winner.lastUsage);
             trace.push({
-              rung: group.id, provider: delegate.provider, model: delegate.model,
+              rung: group.id, provider: winner.provider, model: winner.model,
               ok: true, tries, durationMs: Date.now() - started,
-              ...(this.usageOf(delegate.lastUsage)),
+              ...(this.usageOf(winner.lastUsage)),
             });
-            if (group.id === 'primary') ladderMetrics.primaryWins++;
+            if (wonByHedge) ladderMetrics.hedgeWins++;
+            else if (group.id === 'primary') ladderMetrics.primaryWins++;
             else if (group.id === 'L1') ladderMetrics.l1Wins++;
             else ladderMetrics.l2Wins++;
             this.lastLadderTrace = trace;

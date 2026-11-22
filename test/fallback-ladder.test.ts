@@ -896,3 +896,18 @@ test('hedge is operation-scoped: non-listed operations use the plain ladder', as
   await new Promise((resolve) => setTimeout(resolve, 50));
   expect(hedge.calls).toEqual([]);
 });
+
+test('fast primary failure still falls through to L1 even with the hedge armed', async () => {
+  const primary = delayedProvider('primary', 5, { lane: 'primary' });
+  // Primary fails immediately; make its call throw.
+  primary.call = async () => { throw new Error('WORKERS_AI_ERROR_5028'); };
+  const l1 = delayedProvider('l1', 5, { lane: 'l1' });
+  const { ladder } = ladderOf(primary, [l1], [], {
+    MODEL_HEDGE: 'on', MODEL_HEDGE_DELAY_MS: '1500', MODEL_HEDGE_LANE: 'l1', FALLBACK_MIN_RUNG_MS: '0',
+  });
+  ladder.setLadderContext({ deadline: () => Date.now() + 5_000 });
+  expect(await ladder.call('synthesize', {}, 1, 0)).toEqual({ lane: 'l1' });
+  expect(l1.calls).toEqual(['l1']);
+  expect(ladderMetricsSnapshot().l1Wins).toBe(1);
+  expect(ladderMetricsSnapshot().hedgeWins).toBe(0);
+});
