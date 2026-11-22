@@ -339,6 +339,31 @@ not translate to full-message latency in this environment because the 20 MB
 module is re-initialised repeatedly. Any future A/B must pin an isolate (or run
 prod-like with a proper warm-up and enough samples) before drawing conclusions.
 
+## E2E message latency phase breakdown (2026-11-21)
+
+`scripts/breakdown-e2e-latency.ts` normalizes the fragmented stage timing
+labels into semantic phases. Across the historical runs:
+
+| phase | n | p50 | p95 |
+|---|---:|---:|---:|
+| agent reply (end-to-end widget turn) | 118 | 40,194 ms | 241,638 ms |
+| widget bubble wait (UI delivery) | 80 | 30,762 ms | 96,944 ms |
+| action turn (incl. Salesforce call) | 114 | 30,757 ms | 94,969 ms |
+| message send | 12 | 23,318 ms | 78,423 ms |
+| agent outbox submitted | — | ~10–21 s (per earlier stage data) | — |
+| agent notification delivered | — | ~2–6 s | — |
+| echo / bind wait | many | ~100–300 ms | — |
+
+The end-to-end reply (~40 s) decomposes roughly into: UI send + bubble wait
+(~25–30 s), model reasoning (~2–8 s from agentcode measurements), Salesforce
+action dispatch (~30 s when an action fires), and notification delivery
+(~2–6 s). The slowest single components are Salesforce orchestration and the
+widget/messaging transport, not the agent runtime or NER.
+
+Note: phases overlap (an action turn may be nested inside an end-to-end reply),
+so they are not additive. `case-positive`/`case-negative` (~124–140 s) are
+whole-scenario durations, not single messages.
+
 ## Full E2E message latency (stages 09-13, 2026-11-21)
 
 `scripts/aggregate-e2e-message-latency.ts` aggregates `timings[].ms` from 119
