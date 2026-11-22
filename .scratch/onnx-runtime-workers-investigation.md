@@ -339,6 +339,31 @@ not translate to full-message latency in this environment because the 20 MB
 module is re-initialised repeatedly. Any future A/B must pin an isolate (or run
 prod-like with a proper warm-up and enough samples) before drawing conclusions.
 
+## Full E2E message latency (stages 09-13, 2026-11-21)
+
+`scripts/aggregate-e2e-message-latency.ts` aggregates `timings[].ms` from 119
+saved stage JSON files across historical real E2E runs (real Salesforce orgs,
+real messaging widget). 190 message-latency samples:
+
+| stage | n | p50 | p95 | min–max |
+|---|---:|---:|---:|---:|
+| 09-coral-agent | 98 | 25,062 ms | 55,827 ms | 2,781–62,750 |
+| 10-live-conversation-deployment | 23 | 34,418 ms | 78,423 ms | 7,957–246,864 |
+| 11-handoff-deployment | 16 | 37,350 ms | 243,634 ms | 33,464–243,754 |
+| 12-coral-agent-deployment | 47 | 36,972 ms | 80,211 ms | 32,377–241,469 |
+| 13-ws-messaging-deployment | 6 | 34,599 ms | 50,698 ms | 33,686–241,732 |
+| **overall** | **190** | **35,111 ms** | **240,791 ms** | — |
+
+This is the full user-visible path (widget send → gateway → model → Salesforce
+action → widget reply), ~35 s p50. It dwarfs every micro-optimization: a 5x
+faster NER (saving ~250 ms) is <1% of this number. The p95 of ~240 s shows
+occasional runaway provider/Salesforce stalls. Any meaningful end-to-end speedup
+must target the Salesforce/provider round trips, not in-worker NER.
+
+Note: these are historical runs (pre-ONNX deploy), used as the end-to-end
+baseline. A fresh run with the ONNX flags live would be needed to attribute
+any delta, and even then the signal would be lost in the variance.
+
 ## Fused vs baseline: rigorous quality + latency measurement (2026-11-21)
 
 `scripts/measure-fusion-quality.ts` (N=15 hosted staging sessions × 2 messages,
