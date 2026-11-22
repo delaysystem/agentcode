@@ -434,6 +434,36 @@ Possible (optional, clearly-labelled) actions:
 No change made; would be a cheap fix to claim the 4 s cadence reduction is a
 delivery speedup.
 
+## Groq + Cerebras added to staging and benchmarked (2026-11-22)
+
+Imported `GROQ_API_KEY` and `CEREBRAS_API_KEY` from the private local
+`agentcode/.dev.vars` into **deployed staging Worker secrets** via
+`wrangler secret put ... --env staging` over stdin. Values were never printed,
+placed on a command line, or committed (`.dev.vars` is local-only; deployed
+Workers do not read it). Verified by secret-name list only.
+
+Head-to-head re-run (same 10 messages, hedge off). Clean stats count only
+calls actually served by the named provider, excluding fallback calls:
+
+| Provider | Served calls | Model p50 | Model p95 | Reliability |
+|---|---:|---:|---:|---|
+| **groq** (gateway) | 7/10 | **438 ms** | 474 ms | 3/10 `GROQ_HTTP_429` |
+| **cerebras** (gateway) | 6/10 | **518 ms** | 567 ms | 4/10 `CEREBRAS_HTTP_429` |
+| google-direct | 10/10 | 754 ms | 892 ms | 1 slow outlier (3,425 ms) |
+| google (gateway) | 9/10 | 807 ms | 919 ms | 1/10 fallback |
+| workers-ai L1 (Gemma) | 10/10 | 1,433 ms | 2,139 ms | primary 0/10 (5028) |
+
+**Groq is fastest, then Cerebras**, but both are rate-limited under a 10-turn
+burst. For steady traffic google-direct is the reliable mid-ground; the
+workers-ai/Nemotron primary is currently unusable (`WORKERS_AI_ERROR_5028` on
+every turn) and all its turns fall to L1 Gemma.
+
+Caveats: no reply-quality A/B; 429s are burst/key-tier artifacts, so throughput
+at production rates may differ. Adding the keys also arms Cerebras as a staging
+L1 fallback and Groq as L2[0] for all staging turns (beneficial, but a behavior
+change). Staging restored to committed config, version `cc0c492d`. Prod
+untouched. Keys live only in the Worker secret store and local `.dev.vars`.
+
 ## Provider head-to-head on live staging (2026-11-22)
 
 Same 10 messages, same session/bundle, hedge disabled (`--var MODEL_HEDGE:off`),
