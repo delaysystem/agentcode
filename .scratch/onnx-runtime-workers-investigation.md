@@ -339,6 +339,32 @@ not translate to full-message latency in this environment because the 20 MB
 module is re-initialised repeatedly. Any future A/B must pin an isolate (or run
 prod-like with a proper warm-up and enough samples) before drawing conclusions.
 
+## Can Tubot_Proxy_Send_Notification itself be made faster? (2026-11-21)
+
+Investigated the real send path (not the poll):
+- `tubot-sf-auth/src/index.ts:2705` `echo()` → already has a **direct-submit fast
+  path** (`directSendRoute`, line 2603) that POSTs the standard
+  `sendConversationMessages` action directly, skipping Flow-engine overhead.
+  Live-measured 2026-10-31 (sdo2): Flow 3.3 s vs direct 2.7 s medians. Already
+  deployed and in use.
+- Fixed inputs (`DIRECT_SEND_FIXED_INPUTS`, line 2589): `requestType=
+  SendNotificationMessages`, consent enforced, `sessionLongevityPreference=
+  KeepSessionOpenOrAppend`. Weakening consent would be a security regression.
+- The action returns a `ConvMessageSendRequest` Id immediately; the actual
+  message delivery is Salesforce platform async work. The E2E phase measures
+  submission → `RequestStatus=Completed`, i.e. Salesforce's own async send
+  engine plus the 4 s poll cadence.
+
+The repo's own ` tubot-sf-app/e2e/SATISFACTION.md:30-50` explicitly classifies
+"agent outbox submitted / agent notification delivered" as **provider-owned
+latency, measured but never gated** — because it is Salesforce async routing,
+not product responsiveness. Gating on it is called "a category error".
+
+Conclusion: the fast path that CAN be optimized in our code (Flow → direct
+standard action) is already implemented and deployed. The remaining time is
+Salesforce platform async processing, which we cannot make faster from our
+Worker/proxy code. No safe change available; no change made.
+
 ## "agent notification delivered" — diagnosis (2026-11-21)
 
 Measured 1.2–7 s p50 in real runs. This phase is **E2E test scaffolding**
