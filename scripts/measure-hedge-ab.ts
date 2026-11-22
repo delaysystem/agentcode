@@ -76,7 +76,7 @@ for (let i = 0; i < COUNT; i++) {
     turn: i + 1, wallMs,
     modelMs: calls.reduce((n, c) => n + (typeof c.durationMs === 'number' ? c.durationMs : 0), 0),
     calls: calls.map((c) => `${c.operation}:${Math.round(c.durationMs ?? 0)}${c.status === 'FAILURE' ? '!' : ''}@${c.provider ?? '?'}`),
-    rungs: (t.ladderAttempts ?? []).map((a: any) => `${a.rung}:${a.provider}:${a.ok ? 'ok' : 'fail'}${a.skipReason ? ':' + a.skipReason : ''}`),
+    rungs: (t.ladderAttempts ?? []).map((a: any) => `${a.rung}:${a.provider}:${a.ok ? 'ok' : 'fail'}${a.hedge ? ':HEDGE' : ''}${a.skipReason ? ':' + a.skipReason : ''}`),
     rejections: decisions.filter((d) => d.kind === 'rejected').map((d) => String(d.rejectionCode ?? '')),
     failure: t.failure ?? null,
   });
@@ -87,7 +87,7 @@ console.log(JSON.stringify({
   environment: 'staging', hedgeFlag: 'see wrangler.jsonc staging env', turns: rows.length,
   wallP50Ms: p50(rows.map((r) => r.wallMs)),
   modelP50Ms: p50(rows.map((r) => r.modelMs)),
-  hedgeWins: rows.filter((r) => r.rungs.some((s) => s.startsWith('L2:') && s.endsWith(':ok'))).length,
+  hedgeWins: rows.filter((r) => r.rungs.some((s) => s.includes(':HEDGE'))).length,
   rejections: [...new Set(rows.flatMap((r) => r.rejections))],
   rows,
 }, null, 2));

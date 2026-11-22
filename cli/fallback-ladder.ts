@@ -40,6 +40,9 @@ export interface LadderAttempt {
   /** Tries on this rung during this pass (per-rung attempts config). */
   tries: number;
   errorCode?: string;
+  /** Set when the raw winner came from the delayed hedge provider, not the
+   * rung's primary delegate (rung stays the active rung for ladder semantics). */
+  hedge?: boolean;
   skipped?: boolean;
   skipReason?: 'breaker-open' | 'account-exhaustion' | 'kill-switch' | 'budget' | 'no-delegates';
   durationMs?: number;
@@ -514,6 +517,7 @@ export class LadderReasoningProvider implements ReasoningProvider {
             trace.push({
               rung: group.id, provider: winner.provider, model: winner.model,
               ok: true, tries, durationMs: Date.now() - started,
+              ...(wonByHedge ? { hedge: true } : {}),
               ...(this.usageOf(winner.lastUsage)),
             });
             if (wonByHedge) ladderMetrics.hedgeWins++;

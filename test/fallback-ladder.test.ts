@@ -865,6 +865,7 @@ test('hedge wins when primary stalls; winner telemetry and metrics follow the ra
   const value = await ladder.call('synthesize', {}, 1, 0);
   expect(value).toEqual({ lane: 'hedge' });
   expect(ladder.lastRung?.provider).toBe('hedge');
+  expect(ladder.lastLadderTrace.some((a) => a.hedge === true)).toBe(true);
   expect(ladderMetricsSnapshot().hedgeWins).toBe(1);
   expect(ladderMetricsSnapshot().primaryWins).toBe(0);
 });
