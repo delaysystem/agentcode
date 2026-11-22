@@ -116,11 +116,23 @@ export interface LadderConfig {
   primaryTailMs: number;
   /** Sample rate for uneventful per-turn ladder logs (FALLBACK_LOG_SAMPLE, default 0.05). */
   logSample: number;
+  /** Delayed cross-provider hedge (MODEL_HEDGE, default off; staging experiments
+   * only). For the named operations, a second provider starts after `delayMs`
+   * and the first raw response wins. Runtime validators still run on the
+   * winner, so no reply quality is traded; cost is duplicate inference.
+   * delayMs is grounded in the measured healthy synthesize p50 (~670-740 ms):
+   * the hedge must not fire on a healthy primary. MODEL_HEDGE_LANE picks which
+   * lane supplies the second provider (l1 default, l2 alternative). */
+  hedge: { enabled: boolean; delayMs: number; operations: string[]; lane: 'l1' | 'l2' };
 }
 
 /** Kill-switch spellings, extending the TRUST_FAST_NER=0 pattern. */
 export function switchOff(raw: unknown): boolean {
   return typeof raw === 'string' && ['0', 'off', 'false', 'no'].includes(raw.trim().toLowerCase());
+}
+/** Hedge is opt-in: only explicit on-spellings enable it. */
+export function switchOn(raw: unknown): boolean {
+  return typeof raw === 'string' && ['1', 'on', 'true', 'yes'].includes(raw.trim().toLowerCase());
 }
 
 function num(raw: unknown, fallback: number, min: number, max: number): number {
@@ -144,6 +156,7 @@ export const LADDER_DEFAULTS: LadderConfig = {
   enabled: true, l1: true, l2: true, l3: true, order: ['L1', 'L2'], l1Models: null,
   l2Providers: ['groq', 'google'], l2WorkersAiModels: null, l1Attempts: 1, l2Attempts: 1,
   breakerCooldownMs: 300_000, minRungMs: 1000, logSample: 0.05, primaryTailMs: 8_000,
+  hedge: { enabled: false, delayMs: 1_500, operations: ['synthesize'], lane: 'l1' },
 };
 
 export function ladderConfigFromEnv(env: unknown): LadderConfig {
@@ -167,6 +180,12 @@ export function ladderConfigFromEnv(env: unknown): LadderConfig {
     minRungMs: num(get('FALLBACK_MIN_RUNG_MS'), 1_000, 0, 30_000),
     logSample: fraction(get('FALLBACK_LOG_SAMPLE'), 0.05),
     primaryTailMs: num(get('FALLBACK_PRIMARY_TAIL_MS'), 8_000, 1_000, 120_000),
+    hedge: {
+      enabled: switchOn(get('MODEL_HEDGE')),
+      delayMs: num(get('MODEL_HEDGE_DELAY_MS'), 1_500, 0, 30_000),
+      operations: (() => { const ops = csv(get('MODEL_HEDGE_OPERATIONS')); return ops.length ? [...new Set(ops)] : [...LADDER_DEFAULTS.hedge.operations]; })(),
+      lane: get('MODEL_HEDGE_LANE') === 'l2' ? 'l2' : 'l1',
+    },
   };
 }
 
@@ -276,13 +295,13 @@ export function resetWorkersAiBreaker(): void {
 /* ----------------------------------------------------------------- metrics */
 
 const ladderMetrics = {
-  passes: 0, primaryWins: 0, l1Wins: 0, l2Wins: 0, exhausted: 0,
+  passes: 0, primaryWins: 0, l1Wins: 0, l2Wins: 0, hedgeWins: 0, exhausted: 0,
   unavailableTurns: 0, degradedTurns: 0, degradedChunks: 0, budgetSkips: 0,
   primaryTailTimeouts: 0,
 };
 
 export interface LadderMetricsSnapshot {
-  passes: number; primaryWins: number; l1Wins: number; l2Wins: number; exhausted: number;
+  passes: number; primaryWins: number; l1Wins: number; l2Wins: number; hedgeWins: number; exhausted: number;
   unavailableTurns: number; degradedTurns: number; degradedChunks: number; budgetSkips: number;
   primaryTailTimeouts: number;
 }
@@ -375,8 +394,86 @@ export class LadderReasoningProvider implements ReasoningProvider {
       l2: this.l2.map((d) => `${d.provider}:${d.model}`),
     };
   }
+  /** Second provider for a delayed hedge: configured lane first, the other
+   * lane when the configured one is empty. Never the primary itself. */
+  private hedgeDelegate(): ReasoningProvider | null {
+    const preferred = this.config.hedge.lane === 'l1' ? this.l1 : this.l2;
+    const other = this.config.hedge.lane === 'l1' ? this.l2 : this.l1;
+    return preferred.find((d) => d !== this.primary) ?? other.find((d) => d !== this.primary) ?? null;
+  }
+
+  /** Delayed cross-provider hedge. Both calls are raw; every runtime validator
+   * (schema, grounding, coverage, PII) still runs on the winner, so this cuts
+   * provider tail latency without lowering reply quality. A failed hedge is
+   * ignored; a failed primary can still be rescued by an in-flight hedge. */
+  private async hedgedCall(
+    operation: ModelOperation, input: any, turn: number, round: number,
+    secondary: ReasoningProvider, deadline: () => number, trace: LadderAttempt[],
+  ): Promise<any> {
+    const started = Date.now();
+    let hedgeTimer: ReturnType<typeof setTimeout> | undefined;
+    let tailTimer: ReturnType<typeof setTimeout> | undefined;
+    let hedgeStarted = false;
+    const primaryPromise = this.primary.call(operation, input, turn, round)
+      .then((value) => ({ value, lane: 'primary' as const, provider: this.primary }));
+    const hedgePromise = new Promise<{ value: any; lane: 'hedge'; provider: ReasoningProvider } | null>((resolve) => {
+      hedgeTimer = setTimeout(() => {
+        hedgeStarted = true;
+        secondary.call(operation, input, turn, round).then(
+          (value) => resolve({ value, lane: 'hedge', provider: secondary }),
+          () => resolve(null), // hedge failure is non-fatal: primary is untouched
+        );
+      }, this.config.hedge.delayMs);
+    });
+    // A hedge that fails resolves null; map it to a never-settling promise so
+    // it cannot win the race. Timers are cleared in finally on the fast path.
+    const hedgeWinner = hedgePromise.then((h) => h ?? new Promise<never>(() => {}));
+    const tail = new Promise<never>((_, reject) => {
+      tailTimer = setTimeout(() => reject(new Error('PRIMARY_TAIL_TIMEOUT')),
+        Math.max(0, Math.min(deadline() - Date.now(), this.config.primaryTailMs)));
+    });
+    try {
+      let winner: { value: any; lane: 'primary' | 'hedge'; provider: ReasoningProvider };
+      try {
+        winner = await Promise.race([primaryPromise, hedgeWinner, tail]);
+      } catch (error) {
+        // Primary failed before the hedge started: give an in-flight hedge the
+        // remaining budget as a last resort, else rethrow the primary error.
+        if (!hedgeStarted) throw error;
+        const rescued = await Promise.race([hedgeWinner, tail]).catch(() => null);
+        if (!rescued) throw error;
+        winner = rescued;
+      }
+      this.lastRung = { provider: winner.provider.provider, model: winner.provider.model };
+      this.lastUsage = winner.provider.lastUsage ?? null;
+      this.lastExchange = winner.provider.lastExchange ?? null;
+      this.recordLadder(operation, winner.provider, true, winner.provider.lastUsage);
+      trace.push({
+        rung: winner.lane === 'primary' ? 'primary' : (this.config.hedge.lane === 'l1' ? 'L1' : 'L2'),
+        provider: winner.provider.provider, model: winner.provider.model,
+        ok: true, tries: 1, durationMs: Date.now() - started,
+        ...(this.usageOf(winner.provider.lastUsage)),
+      });
+      if (winner.lane === 'primary') ladderMetrics.primaryWins++;
+      else ladderMetrics.hedgeWins++;
+      this.lastLadderTrace = trace;
+      this.context?.onPass?.(trace);
+      return winner.value;
+    } finally {
+      if (hedgeTimer) clearTimeout(hedgeTimer);
+      if (tailTimer) clearTimeout(tailTimer);
+    }
+  }
+
   async call(operation: ModelOperation, input: any, turn: number, round: number): Promise<any> {
     const trace: LadderAttempt[] = [];
+    // Opt-in delayed hedge (staging experiments only). The second provider is
+    // already in the ladder; no new dependency or key handling is introduced.
+    if (this.config.hedge.enabled && this.config.hedge.operations.includes(operation)) {
+      const secondary = this.hedgeDelegate();
+      if (secondary && (this.context?.deadline ?? (() => Date.now() + 60_000))() - Date.now() >= this.config.minRungMs)
+        return this.hedgedCall(operation, input, turn, round, secondary, this.context?.deadline ?? (() => Date.now() + 60_000), trace);
+    }
     const deadline = this.context?.deadline ?? (() => Date.now() + 60_000);
     ladderMetrics.passes++;
     const groups: { id: LadderRungId; delegates: ReasoningProvider[]; attempts: number; enabled: boolean }[] = [

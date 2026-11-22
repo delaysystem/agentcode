@@ -826,3 +826,73 @@ test('FALLBACK_L3=0 and the master switch both force the fail-closed path', asyn
     resetWorkersAiBreaker();
   }
 });
+
+// --- delayed cross-provider hedge (staging-only experiment) ---
+
+test('hedge is opt-in and parsed from env with clamped delay/ops/lane', () => {
+  const off = ladderConfigFromEnv({});
+  expect(off.hedge).toEqual({ enabled: false, delayMs: 1500, operations: ['synthesize'], lane: 'l1' });
+  const on = ladderConfigFromEnv({
+    MODEL_HEDGE: 'on', MODEL_HEDGE_DELAY_MS: '25',
+    MODEL_HEDGE_OPERATIONS: 'synthesize,infer', MODEL_HEDGE_LANE: 'l2',
+  });
+  expect(on.hedge).toEqual({ enabled: true, delayMs: 25, operations: ['synthesize', 'infer'], lane: 'l2' });
+  expect(ladderConfigFromEnv({ MODEL_HEDGE: 'yes', MODEL_HEDGE_DELAY_MS: '999999' }).hedge.delayMs).toBe(30_000);
+  expect(ladderConfigFromEnv({ MODEL_HEDGE: '1' }).hedge.enabled).toBe(true);
+  expect(ladderConfigFromEnv({ MODEL_HEDGE: 'off' }).hedge.enabled).toBe(false);
+});
+
+function delayedProvider(name: string, delayMs: number, value: unknown) {
+  const calls: string[] = [];
+  const provider: any = {
+    provider: name, model: 'm', lastUsage: { inputTokens: 1, outputTokens: 1 }, lastExchange: null, aiMeter: null, calls,
+    call: async () => {
+      calls.push(name);
+      await new Promise((resolve) => setTimeout(resolve, delayMs));
+      return value;
+    },
+  };
+  return provider;
+}
+
+test('hedge wins when primary stalls; winner telemetry and metrics follow the raw winner', async () => {
+  const primary = delayedProvider('primary', 300, { lane: 'primary' });
+  const hedge = delayedProvider('hedge', 5, { lane: 'hedge' });
+  const { ladder } = ladderOf(primary, [], [hedge], {
+    MODEL_HEDGE: 'on', MODEL_HEDGE_DELAY_MS: '20', MODEL_HEDGE_LANE: 'l2', FALLBACK_MIN_RUNG_MS: '0',
+  });
+  ladder.setLadderContext({ deadline: () => Date.now() + 5_000 });
+  const value = await ladder.call('synthesize', {}, 1, 0);
+  expect(value).toEqual({ lane: 'hedge' });
+  expect(ladder.lastRung?.provider).toBe('hedge');
+  expect(ladderMetricsSnapshot().hedgeWins).toBe(1);
+  expect(ladderMetricsSnapshot().primaryWins).toBe(0);
+});
+
+test('healthy primary wins and the delayed hedge is cancelled (no duplicate inference)', async () => {
+  const primary = delayedProvider('primary', 5, { lane: 'primary' });
+  const hedge = delayedProvider('hedge', 5, { lane: 'hedge' });
+  const { ladder } = ladderOf(primary, [], [hedge], {
+    MODEL_HEDGE: 'on', MODEL_HEDGE_DELAY_MS: '200', MODEL_HEDGE_LANE: 'l2', FALLBACK_MIN_RUNG_MS: '0',
+  });
+  ladder.setLadderContext({ deadline: () => Date.now() + 5_000 });
+  const value = await ladder.call('synthesize', {}, 1, 0);
+  expect(value).toEqual({ lane: 'primary' });
+  expect(ladderMetricsSnapshot().primaryWins).toBe(1);
+  expect(ladderMetricsSnapshot().hedgeWins).toBe(0);
+  // Wait past the cancelled hedge delay and assert it never fired.
+  await new Promise((resolve) => setTimeout(resolve, 250));
+  expect(hedge.calls).toEqual([]);
+});
+
+test('hedge is operation-scoped: non-listed operations use the plain ladder', async () => {
+  const primary = delayedProvider('primary', 10, { lane: 'primary' });
+  const hedge = delayedProvider('hedge', 5, { lane: 'hedge' });
+  const { ladder } = ladderOf(primary, [], [hedge], {
+    MODEL_HEDGE: 'on', MODEL_HEDGE_DELAY_MS: '20', MODEL_HEDGE_OPERATIONS: 'synthesize', FALLBACK_MIN_RUNG_MS: '0',
+  });
+  ladder.setLadderContext({ deadline: () => Date.now() + 5_000 });
+  expect(await ladder.call('infer', {}, 1, 0)).toEqual({ lane: 'primary' });
+  await new Promise((resolve) => setTimeout(resolve, 50));
+  expect(hedge.calls).toEqual([]);
+});

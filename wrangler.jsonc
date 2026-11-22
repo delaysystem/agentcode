@@ -120,6 +120,14 @@
 				"FALLBACK_L1_MODELS": "@cf/google/gemma-4-26b-a4b-it",
 				"FALLBACK_L2_PROVIDERS": "groq,workers-ai,google-direct",
 				"FALLBACK_L2_WORKERS_AI_MODELS": "@cf/google/gemma-4-26b-a4b-it",
+				// Staging-only latency experiment (2026-11-22): delayed hedge on
+				// synthesize. l2[0] is groq (the fast prod primary) so a stalled
+				// Nemotron primary yields quickly. Default off in code; prod
+				// never carries these vars. Remove after measurement.
+				"MODEL_HEDGE": "on",
+				"MODEL_HEDGE_DELAY_MS": "1500",
+				"MODEL_HEDGE_OPERATIONS": "synthesize",
+				"MODEL_HEDGE_LANE": "l2",
 				// Staging-only: skip toxicity moderation verdicts (owner-ordered
 				// debugging escape 2026-10-30). PII detection stays on.
 				// Never copy this to production vars.

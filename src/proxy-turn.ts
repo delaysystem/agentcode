@@ -88,7 +88,7 @@ export interface ProxyTurnResult {
   // SF-side tool invoke durations, sf* the searcher per-leg split, and the
   // phase spans decompose agentMs (batch+session D1, verify/create split,
   // runMessage, idempotency write).
-  spans: { agentMs: number; modelMs: number; llmCalls: number; toolRounds: number; provider?: string; model?: string; layaMs?: number; trustMs?: number; invokeMs?: number; sfOrgMs?: number; sfLookupMs?: number; sfDescribeMs?: number; sfInvokeMs?: number; sfDescribeHits?: number; batchMs?: number; sessMs?: number; verifyMs?: number | null; createMs?: number | null; runMs?: number; idemMs?: number };
+  spans: { agentMs: number; modelMs: number; llmCalls: number; toolRounds: number; provider?: string; model?: string; layaMs?: number; trustMs?: number; invokeMs?: number; sfOrgMs?: number; sfLookupMs?: number; sfDescribeMs?: number; sfInvokeMs?: number; sfDescribeHits?: number; batchMs?: number; sessMs?: number; verifyMs?: number | null; createMs?: number | null; runMs?: number; idemMs?: number; synthesisRejections?: string[] };
   /** Gateway session id backing this conversation (created on first turn).
    * The proxy drops unknown fields; this is for step-4/tests/operators. */
   sessionId: string;
@@ -338,6 +338,16 @@ export function shapeProxyTurnResult(
   const sfSplit = splitSeen
     ? { sfOrgMs: splitSum('orgMs'), sfLookupMs: splitSum('lookupMs'), sfDescribeMs: splitSum('describeMs'), sfInvokeMs: splitSum('sfInvokeMs'), sfDescribeHits: splitSum('describeHits') }
     : {};
+  // Synthesis validator rejections drive the repair call (the 2nd synthesize
+  // on affected turns). Surface the codes only - never arguments or reply text
+  // - so ops can find a systematic cause. Short allow-listed error-code shape.
+  const decisions = (view as { turn?: { phases?: { phase5_execution_synthesis?: { synthesisDecisions?: unknown } } } })?.turn?.phases?.phase5_execution_synthesis?.synthesisDecisions;
+  const synthesisRejections = Array.isArray(decisions)
+    ? decisions
+        .filter((d): d is { kind?: unknown; rejectionCode?: unknown } => !!d && typeof d === 'object')
+        .filter((d) => d.kind === 'rejected' && typeof d.rejectionCode === 'string' && /^[A-Z_]{3,64}$/.test(d.rejectionCode))
+        .map((d) => d.rejectionCode as string)
+    : [];
   const spans = {
     agentMs: meta.agentMs, modelMs, llmCalls: calls.length, toolRounds: Array.isArray(rounds) ? rounds.length : 0,
     ...(rung.provider ? { provider: rung.provider } : {}), ...(rung.model ? { model: rung.model } : {}),
@@ -345,6 +355,7 @@ export function shapeProxyTurnResult(
     ...(layaMs >= 0 ? { layaMs } : {}), ...(trustMs >= 0 ? { trustMs } : {}),
     ...(invokeSeen ? { invokeMs } : {}),
     ...sfSplit,
+    ...(synthesisRejections.length ? { synthesisRejections } : {}),
   };
   return { reply, handoff, spans, sessionId: meta.sessionId, failure, action, target };
 }
@@ -515,6 +526,7 @@ export async function proxyTurn(
       sfOrgMs: result.spans.sfOrgMs ?? null, sfLookupMs: result.spans.sfLookupMs ?? null,
       sfDescribeMs: result.spans.sfDescribeMs ?? null, sfInvokeMs: result.spans.sfInvokeMs ?? null,
       layaMs: result.spans.layaMs ?? null, trustMs: result.spans.trustMs ?? null,
+      synthesisRejections: result.spans.synthesisRejections ?? [],
     }));
   } catch { /* span logging never fails the turn */ }
   return result;
