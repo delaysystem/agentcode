@@ -434,6 +434,52 @@ Possible (optional, clearly-labelled) actions:
 No change made; would be a cheap fix to claim the 4 s cadence reduction is a
 delivery speedup.
 
+## Real user-visible reply latency — corrected (2026-11-22)
+
+**The earlier ~35 s "widget reply" figure is NOT user-visible latency.**
+`web-deploy-shot.ts:2558-2560` says so explicitly ("the enclosing 'widget
+reply' label must never be read as user-visible reply time"). `msg-1-send`
+(~23 s) is E2E scaffolding: iframe open poll, 20 s conversation-init poll, and
+a 45 s "join-settle" quiescence loop *before* the message is typed
+(`chatClickAndSend`, lines 2648-2691). A human has already done all of that by
+the time they hit send.
+
+Real per-turn data from `agent_turn_spans` logs (10 turns, 2 providers),
+aggregated by `scripts/aggregate-agent-turn-spans.ts`:
+
+| phase | workers-ai / Nemotron (7 turns, first-turn) | google-direct / flash-lite (3 turns, pinned) |
+|---|---:|---:|
+| agentMs (total) | 6,852 ms | 3,341 ms |
+| sessMs (session resume/create) | 2,332 ms | 36 ms |
+| verifyMs (SF session read) | 1,414 ms | 0 ms |
+| modelMs | 1,782 ms | 1,358 ms |
+| runMs | 4,296 ms | 2,638 ms |
+| invokeMs (SF action) | 1,329 ms | — |
+| layaMs (trust/PII) | 389 ms | — |
+
+So the real user-visible reply is roughly **9–15 s**: proxy verify (~1.5 s),
+session setup on first turn (~2.3 s, of which ~1.4 s is one folded SF query),
+model (~1.4–1.8 s), notification submit (~2.7 s), SF async delivery (1–7 s).
+Follow-up turns skip session setup (36 ms resume).
+
+Every layer is already optimized:
+- Proxy verify + handoff check run in parallel; with `VERIFY_LATE=on` the first
+  verify probe overlaps the speculative agent turn (`tubot-sf-proxy/src/index.ts:1079-1088`).
+- Flow route is pre-resolved off the critical path (`index.ts:731-736, 1101-1108`).
+- `verifyTurnContext` uses a folded single-query SOQL (`turn-context.ts:134`);
+  API version is isolate-cached 24 h (`escalate.ts:260-291`).
+- Model calls go through a fallback ladder with an 8 s primary tail cap and
+  failover (`fallback-ladder.ts:426-440`); a stuck call no longer burns 50 s.
+- Notification uses the direct standard action (2.7 s vs 3.3 s Flow).
+
+Remaining time is Salesforce platform round trips and model serving, both
+provider-owned. The only untried lever is **architectural**: skip the gateway's
+1.4 s `verifyTurnContext` on the first turn by having the proxy pass a signed
+attestation of the already-verified context (the RPC is already signed via
+`AGENT_RPC_KEY`). That changes the trust model and needs owner approval — not
+done unilaterally. Provider pinning is also owner-decided (prod groq, staging
+Nemotron).
+
 ## E2E message latency phase breakdown (2026-11-21)
 
 `scripts/breakdown-e2e-latency.ts` normalizes the fragmented stage timing
