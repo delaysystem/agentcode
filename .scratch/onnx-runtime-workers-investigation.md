@@ -434,6 +434,53 @@ Possible (optional, clearly-labelled) actions:
 No change made; would be a cheap fix to claim the 4 s cadence reduction is a
 delivery speedup.
 
+## Follow-up latency work: hedge + rejection telemetry (2026-11-22, staging only)
+
+Implemented two config-gated, **staging-only** experiments; production config
+was never touched.
+
+### What shipped
+1. **Delayed cross-provider hedge** (`cli/fallback-ladder.ts`, `MODEL_HEDGE`,
+   default off; staging `MODEL_HEDGE=on`, `DELAY_MS=1500`, `LANE=l2`). The
+   primary rung races a second ladder delegate after the delay; first raw
+   response wins and every runtime validator still runs on it. Staging's l2[0]
+   is Groq, so a stalled Nemotron primary yields to the fast prod provider.
+2. **`synthesisRejections`** in `agent_turn_spans` (`src/proxy-turn.ts`, codes
+   only) to identify which validator drives the 2nd synthesize repair call.
+
+### Diagnosis found by measuring (not guessed)
+The first hedge implementation returned early from `LadderReasoningProvider.call()`
+on primary failure, which **skipped the existing L1/L2 fallback**. Real staging
+evidence: all 8 turns failed `WORKERS_AI_ERROR_5028` with 5 fast-failing model
+calls and zero ladder attempts. Fixed by racing the hedge *inside* the primary
+rung so its rejection still flows into the existing catch/fallback, with rung
+bookkeeping following the actual winner. Regression test added and passing.
+
+### Real measurements (live staging, `scripts/measure-hedge-ab.ts`)
+| run | config | turns | wall p50 | model p50 | hedge wins |
+|---|---|---:|---:|---:|---:|
+| hedge ON, workers-ai primary | committed staging | 8 | 2,048 ms | 1,392 ms | 0 |
+| final confirmation (same) | committed staging | 6 | 2,306 ms | 1,635 ms | 0 |
+| google-direct primary, 1 s delay | temporary `--var` override | 8 | 1,420 ms | 756 ms | 0 |
+| google-direct primary, 50 ms delay | temporary `--var` override | 6 | 1,336 ms | 775 ms | 0 |
+
+**No hedge win was ever observed in the live environment.** The staging primary
+either fails fast (`WORKERS_AI_ERROR_5028`) — so the existing L1 fallback wins
+before the delay — or answers within the delay. The hedge only helps when a
+*normally fast* primary stalls, which did not occur in these runs; the unit
+tests prove the mechanism (primary stalls → hedge wins, healthy primary → hedge
+cancelled with no duplicate call, fast failure → ladder fallback intact).
+Therefore **no latency benefit can be claimed from live data** — only that the
+code is correct and non-regressing. Do not enable in prod on these results.
+
+`synthesisRejections` was empty on all measured turns (one synthesize call each)
+— these simple utterances do not trigger the repair path, so the systematic
+repair driver is still unknown; action-heavy turns are needed to find it.
+
+Staging primary `WORKERS_AI_ERROR_5028` on every turn is a pre-existing provider
+/quota condition, not caused by this work. Staging restored to committed config
+(version `17f51b9c`). Commits: `ecb5bc7`, `992681b`, `6f58e10`.
+
 ## Real user-visible reply latency — corrected (2026-11-22)
 
 **The earlier ~35 s "widget reply" figure is NOT user-visible latency.**
