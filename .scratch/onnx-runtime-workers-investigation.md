@@ -339,6 +339,43 @@ not translate to full-message latency in this environment because the 20 MB
 module is re-initialised repeatedly. Any future A/B must pin an isolate (or run
 prod-like with a proper warm-up and enough samples) before drawing conclusions.
 
+## Definitive check: is ANY faster Salesforce send mechanism available? (2026-11-22)
+
+Exhaustive inventory (code + live Salesforce metadata + archived live probes):
+
+1. **Live OpenAPI spec** (`1action-searcher/scripts/setup/openapi/salesforce-actions.openapi.yaml:15493–15560`,
+   captured from the org) — `standard_sendConversationMessages_Input.requestType` has
+   exactly ONE legal value: `SendNotificationMessages`. There is no synchronous
+   `SendMessage` variant to switch to. Other request inputs are only
+   `allowedSessionStatus` (Any/NonActive/Closed) and
+   `sessionLongevityPreference` (EndSession/KeepSessionOpen/KeepSessionOpenOrAppend) —
+   none of which change the platform's async delivery engine.
+2. **Only two send routes exist in product**: the Flow action and the direct
+   `POST .../actions/standard/sendConversationMessages` (already deployed fast path).
+3. **`iamessage` REST** (`/iamessage/api/v2/conversation/:id/message`) is the
+   *visitor→platform* transport only. No code synthesizes an outbound agent
+   message through it; doing so would forge a guest identity and misreport the
+   sender role.
+4. **`connect/conversation/{id}/entries`** is read-only; no POST mechanism exists.
+5. **Every alternative action was live-probed and parked** with hard platform
+   gates (`1action-searcher/scripts/setup/msgsends/INTEL-2026-10-04.md`):
+   `liveMessageNotification` ("This Messaging Channel isn't valid"),
+   `sendChannelMessage` (email-only, needs Setup-verified OWEA),
+   `sendConversationMessages` on Text/other EmbeddedMessaging channels
+   ("messaging user doesn't have any conversations"; Conversation has zero
+   createable fields; non-Ended sessions cannot be API-minted).
+
+Conclusion: the actual send cannot be made faster from our code. The two things
+called "slow" must not be confused:
+- **Real Salesforce async send** (submit → `RequestStatus=Completed`): platform-owned,
+  no lever. Already using the measured-fastest route (direct standard action).
+- **E2E 4 s poll cadence**: measurement granularity only. Reducing it lowers the
+  reported number, not user-visible delivery.
+
+The user-visible reply time is the widget bubble (~30–40 s), which is dominated
+by the widget transport and Salesforce agent orchestration, not by the 1–7 s
+notification bookkeeping event.
+
 ## Can Tubot_Proxy_Send_Notification itself be made faster? (2026-11-21)
 
 Investigated the real send path (not the poll):
