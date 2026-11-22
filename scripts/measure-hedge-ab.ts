@@ -81,12 +81,20 @@ for (let i = 0; i < COUNT; i++) {
     failure: t.failure ?? null,
   });
 }
-const p50 = (values: number[]) => values.length
-  ? values.slice().sort((a, b) => a - b)[Math.floor((values.length - 1) * 0.5)] : 0;
+const pct = (values: number[], p: number) => {
+  if (!values.length) return 0;
+  const sorted = values.slice().sort((a, b) => a - b);
+  return sorted[Math.floor((sorted.length - 1) * p)] ?? 0;
+};
+const modelCalls = rows.map((r) => r.modelMs);
 console.log(JSON.stringify({
-  environment: 'staging', hedgeFlag: 'see wrangler.jsonc staging env', turns: rows.length,
-  wallP50Ms: p50(rows.map((r) => r.wallMs)),
-  modelP50Ms: p50(rows.map((r) => r.modelMs)),
+  environment: 'staging', turns: rows.length,
+  wallP50Ms: pct(rows.map((r) => r.wallMs), 0.5),
+  wallP95Ms: pct(rows.map((r) => r.wallMs), 0.95),
+  modelP50Ms: pct(modelCalls, 0.5),
+  modelP95Ms: pct(modelCalls, 0.95),
+  primaryOk: rows.filter((r) => r.rungs[0]?.startsWith('primary:') && r.rungs[0]?.endsWith(':ok')).length,
+  failures: rows.filter((r) => r.failure).length,
   hedgeWins: rows.filter((r) => r.rungs.some((s) => s.includes(':HEDGE'))).length,
   rejections: [...new Set(rows.flatMap((r) => r.rejections))],
   rows,

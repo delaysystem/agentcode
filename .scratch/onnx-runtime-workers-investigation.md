@@ -434,6 +434,37 @@ Possible (optional, clearly-labelled) actions:
 No change made; would be a cheap fix to claim the 4 s cadence reduction is a
 delivery speedup.
 
+## Provider head-to-head on live staging (2026-11-22)
+
+Same 10 messages, same session/bundle, hedge disabled (`--var MODEL_HEDGE:off`),
+one provider at a time via deploy-time `--var GATEWAY_PROVIDER:<name>` (no
+committed config change). `scripts/measure-hedge-ab.ts`:
+
+| Provider (primary) | Turns | Wall p50 | Wall p95 | Model p50 | Model p95 | Primary OK |
+|---|---:|---:|---:|---:|---:|---:|
+| **google-direct** (gemini-3.5-flash-lite) | 10 | **1,283 ms** | **1,479 ms** | **754 ms** | **892 ms** | 10/10 |
+| google (AI Studio gateway) | 10 | 1,382 ms | 1,573 ms | 807 ms | 959 ms | 9/10 |
+| workers-ai (Nemotron → L1 Gemma) | 10 | 1,939 ms | 2,602 ms | 1,433 ms | 2,139 ms | 0/10 |
+
+**google-direct is fastest on staging**: ~7% faster than google gateway at p50,
+~47% faster than the workers-ai/L1 path. It also had 10/10 primary successes.
+
+Caveats:
+- **groq could not be measured** — staging has no `GROQ_API_KEY`
+  (`/v1/sessions -> 400 GROQ_API_KEY_REQUIRED`). Production uses groq; its speed
+  is unmeasured here. This also explains the hedge's l2/Groq lane being empty
+  on staging — `hedgeDelegate()` silently fell back to l1, so the staging config
+  was corrected to `MODEL_HEDGE_LANE: l1`.
+- workers-ai primary failed `WORKERS_AI_ERROR_5028` on every turn and all 10
+  turns were served by L1 Gemma; its row measures the L1 path, not Nemotron.
+- Only `failure` was checked (0 for all measured providers); reply quality was
+  **not** A/B'd. Do not switch prod providers on latency alone.
+- The owner's 2026-10-31 note ("google-direct degraded to 5s+/call with 14-21s
+  spikes") is stale as of this measurement — it is currently healthy.
+
+Staging restored to committed config (`GATEWAY_PROVIDER=workers-ai`, hedge l1),
+version `99781a46`. Prod untouched.
+
 ## Follow-up latency work: hedge + rejection telemetry (2026-11-22, staging only)
 
 Implemented two config-gated, **staging-only** experiments; production config
