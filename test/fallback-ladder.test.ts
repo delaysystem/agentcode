@@ -470,15 +470,15 @@ test('gateway primary excludes its own kind from L2 and keeps keyed alternates',
   expect(description.l2).toEqual([`cloudflare-ai-gateway/groq:${GROQ_QWEN_27B_MODEL}`]);
 });
 
-test('cerebras takes the first L1 slot when keyed, skipped without it', () => {
+test('cerebras joins L1 last when keyed, skipped without it', () => {
   const keyed = liveReasoningProvider(
     { provider: { kind: 'groq' } },
     { AI: gatewayAi(), GROQ_API_KEY: 'synthetic-groq', CEREBRAS_API_KEY: 'synthetic-cerebras' },
   ) as LadderReasoningProvider;
   expect(keyed.describe().l1).toEqual([
-    `cloudflare-ai-gateway/cerebras:${CEREBRAS_GPT_OSS_120B_MODEL}`,
     `cloudflare-workers-ai:${WORKERS_AI_MODEL}`,
     `cloudflare-workers-ai:${WORKERS_AI_GEMMA_4_MODEL}`,
+    `cloudflare-ai-gateway/cerebras:${CEREBRAS_GPT_OSS_120B_MODEL}`,
   ]);
   const keyless = liveReasoningProvider(
     { provider: { kind: 'groq' } },

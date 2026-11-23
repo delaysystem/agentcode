@@ -602,10 +602,11 @@ function hasKey(env: unknown, name: string): boolean {
 }
 
 /** Builds the live reasoning provider: primary wrapped in the ordered
- * ladder, or the bare primary when FALLBACK_LADDER=0. L1 = Cerebras
- * gpt-oss-120b first when CEREBRAS_API_KEY is configured (it replaces the
- * retired Nemotron rung), then alternate Workers AI models (auto or
- * FALLBACK_L1_MODELS, primary excluded); L2 =
+ * ladder, or the bare primary when FALLBACK_LADDER=0. L1 = alternate
+ * Workers AI models (auto or FALLBACK_L1_MODELS, primary excluded), then
+ * Cerebras gpt-oss-120b last when CEREBRAS_API_KEY is configured. Cerebras is
+ * fast but lower-quality on schema-heavy action turns (observed live
+ * 2026-11-23: bad IDs / invalid args), so it must never displace Gemma; L2 =
  * FALLBACK_L2_PROVIDERS in order — gateway providers with configured keys,
  * direct Google REST, and FALLBACK_L2_WORKERS_AI_MODELS (exact transport
  * id excluded when it is the primary). */
@@ -621,12 +622,6 @@ export function liveReasoningProvider(policy: any, env: unknown): ReasoningProvi
   const ai = (env as { AI?: unknown }).AI;
   const gatewayId = (env as { CLOUDFLARE_AI_GATEWAY_ID?: string }).CLOUDFLARE_AI_GATEWAY_ID ?? 'default';
   const l1: ReasoningProvider[] = [];
-  // Cerebras takes the first alternate slot when armed: it is an independent
-  // gateway provider (no shared Workers AI capacity) and replaces the retired
-  // Nemotron rung, which failed every turn with 5028. Workers AI models follow.
-  if (config.l1 && hasGateway(ai) && hasKey(env, 'CEREBRAS_API_KEY')) {
-    l1.push(new CerebrasProvider((env as { CEREBRAS_API_KEY?: string }).CEREBRAS_API_KEY, CEREBRAS_GPT_OSS_120B_MODEL, ai, gatewayId));
-  }
   if (config.l1 && ai && typeof (ai as { run?: unknown }).run === 'function') {
     const auto = (WORKERS_AI_MODELS as readonly string[]).filter((m) => m !== (primary as ReasoningProvider).model);
     const models = config.l1Models ?? (primary.provider === 'cloudflare-workers-ai' ? auto : [...(WORKERS_AI_MODELS as readonly string[])]);
@@ -634,6 +629,11 @@ export function liveReasoningProvider(policy: any, env: unknown): ReasoningProvi
       if (model === (primary as ReasoningProvider).model) continue;
       l1.push(new WorkersAiProvider(ai as Pick<Ai, 'run'>, model));
     }
+  }
+  // Cerebras is armed last: it replaces the retired Nemotron rung without
+  // displacing the higher-quality Workers AI models that action turns need.
+  if (config.l1 && hasGateway(ai) && hasKey(env, 'CEREBRAS_API_KEY')) {
+    l1.push(new CerebrasProvider((env as { CEREBRAS_API_KEY?: string }).CEREBRAS_API_KEY, CEREBRAS_GPT_OSS_120B_MODEL, ai, gatewayId));
   }
   const l2: ReasoningProvider[] = [];
   if (config.l2) {
