@@ -51,4 +51,6 @@ Event JSON requires `id`, `type`, `occurredAt` and `payload`. `serve` prints its
 
 ## Real-environment verification
 
+The staging web tester can use a dedicated `SF_AUTH_SNAPSHOT_CALLER_KEY` for saved Salesforce agents. Salesforce Auth must hold the matching `AUTH_CALLER_KEY_AGENTCODE_SNAPSHOTS` secret. Set `CEREBRAS_API_KEY` on the staging web Worker to enable the same first alternate reasoning provider as the staging gateway. The web Worker has its own secret bindings.
+
 Run `bun run --cwd agentcode test:live`. It requires the private encryption key and Wrangler authentication, and uses billable hosted inference. Tests exercise the runtime-status application through actual Worker processes, hosted model execution, D1 grounding, procedures, nested packages, supervisor tasks, authenticated HTTP/service bindings, event/cron delivery, CLI entry points, budgets and escalation. A separate Wrangler CLI process queries and decrypts persisted D1 sessions and turns to verify results. No mocked backend or scripted model response is used by this suite. These checks establish local runner behavior, without claiming Salesforce runtime parity.
