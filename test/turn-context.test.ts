@@ -2,7 +2,7 @@ import { afterEach, describe, expect, test } from 'bun:test';
 import type { GatewayEnv } from '../src/gateway-env.ts';
 import { HttpError } from '../src/gateway-env.ts';
 import { proxyTurn } from '../src/proxy-turn.ts';
-import { resetApiVersionCacheForTests } from '../src/escalate.ts';
+import { resetApiVersionCacheForTests, resetConnectionCacheForTests } from '../src/escalate.ts';
 import { decodeSpoofVerdicts, encodeSpoofVerdicts, linkedContext, parseSuppliedLinked, verifyTurnContext } from '../src/turn-context.ts';
 
 const TEAM = 'd1_org-00Dg5000';
@@ -23,6 +23,7 @@ afterEach(() => {
   globalThis.fetch = realFetch;
   fetchQueue = [];
   resetApiVersionCacheForTests();
+  resetConnectionCacheForTests();
 });
 function stubFetch() {
   globalThis.fetch = (async () => {
@@ -328,6 +329,45 @@ describe('verifyTurnContext folded fast path + legacy fallback', () => {
     expect(two.linked['SessionId']).toBe(SESSION_ID);
     // One version fetch serving two verifies (queue would misalign on a
     // second discovery).
+    expect(fetchQueue).toHaveLength(0);
+  });
+  test('channel token is minted once per scope across verifies (COST-23)', async () => {
+    stubFetch();
+    let tokenCalls = 0;
+    const env = makeEnv();
+    const binding = env.SF_AUTH as unknown as { getTokenForChannel: (...args: never[]) => Promise<unknown> };
+    const inner = binding.getTokenForChannel.bind(binding);
+    binding.getTokenForChannel = (async (...args: never[]) => { tokenCalls++; return inner(...args); });
+    const row = { records: [{ Id: SESSION_ID, MessagingEndUserId: ENDUSER_ID }] };
+    fetchQueue = [jsonOk([{ version: '68.0' }]), jsonOk(row), jsonOk(row)];
+    await verifyTurnContext(env, scopeOf(), undefined);
+    await verifyTurnContext(env, scopeOf(), undefined);
+    expect(tokenCalls).toBe(1);
+    expect(fetchQueue).toHaveLength(0);
+    // A reset re-mints on the next verify (version stays cached: one fetch).
+    resetConnectionCacheForTests();
+    stubFetch();
+    fetchQueue = [jsonOk(row)];
+    await verifyTurnContext(env, scopeOf(), undefined);
+    expect(tokenCalls).toBe(2);
+    expect(fetchQueue).toHaveLength(0);
+  });
+  test('expired token responses are never served from cache', async () => {
+    stubFetch();
+    let tokenCalls = 0;
+    const env = makeEnv();
+    // Expired marker: 1s in the past (origin: any past instant proves the
+    // fail-safe; the value itself is arbitrary test data).
+    const TOKEN_EXPIRED_AGO_MS = 1000;
+    (env.SF_AUTH as unknown as { getTokenForChannel: () => Promise<unknown> }).getTokenForChannel = async () => {
+      tokenCalls++;
+      return { accessToken: 'tok-live', instanceUrl: INSTANCE, expiresAt: Date.now() - TOKEN_EXPIRED_AGO_MS, orgId: ORG, teamId: TEAM };
+    };
+    const row = { records: [{ Id: SESSION_ID, MessagingEndUserId: ENDUSER_ID }] };
+    fetchQueue = [jsonOk([{ version: '68.0' }]), jsonOk(row), jsonOk(row)];
+    await verifyTurnContext(env, scopeOf(), undefined);
+    await verifyTurnContext(env, scopeOf(), undefined);
+    expect(tokenCalls).toBe(2);
     expect(fetchQueue).toHaveLength(0);
   });
 });

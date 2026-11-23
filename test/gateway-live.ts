@@ -298,7 +298,11 @@ try {
 
   /* ------------------------------------------------- PartyKit WebSocket */
   const wsResult = await new Promise<Record<string, unknown>>((done, fail) => {
-    const ws = new WebSocket(`ws://127.0.0.1:${GATEWAY_PORT}/parties/session-room/${sessionId}?access_token=${encodeURIComponent(token)}`);
+    // Header auth (SEC-20): the gateway no longer reads ?access_token=.
+    // Bun's WS client supports headers; browser clients use the SSE stream.
+    const ws = new WebSocket(`ws://127.0.0.1:${GATEWAY_PORT}/parties/session-room/${sessionId}`, {
+      headers: { Authorization: 'Bearer ' + token },
+    });
     const timer = setTimeout(() => fail(new Error('WS_TIMEOUT')), 180_000);
     ws.onmessage = (event) => {
       const data = JSON.parse(String(event.data)) as Record<string, unknown>;

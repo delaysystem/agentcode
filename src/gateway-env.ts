@@ -80,3 +80,26 @@ export class HttpError extends Error {
 }
 
 export const httpError = (status: number, code: string) => new HttpError(status, code);
+
+/** Header-only bearer extraction (SEC-20): tokens in `?access_token=` leak
+ * into access logs, error reports, and browser history. Callers that cannot
+ * set headers (browser WebSocket) must use the SSE stream or a Bun/Node WS
+ * client with an Authorization header instead. Lives here (not
+ * gateway-core) so bun tests can import it without the compiler graph. */
+export function bearerToken(request: Request): string | null {
+  const header = request.headers.get('Authorization');
+  const match = header?.match(/^Bearer\s+(.+)$/i);
+  return match ? match[1].trim() : null;
+}
+
+/** Runs an idempotent terminal mark twice at most (FLK-27): transient store
+ * blips are the common cause of a lost mark; a persistent failure rethrows
+ * for the caller to escalate. Only for idempotent marks (same UPDATE by PK);
+ * never for non-idempotent work. */
+export async function attemptMarkTwice(mark: () => Promise<unknown>): Promise<void> {
+  try {
+    await mark();
+  } catch {
+    await mark();
+  }
+}

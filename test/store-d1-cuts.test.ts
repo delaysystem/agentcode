@@ -80,11 +80,16 @@ describe('Store D1 write/read cuts', () => {
     const owner = await store.acquire(tenant, 's2');
     __resetStoreCachesForTests(); // evict the acquire timestamp: owner unknown
     const tenantTok = store.token(tenant);
-    const before = (sqlite.query('SELECT expires AS e FROM leases WHERE tenant=? AND session=?').get(tenantTok, 's2') as { e: number }).e;
-    await Bun.sleep(5);
+    // Backdate instead of sleeping (FLK-37): the grant is now()+240s (see
+    // Store.acquire), so minus half stays a valid lease (save's expires>now
+    // guard passes) while a skipped refresh would leave this exact value
+    // behind. No clock race: after > backdated proves the UPDATE ran.
+    const LEASE_BACKDATE_MS = 120_000;
+    const backdated = Date.now() + LEASE_BACKDATE_MS;
+    sqlite.query('UPDATE leases SET expires = ? WHERE tenant=? AND session=?').run(backdated, tenantTok, 's2');
     await store.save(s, owner);
     const after = (sqlite.query('SELECT expires AS e FROM leases WHERE tenant=? AND session=?').get(tenantTok, 's2') as { e: number }).e;
-    expect(after).toBeGreaterThan(before);
+    expect(after).toBeGreaterThan(backdated);
     await store.release(tenant, 's2', owner);
   });
 

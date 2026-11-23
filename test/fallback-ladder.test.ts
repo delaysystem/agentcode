@@ -352,13 +352,16 @@ test('spent turn budget skips rungs without starting attempts', async () => {
 });
 
 test('a slow primary falls through to L1 on the tail budget, not the turn budget', async () => {
-  const primary: any = { ...fakeProvider(), call: () => new Promise((resolve) => setTimeout(() => resolve({ reply: 'slow' }), 1500)) };
+  // Never-resolving primary (FLK-35): the old 1500ms-resolving variant raced
+  // two timers (1500ms answer vs 1000ms tail cap) and dangled a resolve past
+  // the test. One timer can only fire one way: the tail cap moves on.
+  const primary: any = { ...fakeProvider(), call: () => new Promise(() => {}) };
   const l1 = fakeProvider({ value: { reply: 'fast' } });
   const { ladder } = ladderOf(primary, [l1], [], { FALLBACK_PRIMARY_TAIL_MS: '1000' });
   ladder.setLadderContext({ deadline: () => Date.now() + 60_000 });
   const started = Date.now();
   await expect(ladder.call('infer', {}, 1, 0)).resolves.toEqual({ reply: 'fast' });
-  // The 1500ms primary never gets to win: the 1000ms tail cap moves on.
+  // The stalled primary never gets to win: the 1000ms tail cap moves on.
   expect(Date.now() - started).toBeLessThan(5000);
   expect(ladder.lastLadderTrace).toMatchObject([
     { rung: 'primary', ok: false, errorCode: 'PRIMARY_TAIL_TIMEOUT' },
@@ -871,32 +874,76 @@ test('hedge wins when primary stalls; winner telemetry and metrics follow the ra
   expect(ladderMetricsSnapshot().primaryWins).toBe(0);
 });
 
+// Timer-lifecycle spy (FLK-35): proves hedge cancellation/disablement by
+// observing schedule/clear calls instead of sleeping past wall-clock delays.
+// Hedge timers are identified by their configured delay, unique within each
+// test (provider and budget timers use different delays); the scheduled()
+// count pins that identification — a collision fails loudly, never vacuously.
+function spyHedgeTimers(hedgeDelayMs: number) {
+  const realSetTimeout = globalThis.setTimeout;
+  const realClearTimeout = globalThis.clearTimeout;
+  let scheduled = 0;
+  const pending = new Set<unknown>();
+  (globalThis as any).setTimeout = ((fn: (...args: any[]) => void, ms?: number, ...rest: any[]) => {
+    const timer = realSetTimeout(fn, ms, ...rest);
+    if (ms === hedgeDelayMs) { scheduled++; pending.add(timer); }
+    return timer;
+  }) as typeof setTimeout;
+  (globalThis as any).clearTimeout = ((timer: unknown) => {
+    pending.delete(timer);
+    return realClearTimeout(timer as Parameters<typeof clearTimeout>[0]);
+  }) as typeof clearTimeout;
+  return {
+    scheduled: () => scheduled,
+    pending: () => pending.size,
+    restore: () => { globalThis.setTimeout = realSetTimeout; globalThis.clearTimeout = realClearTimeout; },
+  };
+}
+
 test('healthy primary wins and the delayed hedge is cancelled (no duplicate inference)', async () => {
   const primary = delayedProvider('primary', 5, { lane: 'primary' });
   const hedge = delayedProvider('hedge', 5, { lane: 'hedge' });
+  // Single source for the config and the spy: the spy identifies the hedge
+  // timer by this delay, so they cannot drift apart.
+  const HEDGE_DELAY_MS = 200;
   const { ladder } = ladderOf(primary, [], [hedge], {
-    MODEL_HEDGE: 'on', MODEL_HEDGE_DELAY_MS: '200', MODEL_HEDGE_LANE: 'l2', FALLBACK_MIN_RUNG_MS: '0',
+    MODEL_HEDGE: 'on', MODEL_HEDGE_DELAY_MS: String(HEDGE_DELAY_MS), MODEL_HEDGE_LANE: 'l2', FALLBACK_MIN_RUNG_MS: '0',
   });
   ladder.setLadderContext({ deadline: () => Date.now() + 5_000 });
-  const value = await ladder.call('synthesize', {}, 1, 0);
-  expect(value).toEqual({ lane: 'primary' });
-  expect(ladderMetricsSnapshot().primaryWins).toBe(1);
-  expect(ladderMetricsSnapshot().hedgeWins).toBe(0);
-  // Wait past the cancelled hedge delay and assert it never fired.
-  await new Promise((resolve) => setTimeout(resolve, 250));
-  expect(hedge.calls).toEqual([]);
+  const timers = spyHedgeTimers(HEDGE_DELAY_MS);
+  try {
+    const value = await ladder.call('synthesize', {}, 1, 0);
+    expect(value).toEqual({ lane: 'primary' });
+    expect(ladderMetricsSnapshot().primaryWins).toBe(1);
+    expect(ladderMetricsSnapshot().hedgeWins).toBe(0);
+    // Scheduled exactly once, then cleared: cancelled, not merely unfired-yet.
+    expect(timers.scheduled()).toBe(1);
+    expect(timers.pending()).toBe(0);
+    expect(hedge.calls).toEqual([]);
+  } finally {
+    timers.restore();
+  }
 });
 
 test('hedge is operation-scoped: non-listed operations use the plain ladder', async () => {
   const primary = delayedProvider('primary', 10, { lane: 'primary' });
   const hedge = delayedProvider('hedge', 5, { lane: 'hedge' });
+  // Single source for the config and the spy (see the test above).
+  const HEDGE_DELAY_MS = 20;
   const { ladder } = ladderOf(primary, [], [hedge], {
-    MODEL_HEDGE: 'on', MODEL_HEDGE_DELAY_MS: '20', MODEL_HEDGE_OPERATIONS: 'synthesize', FALLBACK_MIN_RUNG_MS: '0',
+    MODEL_HEDGE: 'on', MODEL_HEDGE_DELAY_MS: String(HEDGE_DELAY_MS), MODEL_HEDGE_OPERATIONS: 'synthesize', FALLBACK_MIN_RUNG_MS: '0',
   });
   ladder.setLadderContext({ deadline: () => Date.now() + 5_000 });
-  expect(await ladder.call('infer', {}, 1, 0)).toEqual({ lane: 'primary' });
-  await new Promise((resolve) => setTimeout(resolve, 50));
-  expect(hedge.calls).toEqual([]);
+  const timers = spyHedgeTimers(HEDGE_DELAY_MS);
+  try {
+    expect(await ladder.call('infer', {}, 1, 0)).toEqual({ lane: 'primary' });
+    // No hedge timer was ever armed for the non-listed operation — stronger
+    // than "didn't fire within 50ms" (which a merely-slow hedge also passes).
+    expect(timers.scheduled()).toBe(0);
+    expect(hedge.calls).toEqual([]);
+  } finally {
+    timers.restore();
+  }
 });
 
 test('fast primary failure still falls through to L1 even with the hedge armed', async () => {

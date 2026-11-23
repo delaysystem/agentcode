@@ -37,6 +37,27 @@ export const PROXY_TURN_IDEMPOTENCY_ENDPOINT = 'RPC agentTurn';
 export const PROXY_CONVERSATION_CHANNEL_PREFIX = 'sf-proxy:';
 /** Visitor text bound, mirrored from the proxy contract (AGENT_TEXT_MAX). */
 export const PROXY_TURN_TEXT_MAX = 4096;
+// Counted-conversation TTL (COST-24): Panel's check-and-count is durable and
+// idempotent (rechecks return duplicate:true, never double-count), so an
+// isolate may skip rechecks for conversations it already saw counted — the
+// recreate-after-404 path that otherwise pays a panel RPC per retry. 1h
+// covers recreate bursts after deploys/evictions; isolates recycle in
+// minutes-to-hours anyway, so longer buys nothing. Denials and fail-open
+// verdicts are never cached (teams upgrade; degraded panels may not count).
+export const PROXY_USAGE_COUNTED_TTL_MS = 60 * 60_000;
+// Cap: one entry per recently-counted conversation (~100B key); 10k bounds
+// the isolate to ~1MB worst case before oldest-evict.
+export const PROXY_USAGE_COUNTED_CAP = 10_000;
+const countedConversations = new Map<string, number>();
+/** Test-only reset for the counted-conversation cache. */
+export const resetCountedConversationsForTests = () => { countedConversations.clear(); };
+function rememberCounted(key: string): void {
+  if (countedConversations.size >= PROXY_USAGE_COUNTED_CAP) {
+    const oldest = countedConversations.keys().next();
+    if (!oldest.done) countedConversations.delete(oldest.value);
+  }
+  countedConversations.set(key, Date.now());
+}
 
 const TIMESTAMP_RE = /^\d{10}$/;
 const NONCE_RE = /^[A-Za-z0-9_-]{24}$/;
@@ -463,8 +484,15 @@ export async function proxyTurn(
     // Usage gate: unpinned means a NEW conversation (pinned turns resume and
     // are never recounted — caps count starts, messages are unlimited). The
     // Panel check is atomic and idempotent, so recreate paths and retries
-    // cannot double-count. Denials return here, before any session exists.
-    const usage = await checkConversationUsage(env, identity.teamId, input.conversationId);
+    // cannot double-count. A conversation this isolate already saw counted
+    // skips the RPC (COST-24): Panel would answer duplicate:true anyway.
+    // Denials return here, before any session exists.
+    const countedKey = `${identity.teamId}\0${input.conversationId}`;
+    const countedAt = countedConversations.get(countedKey);
+    const usage = countedAt !== undefined && Date.now() - countedAt < PROXY_USAGE_COUNTED_TTL_MS
+      ? { allowed: true as const, reason: null, duplicate: true, overcapAction: 'reply' as const, failOpen: false }
+      : await checkConversationUsage(env, identity.teamId, input.conversationId);
+    if (usage.allowed && !usage.failOpen) rememberCounted(countedKey);
     if (!usage.allowed) {
       try {
         console.log(JSON.stringify({

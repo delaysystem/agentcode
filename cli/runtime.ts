@@ -18,6 +18,7 @@ import { TraceRecorder } from './trace.ts';
 import { parseToolProxyScope, type SignedSearcherBinding } from './searcher.ts';
 import { wrapModerateWithCache } from './moderation-cache.ts';
 import type { SignedWarmupBinding } from './sf-warmup.ts';
+import { buildAgentforceInput, actionFunction, expandRecordInfos, normalizeDateArguments, normalizeNumericArguments, userInputFunction, suppliedAgentforceProfile } from './agentforce-input.ts';
 
 type VerbatimMergeRequirement={value:string;fallback:'repair'|'append';visibility:'natural'|'internal'};
 function mergeRequirements(results:any[]):VerbatimMergeRequirement[] {
@@ -36,7 +37,6 @@ function missingVerbatimValues(text:string,requirements:VerbatimMergeRequirement
 export function maxToolRounds(policy:any):number {const v=policy?.budgets?.maxToolRounds;return Math.min(3,Number.isInteger(v)?v:3);}
 function appendVerbatimValues(text:string,requirements:VerbatimMergeRequirement[]) {return text.trimEnd()+'\n'+requirements.filter(requirement=>requirement.visibility==='natural').map(requirement=>requirement.value).join('\n');}
 const internalMergeDisclosure=/\b(?:raw|database|observations?|serialized|json|variables?|merge fields?|templates?|providers?|queries?)\b/i;
-import { buildAgentforceInput, actionFunction, expandRecordInfos, normalizeDateArguments, normalizeNumericArguments, userInputFunction, suppliedAgentforceProfile } from './agentforce-input.ts';
 
 const ajv=new Ajv({strict:false,allErrors:true});
 const inferValid=ajv.compile(inferenceSchema),synthesisValid=ajv.compile(synthesisSchema),planValid=ajv.compile(planSchema),fusedValid=ajv.compile(fusedSchema);

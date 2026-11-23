@@ -29,18 +29,29 @@ function sessionFor() {
   };
 }
 
+// Failure-detection bound only (FLK-34): sequential gates would deadlock the
+// rendezvous below (moderate waits for a handoff that never starts), so the
+// watchdog converts the hang into a named failure. The success path never
+// touches a clock: overlap is proven by the gate release, not by timing.
+const SEQUENTIAL_GATES_WATCHDOG_MS = 2000;
+
 test('input moderate and handoff overlap instead of running sequentially', async () => {
-  let moderateEntered = false, handoffEntered = false, moderateSawHandoff = false;
+  let moderateEntered = false, handoffEntered = false;
+  let releaseHandoff!: () => void;
+  const handoffStarted = new Promise<void>((resolve) => { releaseHandoff = resolve; });
   const integrations = {
     moderate: async () => {
       moderateEntered = true;
-      // Sequential gates would deadlock this poll: handoff only starts after
-      // moderate returns. Parallel gates let handoff start while we wait.
-      const deadline = Date.now() + 2000;
-      while (!handoffEntered && Date.now() < deadline) await new Promise((r) => setTimeout(r, 1));
-      moderateSawHandoff = handoffEntered;
+      // Parallel gates (Promise.all) start handoff while moderate waits, so
+      // the release below fires. Sequential gates deadlock: the watchdog is
+      // the only thing that can reject, with a mechanism-naming error.
+      await Promise.race([
+        handoffStarted,
+        new Promise<never>((_, reject) => setTimeout(
+          () => reject(new Error('TRUST_GATES_RAN_SEQUENTIALLY')), SEQUENTIAL_GATES_WATCHDOG_MS)),
+      ]);
     },
-    handoff: async () => { handoffEntered = true; return true; },
+    handoff: async () => { handoffEntered = true; releaseHandoff(); return true; },
   };
   const runtime = runtimeFor(integrations);
   const { s, message, turn } = sessionFor();
@@ -48,7 +59,6 @@ test('input moderate and handoff overlap instead of running sequentially', async
   const result = await runtime.executeUser(s, 'owner', message, turn);
   expect(moderateEntered).toBe(true);
   expect(handoffEntered).toBe(true);
-  expect(moderateSawHandoff).toBe(true);
   expect(result.turnOutput.conversationalTextGenerator).toBe('laya');
   expect(result.failure).toBeUndefined();
 });

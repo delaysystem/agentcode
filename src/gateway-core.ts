@@ -12,11 +12,14 @@ import { validateTimeZone } from '../cli/time-context.ts';
 import { evaluateCel, precompileCel } from '../../n-cel/src/index.ts';
 import { CEL_ENGINE_VERSION } from '../web/cel-version.gen.ts';
 import type { CorpusSource } from '../web/corpora.gen.ts';
-// The 6MB corpus bundle lazy-loads: Salesforce-snapshot turns (the proxy
-// path) never touch it, so cold isolates skip its evaluation. Local-script
-// callers pay the import on first use only. Version stays static (tiny).
-const loadCorpus = () => import('../web/corpora.gen.ts');
-import { HttpError, httpError, type GatewayEnv, type PanelIdentity } from './gateway-env.ts';
+// Lazy corpus access lives in ./corpus.ts (memoized module + shared index);
+// local-script callers pay the 6MB import on first use only, snapshot turns
+// never touch it. Version stays static (tiny).
+import { corpusById, corpusIds, loadCorpus } from './corpus.ts';
+import { HttpError, attemptMarkTwice, bearerToken, httpError, type GatewayEnv, type PanelIdentity } from './gateway-env.ts';
+import { publishSessionEventBestEffort } from './realtime.ts';
+export { bearerToken } from './gateway-env.ts';
+export { publishSessionEvent, publishSessionEventBestEffort, realtimePublishFailures, resetRealtimePublishFailuresForTests } from './realtime.ts';
 import { linkedContext } from './turn-context.ts';
 import { resolveTeamAi, throwKeyRequired } from './team-usage.ts';
 import { maybeEscalateHandoffTurn, unpauseSessionAfterHookFailure } from './escalate.ts';
@@ -116,13 +119,6 @@ export async function verifyPanelToken(env: GatewayEnv, token: string): Promise<
   return identity;
 }
 
-export function bearerToken(request: Request): string | null {
-  const header = request.headers.get('Authorization');
-  const match = header?.match(/^Bearer\s+(.+)$/i);
-  if (match) return match[1].trim();
-  return new URL(request.url).searchParams.get('access_token');
-}
-
 export async function requireAuth(env: GatewayEnv, request: Request): Promise<PanelIdentity> {
   const token = bearerToken(request);
   if (!token) throw httpError(401, 'UNAUTHORIZED');
@@ -155,13 +151,12 @@ export async function resolveScript(raw: unknown): Promise<CorpusSource> {
   if (!id || id.length > 512 || id.includes('\\') || id.startsWith('/') || id.split('/').some((p) => p === '..' || p === '')) {
     throw httpError(400, 'AGENT_SCRIPT_INVALID');
   }
-  const { SOURCES } = await loadCorpus();
-  const found = SOURCES.find((s) => s.id === id);
+  const found = await corpusById(id);
   if (!found) throw httpError(404, 'AGENT_SCRIPT_NOT_FOUND');
   return found;
 }
 
-export const listScripts = async () => (await loadCorpus()).SOURCES.map((s) => s.id);
+export const listScripts = async () => [...(await corpusIds())];
 
 /* -------------------------------------------- Salesforce saved agents (D1) */
 
@@ -441,7 +436,11 @@ export async function runMessage(env: GatewayEnv, identity: PanelIdentity, sessi
   try {
     await maybeEscalateHandoffTurn(env, identity, session, view);
   } catch (error) {
-    await unpauseSessionAfterHookFailure(store(env), session.tenant, session.workerSession).catch(() => {});
+    // FLK-27: unpauseSessionAfterHookFailure never throws by contract, but if
+    // that contract ever breaks the failure must be observable (a stuck
+    // HANDOFF_PAUSED wedges every later turn), never mask the hook error.
+    await unpauseSessionAfterHookFailure(store(env), session.tenant, session.workerSession)
+      .catch((unpauseError) => console.error(JSON.stringify({ level: 'error', event: 'hook_unpause_failed', error: String((unpauseError as Error)?.message ?? unpauseError) })));
     throw error;
   }
   return view;
@@ -590,17 +589,6 @@ export async function deleteChannel(env: GatewayEnv, identity: PanelIdentity, id
   return { deleted: id };
 }
 
-/* ------------------------------------------------------------- realtime */
-
-export async function publishSessionEvent(env: GatewayEnv, gatewaySessionId: string, payload: Record<string, unknown>) {
-  const stub = env.SESSION_ROOM.getByName(gatewaySessionId);
-  const response = await stub.fetch('https://session-room/publish', {
-    method: 'POST', headers: { 'Content-Type': 'application/json', 'X-Gateway-Publish': '1' },
-    body: JSON.stringify(payload),
-  });
-  if (!response.ok) throw new Error('REALTIME_PUBLISH_FAILED_' + response.status);
-}
-
 /* ------------------------------------------------------------- webhooks */
 
 const hmacHex = (secret: string, data: string) =>
@@ -700,17 +688,26 @@ export async function processWebhook(env: GatewayEnv, message: { tenant: string;
       status = result.matched ? 'DELIVERED' : 'IGNORED';
       view = { sessionStatus: status, turn: result.deliveries?.[0]?.turn ?? null, deliveries: result.deliveries?.map((d: any) => ({ trigger: d.trigger })) };
     }
-    await publishSessionEvent(env, session.id, {
+    await publishSessionEventBestEffort(env, session.id, {
       type: 'turn', source: 'webhook', eventId: message.event.id, sessionId: session.id,
       sessionStatus: status, turn: view.turn ?? null,
-    }).catch((e) => console.error(JSON.stringify({ level: 'error', event: 'realtime_publish_failed', error: String(e) })));
+    });
     await sendCallback(env, channel, secret, {
       eventId: message.event.id, channel: channel.name, sessionId: session.id,
       status, reply: turnReply(view), pendingAction: view.pendingAction ?? null,
     }, message.event.id + ':' + session.id);
     await setStatus('PROCESSED', { sessionId: session.id, sessionStatus: status });
   } catch (e) {
-    await setStatus('FAILED', { error: (e as Error).message }).catch(() => {});
+    // FLK-27: the FAILED mark is the ops-visible terminal state. Retry once
+    // (transient D1 blips are the common cause), then escalate loudly: the
+    // queue redelivery re-runs this handler (re-marking PROCESSING), and
+    // retention purges rows quiet for 7 days, so a lost mark self-heals —
+    // but only if someone sees it happened.
+    try {
+      await attemptMarkTwice(() => setStatus('FAILED', { error: (e as Error).message }));
+    } catch (markError) {
+      console.error(JSON.stringify({ level: 'error', event: 'webhook_status_failed', error: String((markError as Error)?.message ?? markError) }));
+    }
     throw e;
   }
 }
@@ -726,7 +723,7 @@ export async function processCron(env: GatewayEnv, message: { tenant: string; ch
     const session = await getGatewaySession(env, identity, row.gateway_session_id);
     const result = await cmd(env, 'cron', { bundle: session.bundle, tenant: channel.tenant, context: session.context, inputs: {} });
     for (const delivery of result.deliveries ?? []) {
-      await publishSessionEvent(env, session.id, { type: 'turn', source: 'cron', sessionId: session.id, turn: delivery.turn }).catch(() => {});
+      await publishSessionEventBestEffort(env, session.id, { type: 'turn', source: 'cron', sessionId: session.id, turn: delivery.turn });
       await sendCallback(env, channel, secret, {
         channel: channel.name, sessionId: session.id, status: delivery.turn?.failure ? 'FAILURE' : 'DELIVERED',
         trigger: delivery.trigger, reply: delivery.turn?.turnOutput?.conversationalText ?? null,

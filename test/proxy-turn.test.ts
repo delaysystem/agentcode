@@ -12,11 +12,11 @@ import { decodeSpoofVerdicts } from '../src/turn-context.ts';
 import {
   AGENT_RPC_CALLER_ID, AgentTurnBroker, PROXY_CONVERSATION_CHANNEL_PREFIX,
   PROXY_TURN_IDEMPOTENCY_ENDPOINT, PROXY_TURN_SERVICE_USER, PROXY_TURN_TEXT_MAX,
-  agentRpcKeys, agentTurnHandler, parseProxyTurnInput, proxyTurn,
+  agentRpcKeys, agentTurnHandler, parseProxyTurnInput, proxyTurn, resetCountedConversationsForTests,
   shapeProxyTurnResult, verifyAgentEnvelope, wireToProxyInput,
   type ProxyTurnDeps,
 } from '../src/proxy-turn.ts';
-import { resetApiVersionCacheForTests } from '../src/escalate.ts';
+import { resetApiVersionCacheForTests, resetConnectionCacheForTests } from '../src/escalate.ts';
 import { resetTeamAiCacheForTests } from '../src/team-usage.ts';
 
 const KEY = 'test-proxy-agent-key-0123456789abcdef';
@@ -82,6 +82,8 @@ afterEach(() => {
   globalThis.fetch = realFetch;
   fetchQueue = [];
   resetApiVersionCacheForTests();
+  resetConnectionCacheForTests();
+  resetCountedConversationsForTests();
 });
 function stubFetch() {
   globalThis.fetch = (async () => {
@@ -478,7 +480,12 @@ describe('proxyTurn orchestration (pin + idempotency)', () => {
     const { calls, deps } = makeDeps();
     const first = await proxyTurn(env, IDENTITY, inputOf(), deps);
     const replay = await proxyTurn(env, IDENTITY, inputOf(), deps);
-    expect(replay).toEqual(first);
+    // The stored row keeps idemMs 0 by design (shaped before the write) while
+    // the live response carries the measured value, so a bare toEqual races
+    // the millisecond boundary. Pin the documented stored shape, then compare
+    // everything else exactly.
+    expect(replay.spans.idemMs).toBe(0);
+    expect({ ...replay, spans: { ...replay.spans, idemMs: first.spans.idemMs } }).toEqual(first);
     expect(calls.filter(([k]) => k === 'run')).toHaveLength(1);
   });
 
@@ -857,6 +864,42 @@ describe('usage gate (check-and-count on session-create)', () => {
     const third = await proxyTurn(env, IDENTITY, inputOf({ conversationId: 'conv-3', messageId: 'm-3', requestKey: 'rk-3' }), deps);
     expect(third.reply).toBe('reply:hello');
     expect(calls.filter(([k]) => k === 'create')).toHaveLength(2);
+  });
+
+  test('recreate after pin loss skips the Panel recheck for counted conversations (COST-24)', async () => {
+    const env = usageEnv();
+    const { calls, deps } = makeDeps();
+    stubPanel({ allowed: true });
+    let usageFetches = 0;
+    const panelStub = globalThis.fetch;
+    globalThis.fetch = (async (url: unknown, init?: RequestInit) => {
+      if (String(url).includes('/internal/usage/check')) usageFetches++;
+      return (panelStub as typeof fetch)(url as string, init);
+    }) as typeof fetch;
+    await proxyTurn(env, IDENTITY, inputOf({ conversationId: 'conv-counted' }), deps);
+    expect(calls.filter(([k]) => k === 'create')).toHaveLength(1);
+    expect(usageFetches).toBe(1);
+    // Drop the pin (D1 eviction): the next turn recreates the session, but
+    // the usage RPC must not refire — Panel would answer duplicate:true.
+    await env.STATE.prepare('DELETE FROM gateway_conversations WHERE tenant = ? AND subject = ?')
+      .bind(TEAM, 'conv-counted').run();
+    const second = await proxyTurn(env, IDENTITY, inputOf({ conversationId: 'conv-counted', messageId: 'm-2', requestKey: 'rk-2' }), deps);
+    expect(second.reply).toBe('reply:hello');
+    expect(calls.filter(([k]) => k === 'create')).toHaveLength(2);
+    expect(usageFetches).toBe(1);
+  });
+
+  test('denials are never cached: the next turn rechecks Panel', async () => {
+    const env = usageEnv();
+    const { calls, deps } = makeDeps();
+    stubPanel({ allowed: false, reason: 'over_cap', overcapAction: 'reply' }, { allowed: true });
+    const denied = await proxyTurn(env, IDENTITY, inputOf({ conversationId: 'conv-deny' }), deps);
+    expect(denied.failure).toBe('OVER_CAP_LIMIT');
+    // Same conversation, fresh requestKey: a cached denial would deny again
+    // without consuming the queue; the recheck consumes {allowed:true}.
+    const retry = await proxyTurn(env, IDENTITY, inputOf({ conversationId: 'conv-deny', messageId: 'm-2', requestKey: 'rk-2' }), deps);
+    expect(retry.reply).toBe('reply:hello');
+    expect(calls.filter(([k]) => k === 'create')).toHaveLength(1);
   });
 
   test('mid-session key delete shapes unavailable without running inference', async () => {

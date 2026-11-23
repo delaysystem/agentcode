@@ -9,7 +9,7 @@ import { HttpError, httpError, type GatewayEnv, type GatewayQueueMessage, type P
 import {
   acceptWebhook, checkRateLimit, closeSession, configureSession, continueStub, createChannel,
   createSession, deleteChannel, deliverEvent, enqueueCronChannels, eraseSubject, getGatewaySession,
-  getSnapshot, getTurns, listChannels, listScripts, listSfAgents, processCron, processWebhook, publishSessionEvent,
+  getSnapshot, getTurns, listChannels, listScripts, listSfAgents, processCron, processWebhook, publishSessionEventBestEffort,
   readBounded, requireAuth, runMessage, verifyWebhook,
 } from './gateway-core.ts';
 import { SessionRoom } from './session-room.ts';
@@ -162,7 +162,7 @@ export default {
         return await idempotent(env, identity, request, raw, async () => {
           const body = await createSession(env, identity, JSON.parse(raw), request.headers.get('X-Agent-Script'));
           const { status, ...view } = body;
-          ctx.waitUntil(publishSessionEvent(env, view.id, { type: 'init', source: 'api', ...view }).catch(() => {}));
+          ctx.waitUntil(publishSessionEventBestEffort(env, view.id, { type: 'init', source: 'api', ...view }));
           return { status, body: view };
         });
       }
@@ -201,7 +201,7 @@ export default {
           const raw = await readBounded(request, 131_072);
           return await idempotent(env, identity, request, raw, async () => {
             const view = await runMessage(env, identity, session, JSON.parse(raw));
-            ctx.waitUntil(publishSessionEvent(env, session.id, { type: 'turn', source: 'api', ...view }).catch(() => {}));
+            ctx.waitUntil(publishSessionEventBestEffort(env, session.id, { type: 'turn', source: 'api', ...view }));
             return { status: 200, body: view };
           });
         }
@@ -209,7 +209,7 @@ export default {
           const raw = await readBounded(request, 262_144);
           return await idempotent(env, identity, request, raw, async () => {
             const view = await continueStub(env, identity, session, JSON.parse(raw));
-            ctx.waitUntil(publishSessionEvent(env, session.id, { type: 'turn', source: 'api', ...view }).catch(() => {}));
+            ctx.waitUntil(publishSessionEventBestEffort(env, session.id, { type: 'turn', source: 'api', ...view }));
             return { status: 200, body: view };
           });
         }

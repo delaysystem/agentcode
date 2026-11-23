@@ -160,13 +160,56 @@ function mapRpcError(error: unknown): HttpError {
   return httpError(502, 'SF_AUTH_UPSTREAM_FAILED');
 }
 
-async function withTimeout<T>(operation: () => Promise<T>, timeoutMs: number): Promise<T> {
+/** Races an operation against a timeout plus an optional caller signal.
+ * FLK-08: the sf-auth RPC binding has no cancel endpoint, so a timeout
+ * cannot stop the underlying call — the loser keeps running. What this
+ * fixes is the waiter's side: the timer is always cleared, an aborted or
+ * timed-out waiter is released (pre-start aborts never invoke the
+ * operation at all), and the late settlement is observed (logged with the
+ * caller label) instead of escaping as an unhandled rejection. A late
+ * resolve is ignored; a late rejection is swallowed loudly, never silently.
+ * Exported for unit tests; production callers go through resolveConnection. */
+export async function withTimeout<T>(
+  operation: () => Promise<T>, timeoutMs: number, opts?: { signal?: AbortSignal; label?: string },
+): Promise<T> {
+  if (opts?.signal?.aborted) throw new Error('SF_AUTH_RPC_TIMEOUT');
   let timer: ReturnType<typeof setTimeout> | undefined;
+  // Single abort listener (removed in finally): releases the waiter and
+  // drops the timer; the in-flight RPC still runs to observed completion.
+  let abortReject: ((error: Error) => void) | null = null;
+  const onAbort = () => {
+    clearTimeout(timer);
+    abortReject?.(new Error('SF_AUTH_RPC_TIMEOUT'));
+  };
+  opts?.signal?.addEventListener('abort', onAbort, { once: true });
   try {
-    return await Promise.race([operation(), new Promise<never>((_, reject) => {
-      timer = setTimeout(() => reject(new Error('SF_AUTH_RPC_TIMEOUT')), timeoutMs);
-    })]);
-  } finally { clearTimeout(timer); }
+    const op = operation();
+    let released = false;
+    // Observe the loser: a waiter released by timeout/abort leaves the RPC
+    // in flight; its eventual settlement must be logged, and a late
+    // rejection must not surface as an unhandled rejection. (Attached before
+    // the race, so a winning settlement sees released=false and stays quiet.)
+    void op.then(
+      () => { if (released) console.log(JSON.stringify({ event: 'rpc_late_settle', label: opts?.label ?? 'escalate-rpc', outcome: 'resolved' })); },
+      (error) => { if (released) console.log(JSON.stringify({ event: 'rpc_late_settle', label: opts?.label ?? 'escalate-rpc', outcome: 'rejected', error: String((error as Error)?.message ?? error) })); },
+    );
+    try {
+      return await Promise.race([
+        op,
+        new Promise<never>((_, reject) => {
+          timer = setTimeout(() => reject(new Error('SF_AUTH_RPC_TIMEOUT')), timeoutMs);
+        }),
+        ...(opts?.signal ? [new Promise<never>((_, reject) => { abortReject = reject; })] : []),
+      ]);
+    } catch (error) {
+      released = true;
+      throw error;
+    }
+  } finally {
+    clearTimeout(timer);
+    abortReject = null;
+    opts?.signal?.removeEventListener('abort', onAbort);
+  }
 }
 
 export interface ResolvedConnection {
@@ -174,9 +217,33 @@ export interface ResolvedConnection {
   instanceUrl: string;
 }
 
+/** Short-lived channel-token cache (COST-23): every session-create and every
+ * escalate write minted a fresh token RPC. Tokens carry upstream expiresAt;
+ * the cache honors it minus skew, capped so a far-future or missing expiry
+ * can never pin a stale token. Keyed by team+org+channel, so tokens never
+ * cross tenants; failures never cache (the throw skips the store). */
+// Skew: a cached token must outlive the longest call it authorizes
+// (ESCALATE_SF_TIMEOUT_MS 15s per Salesforce round trip, this file) plus
+// RPC overhead — 30s covers both with margin.
+export const SF_TOKEN_CACHE_SKEW_MS = 30_000;
+// Cap: 1/6 of the hour-scale upstream lifetime (SfAuthTokenBinding.expiresAt
+// in this file; fixtures mint +3600s), so a revoked token re-mints within
+// minutes even when upstream expiry is far out.
+export const SF_TOKEN_CACHE_MAX_TTL_MS = 10 * 60_000;
+// Cap: matches API_VERSION_CACHE_CAP below — one entry per active channel.
+export const SF_TOKEN_CACHE_CAP = 1000;
+const connectionCache = new Map<string, { connection: ResolvedConnection; expires: number }>();
+/** Test-only reset for the isolate token cache. */
+export const resetConnectionCacheForTests = () => { connectionCache.clear(); };
+const connectionCacheKey = (scope: EscalateScope) => `${scope.teamId}\0${scope.orgId}\0${scope.channelId}`;
+
 /** Exported for the turn-context verifier: same short-lived channel token,
  * same per-org scoping, no new trust. */
-export async function resolveConnection(env: GatewayEnv, scope: EscalateScope): Promise<ResolvedConnection> {
+export async function resolveConnection(env: GatewayEnv, scope: EscalateScope, opts?: { signal?: AbortSignal }): Promise<ResolvedConnection> {
+  const cacheKey = connectionCacheKey(scope);
+  const hit = connectionCache.get(cacheKey);
+  if (hit && hit.expires > Date.now()) return hit.connection;
+  if (hit) connectionCache.delete(cacheKey);
   const { binding, key } = sfAuthTokenBinding(env);
   let signed: RpcSignedEnvelope;
   try {
@@ -185,11 +252,11 @@ export async function resolveConnection(env: GatewayEnv, scope: EscalateScope): 
   } catch (error) {
     throw mapRpcError(error);
   }
-  let token: { accessToken: string; instanceUrl: string; orgId: string; teamId: string };
+  let token: { accessToken: string; instanceUrl: string; orgId: string; teamId: string; expiresAt?: unknown };
   try {
     token = await withTimeout(
       () => binding.getTokenForChannel(scope.channelId, { teamId: scope.teamId, orgId: scope.orgId }, signed),
-      ESCALATE_RPC_TIMEOUT_MS);
+      ESCALATE_RPC_TIMEOUT_MS, { ...(opts?.signal ? { signal: opts.signal } : {}), label: 'getTokenForChannel' });
   } catch (error) {
     throw mapRpcError(error);
   }
@@ -211,7 +278,20 @@ export async function resolveConnection(env: GatewayEnv, scope: EscalateScope): 
   if (!['salesforce.com', 'force.com', 'salesforce.mil'].some((d) => host === d || host.endsWith(`.${d}`))) {
     throw httpError(502, 'SF_AUTH_UPSTREAM_FAILED');
   }
-  return { accessToken: token.accessToken, instanceUrl };
+  const connection = { accessToken: token.accessToken, instanceUrl };
+  // Cache only live tokens: a missing/non-numeric/past expiresAt skips the
+  // store (fail-safe: the token still serves this call, never the next).
+  const upstreamTtl = typeof token.expiresAt === 'number' && Number.isFinite(token.expiresAt)
+    ? token.expiresAt - Date.now() - SF_TOKEN_CACHE_SKEW_MS : 0;
+  const ttl = Math.min(upstreamTtl, SF_TOKEN_CACHE_MAX_TTL_MS);
+  if (ttl > 0) {
+    if (connectionCache.size >= SF_TOKEN_CACHE_CAP) {
+      const oldest = connectionCache.keys().next();
+      if (!oldest.done) connectionCache.delete(oldest.value);
+    }
+    connectionCache.set(cacheKey, { connection, expires: Date.now() + ttl });
+  }
+  return connection;
 }
 
 /* -------------------------------------------------------- salesforce rest */

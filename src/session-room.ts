@@ -8,13 +8,25 @@
 import { Server, type Connection, type ConnectionContext } from 'partyserver';
 import { httpError, type GatewayEnv, type PanelIdentity } from './gateway-env.ts';
 import { continueStub, getGatewaySession, getSnapshot, runMessage } from './gateway-core.ts';
+import { RATE_BUCKET_CAPACITY, consumeRateToken, type RateBucket } from './rate-bucket.ts';
 
 interface ConnState { tenant: string; userId: string }
+
+// Stub-expiry window: preserves the pre-existing 30-minute window the room
+// has always armed for AWAITING_STUB pauses (see onAlarm stub:expired).
+export const STUB_EXPIRY_MS = 30 * 60_000;
+
+/** Stub-alarm failure counters (FLK-30): setAlarm/deleteAlarm are
+ * best-effort but must be observable — a failed set leaves a stub that never
+ * expires; a failed clear fires a spurious stub:expired later. */
+export const stubAlarmFailures = { set: 0, clear: 0 };
+/** Test-only reset for the alarm-failure counters. */
+export const resetStubAlarmFailuresForTests = () => { stubAlarmFailures.set = 0; stubAlarmFailures.clear = 0; };
 
 export class SessionRoom extends Server<Cloudflare.Env> {
   private sseWriters = new Set<WritableStreamDefaultWriter<Uint8Array>>();
   private heartbeat: ReturnType<typeof setInterval> | null = null;
-  private rate = new Map<string, { count: number; resetAt: number }>();
+  private rate = new Map<string, RateBucket>();
 
   private gw(): GatewayEnv {
     return this.env as unknown as GatewayEnv;
@@ -43,9 +55,15 @@ export class SessionRoom extends Server<Cloudflare.Env> {
     // Stub timeout alarm: one alarm per room, replaced on each new pause.
     const storage = this.ctx.storage as unknown as { setAlarm?: (t: number) => Promise<void>; deleteAlarm?: () => Promise<void> };
     if (payload.sessionStatus === 'AWAITING_STUB') {
-      storage.setAlarm?.(Date.now() + 30 * 60_000).catch(() => {});
+      storage.setAlarm?.(Date.now() + STUB_EXPIRY_MS).catch((error) => {
+        stubAlarmFailures.set++;
+        console.error(JSON.stringify({ level: 'error', event: 'stub_alarm_set_failed', session: this.name, error: String((error as Error)?.message ?? error) }));
+      });
     } else if (payload.sessionStatus === 'OPEN') {
-      storage.deleteAlarm?.().catch(() => {});
+      storage.deleteAlarm?.().catch((error) => {
+        stubAlarmFailures.clear++;
+        console.error(JSON.stringify({ level: 'error', event: 'stub_alarm_clear_failed', session: this.name, error: String((error as Error)?.message ?? error) }));
+      });
     }
   }
 
@@ -76,10 +94,9 @@ export class SessionRoom extends Server<Cloudflare.Env> {
       return;
     }
     const now = Date.now();
-    const bucket = this.rate.get(connection.id) ?? { count: 0, resetAt: now + 1000 };
-    if (now > bucket.resetAt) { bucket.count = 1; bucket.resetAt = now + 1000; } else bucket.count++;
+    const bucket = this.rate.get(connection.id) ?? { tokens: RATE_BUCKET_CAPACITY, updatedAt: now };
     this.rate.set(connection.id, bucket);
-    if (bucket.count > 15) {
+    if (!consumeRateToken(bucket, now)) {
       connection.send(JSON.stringify({ type: 'error', code: 'RATE_LIMITED' }));
       return;
     }

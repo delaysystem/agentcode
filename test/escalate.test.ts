@@ -8,10 +8,10 @@ import { DEFAULT_SNAPSHOT_HANDOFF_RULES, resolveCreateIntegrations } from '../cl
 import { PROXY_CONVERSATION_CHANNEL_PREFIX } from '../src/proxy-turn.ts';
 import {
   ESCALATE_FIELD_HUMAN, ESCALATE_FIELD_QUEUE, ESCALATE_FIELD_REASON,
-  conversationResolveSoql, escalateToHuman, extractHandoffDecision, resetApiVersionCacheForTests, resetFieldSurfaceCacheForTests,
+  conversationResolveSoql, escalateToHuman, extractHandoffDecision, resetApiVersionCacheForTests, resetConnectionCacheForTests, resetFieldSurfaceCacheForTests,
   isConversationGuid, isSalesforceId, maybeEscalateHandoffTurn,
   parseResolveConversationId, parseResolveSession, parseSfAuthSourceOrg,
-  sessionResolveSoql,
+  sessionResolveSoql, withTimeout,
 } from '../src/escalate.ts';
 
 const KEY = 'test-escalate-caller-key-0123456789ab';
@@ -85,6 +85,7 @@ afterEach(() => {
   fetchQueue = [];
   resetFieldSurfaceCacheForTests();
   resetApiVersionCacheForTests();
+  resetConnectionCacheForTests();
 });
 function stubFetch() {
   globalThis.fetch = (async (url: unknown, init?: RequestInit) => {
@@ -534,5 +535,61 @@ describe('field surface (packaged vs unpackaged orgs)', () => {
     await escalateToHuman(makeEnv(), scopeOf(), decisionOf());
     expect(fetchCalls).toHaveLength(8);
     expect(fetchCalls.filter((c) => c.url.includes('FieldDefinition'))).toHaveLength(1);
+  });
+});
+
+describe('withTimeout (FLK-08: waiter release + observed late settlement)', () => {
+  // Test-only race bounds (origin: scenario needs, not product behavior):
+  // QUICK forces the timeout path on a gated op, GENEROUS never fires on an
+  // immediate op, UNHANDLED_FLUSH spans the runtime's rejection-delivery tick.
+  const QUICK_TIMEOUT_MS = 10;
+  const GENEROUS_TIMEOUT_MS = 1000;
+  const UNHANDLED_FLUSH_MS = 25;
+  test('fast operations resolve with their value (no timeout interference)', async () => {
+    await expect(withTimeout(async () => 'ok', GENEROUS_TIMEOUT_MS)).resolves.toBe('ok');
+    await expect(withTimeout(async () => { throw new Error('OP_FAILED'); }, GENEROUS_TIMEOUT_MS)).rejects.toThrow('OP_FAILED');
+  });
+  test('slow operations release the waiter; the late resolve is ignored', async () => {
+    let gate!: (v: string) => void;
+    const op = new Promise<string>((resolve) => { gate = resolve; });
+    const outcome = await errorOf(() => withTimeout(() => op, QUICK_TIMEOUT_MS));
+    expect(outcome).toEqual({ status: -1, code: 'SF_AUTH_RPC_TIMEOUT' });
+    gate('late');
+    expect(await op).toBe('late');
+  });
+  test('a late rejection after timeout never escapes as unhandled', async () => {
+    const unhandled: unknown[] = [];
+    const onUnhandled = (reason: unknown) => { unhandled.push(reason); };
+    process.on('unhandledRejection', onUnhandled);
+    try {
+      let rejectOp!: (e: Error) => void;
+      const op = new Promise<string>((_, reject) => { rejectOp = reject; });
+      await expect(withTimeout(() => op, QUICK_TIMEOUT_MS, { label: 'test-late-reject' })).rejects.toThrow('SF_AUTH_RPC_TIMEOUT');
+      // No local catch: only withTimeout's observer may handle this. Flush
+      // macrotasks — an unobserved rejection delivers unhandledRejection here.
+      rejectOp(new Error('LATE_RPC_FAILURE'));
+      await new Promise((r) => setTimeout(r, UNHANDLED_FLUSH_MS));
+      expect(unhandled).toEqual([]);
+    } finally {
+      process.removeListener('unhandledRejection', onUnhandled);
+    }
+  });
+  test('pre-start abort never invokes the operation', async () => {
+    const controller = new AbortController();
+    controller.abort();
+    let started = false;
+    await expect(withTimeout(async () => { started = true; return 'x'; }, GENEROUS_TIMEOUT_MS, { signal: controller.signal }))
+      .rejects.toThrow('SF_AUTH_RPC_TIMEOUT');
+    expect(started).toBe(false);
+  });
+  test('mid-flight abort releases the waiter; the late resolve is ignored', async () => {
+    const controller = new AbortController();
+    let gate!: (v: string) => void;
+    const op = new Promise<string>((resolve) => { gate = resolve; });
+    const pending = withTimeout(() => op, GENEROUS_TIMEOUT_MS * 10, { signal: controller.signal, label: 'test-abort' });
+    controller.abort();
+    await expect(pending).rejects.toThrow('SF_AUTH_RPC_TIMEOUT');
+    gate('late');
+    expect(await op).toBe('late');
   });
 });

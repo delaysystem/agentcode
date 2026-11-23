@@ -19,7 +19,18 @@ function runtimeFor(actionMode: 'real' | 'console', sfWarmup?: () => any) {
   return runtime;
 }
 const sfSession = () => ({ tenant: 'tenant-a', id: 'session-1', sfOrg: ORG, sfChannelId: CHANNEL } as any);
-const tick = () => new Promise(resolve => setTimeout(resolve, 5));
+// Sync on the span outcome, not on wall time (FLK-37): the span lands
+// RUNNING synchronously and flips to SUCCESS/FAILURE when the warmToken
+// .then chain settles, within a couple of macrotask yields. The cap only
+// bounds failure detection when the outcome never lands (assertions fail).
+const FLUSH_YIELDS_CAP = 100;
+const flushPrewarm = async (runtime: any) => {
+  for (let i = 0; i < FLUSH_YIELDS_CAP; i++) {
+    const spans = warmupSpans(runtime);
+    if (spans.length > 0 && spans.every((s: any) => s.status !== 'RUNNING')) return;
+    await new Promise(resolve => setTimeout(resolve, 0));
+  }
+};
 const warmupSpans = (runtime: any) =>
   (runtime.trace.data?.steps ?? []).filter((s: any) => s.name === 'SF token pre-warm');
 
@@ -47,7 +58,7 @@ test('prewarm resolves the channel itself when the session has none pinned', () 
 test('prewarm records a warmed span on success', async () => {
   const runtime = runtimeFor('real', () => ({ warmToken: async () => {}, warmTokenForOrg: async () => {} }));
   runtime.prewarmSfToken(sfSession());
-  await tick();
+  await flushPrewarm(runtime);
   const spans = warmupSpans(runtime);
   expect(spans.length).toBe(1);
   expect(spans[0].status).toBe('SUCCESS');
@@ -56,7 +67,7 @@ test('prewarm records a warmed span on success', async () => {
 test('prewarm swallows slow failures and factory errors: the turn never sees them', async () => {
   const failing = runtimeFor('real', () => ({ warmToken: async () => { throw new Error('SF_WARMUP_TIMEOUT'); }, warmTokenForOrg: async () => {} }));
   expect(() => failing.prewarmSfToken(sfSession())).not.toThrow();
-  await tick();
+  await flushPrewarm(failing);
   expect(warmupSpans(failing)[0].status).toBe('FAILURE');
   const broken = runtimeFor('real', () => { throw new Error('rpc_caller_key_unconfigured'); });
   expect(() => broken.prewarmSfToken(sfSession())).not.toThrow();
