@@ -107,7 +107,8 @@ export class WorkersAiProvider extends JsonReasoningProvider {
 }
 export const GEMINI_3_5_FLASH_LITE_MODEL='gemini-3.5-flash-lite';
 export const GROQ_QWEN_27B_MODEL='qwen/qwen3.8-27b';
-export const CEREBRAS_GPT_OSS_120B_MODEL='gpt-oss-120b';
+/** Live-probed on Cerebras (GET /v1/models): qwen-3.8-27b, gpt-oss-120b. */
+export const CEREBRAS_QWEN_3_8_27B_MODEL='qwen-3.8-27b';
 export class GoogleProvider extends JsonReasoningProvider {
   provider='cloudflare-ai-gateway/google-ai-studio';
   readonly model:string;
@@ -184,7 +185,7 @@ export class GroqProvider extends JsonReasoningProvider {
 export class CerebrasProvider extends JsonReasoningProvider {
   provider='cloudflare-ai-gateway/cerebras';
   readonly model:string;
-  constructor(private apiKey:string|undefined,model=CEREBRAS_GPT_OSS_120B_MODEL,private ai?:Ai,private gatewayId='default'){super();assert(ai && typeof ai.gateway==='function','AI_GATEWAY_BINDING_REQUIRED');assert(/^[a-zA-Z0-9_-]{1,64}$/.test(gatewayId),'AI_GATEWAY_ID_INVALID');assert(apiKey && apiKey.trim(),'CEREBRAS_API_KEY_REQUIRED');assert(/^[a-zA-Z0-9._/-]{1,100}$/.test(model),'CEREBRAS_MODEL_INVALID');this.model=model;}
+  constructor(private apiKey:string|undefined,model=CEREBRAS_QWEN_3_8_27B_MODEL,private ai?:Ai,private gatewayId='default'){super();assert(ai && typeof ai.gateway==='function','AI_GATEWAY_BINDING_REQUIRED');assert(/^[a-zA-Z0-9_-]{1,64}$/.test(gatewayId),'AI_GATEWAY_ID_INVALID');assert(apiKey && apiKey.trim(),'CEREBRAS_API_KEY_REQUIRED');assert(/^[a-zA-Z0-9._/-]{1,100}$/.test(model),'CEREBRAS_MODEL_INVALID');this.model=model;}
   protected async request(parameters:any){
     const body={model:this.model,messages:parameters.messages,temperature:parameters.temperature,max_completion_tokens:parameters.max_completion_tokens,response_format:parameters.response_format};
     const transport={request:body,response:null as any,status:null as number|null};

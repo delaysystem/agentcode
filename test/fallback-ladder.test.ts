@@ -9,7 +9,7 @@ import {
 } from '../cli/fallback-ladder.ts';
 import { IntegrationPipeline, integrationSettings } from '../cli/integrations.ts';
 import {
-  CEREBRAS_GPT_OSS_120B_MODEL, GEMINI_3_5_FLASH_LITE_MODEL, GROQ_QWEN_27B_MODEL, WORKERS_AI_GEMMA_4_MODEL, WORKERS_AI_MODEL,
+  CEREBRAS_QWEN_3_8_27B_MODEL, GEMINI_3_5_FLASH_LITE_MODEL, GROQ_QWEN_27B_MODEL, WORKERS_AI_GEMMA_4_MODEL, WORKERS_AI_MODEL,
   WorkersAiProvider,
 } from '../cli/providers.ts';
 import { Runtime } from '../cli/runtime.ts';
@@ -473,15 +473,15 @@ test('gateway primary excludes its own kind from L2 and keeps keyed alternates',
   expect(description.l2).toEqual([`cloudflare-ai-gateway/groq:${GROQ_QWEN_27B_MODEL}`]);
 });
 
-test('cerebras joins L1 last when keyed, skipped without it', () => {
+test('cerebras qwen takes the first L1 slot when keyed, skipped without it', () => {
   const keyed = liveReasoningProvider(
     { provider: { kind: 'groq' } },
     { AI: gatewayAi(), GROQ_API_KEY: 'synthetic-groq', CEREBRAS_API_KEY: 'synthetic-cerebras' },
   ) as LadderReasoningProvider;
   expect(keyed.describe().l1).toEqual([
+    `cloudflare-ai-gateway/cerebras:${CEREBRAS_QWEN_3_8_27B_MODEL}`,
     `cloudflare-workers-ai:${WORKERS_AI_MODEL}`,
     `cloudflare-workers-ai:${WORKERS_AI_GEMMA_4_MODEL}`,
-    `cloudflare-ai-gateway/cerebras:${CEREBRAS_GPT_OSS_120B_MODEL}`,
   ]);
   const keyless = liveReasoningProvider(
     { provider: { kind: 'groq' } },
