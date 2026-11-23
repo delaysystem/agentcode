@@ -266,6 +266,21 @@ export function dropRecordDateSpans(spans:Span[],combined:string):Span[] {
     return !RECORD_DATE_LABEL_RE.test(before);
   });
 }
+/** Salesforce IDs (15 or 18 word characters) are identifiers, never PII. The
+ * semantic NER can tag an alphanumeric tail of an ID as ORG; masking just
+ * that tail splits the ID in the model prompt (`<id prefix>Organization
+ * <hex>`), so a model copying the visible span into an ID argument restores
+ * to the bare tail fragment and the live action rejects it (observed
+ * 2026-11-22, SummarizeRecord). Drop any span overlapping an ID token before
+ * substitutes are minted. */
+const RECORD_ID_TOKEN_SOURCE='\\b[A-Za-z0-9]{15}(?:[A-Za-z0-9]{3})?\\b';
+export function dropRecordIdSpans(spans:Span[],combined:string):Span[] {
+  const ids:Array<{start:number;end:number}>=[];
+  const re=new RegExp(RECORD_ID_TOKEN_SOURCE,'g');let match:RegExpExecArray|null;
+  while((match=re.exec(combined))!==null)ids.push({start:match.index,end:match.index+match[0].length});
+  if(!ids.length)return spans;
+  return spans.filter(span=>!ids.some(id=>span.start<id.end && id.start<span.end));
+}
 /** Extracts the raw generation text from Workers AI binding/gateway shapes. */
 export function fastNerRawString(raw:unknown):string {
   if(typeof raw==='string')return raw;
@@ -911,6 +926,7 @@ export class IntegrationPipeline {
     else if(this.spanCache())spans=await this.cachedDetect(s,scanText,lane);
     else spans=await this.detectCombined(s,scanText,lane);
     spans=dropRecordDateSpans(spans,scanText);
+    spans=dropRecordIdSpans(spans,scanText);
     if(compactEnabled && scanText!==combined && keptIndices.length){
       // Translate each span from compacted coordinates to original coordinates.
       const compactedStarts:number[]=[];const originalStarts:number[]=[];

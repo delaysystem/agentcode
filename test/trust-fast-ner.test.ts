@@ -1,7 +1,7 @@
 import { expect, test } from 'bun:test';
 import {
   IntegrationPipeline, defaultIntegrations, integrationSettings,
-  TRUST_FAST_NER_MODEL, TRUST_FAST_NER_MAX_TOKENS, fastStreetNet, fastDobNet, parseFastNerEntities, groundFastNerEntities, mergeFastNerSpans, fastNerOutputTruncated, isJunkFastNerEntity, dropRecordDateSpans,
+  TRUST_FAST_NER_MODEL, TRUST_FAST_NER_MAX_TOKENS, fastStreetNet, fastDobNet, parseFastNerEntities, groundFastNerEntities, mergeFastNerSpans, fastNerOutputTruncated, isJunkFastNerEntity, dropRecordDateSpans, dropRecordIdSpans,
 } from '../cli/integrations.ts';
 import { NerSpanCache, splitNerLines, regroundNerEntities, remapBatchedSpans, NER_BATCH_DELIMITER } from '../cli/ner-span-cache.ts';
 import type { Session } from '../cli/store.ts';
@@ -61,6 +61,26 @@ test('record-metadata dates are never DOB spans', () => {
   const k2 = 'born 12 April 1990';
   expect(dropRecordDateSpans([dob('12 April 1990', 5, 18)], k2)).toHaveLength(1);
   expect(dropRecordDateSpans([person('Andy Young', 0, 10)], 'Andy Young')).toHaveLength(1);
+});
+
+test('id fragments are never PII spans (live SummarizeRecord truncation)', () => {
+  // Observed live 2026-11-22: NER tagged the tail of record ID
+  // 003cU00000g8PPHQA2 as ORG, so the model saw
+  // "003cU00000Organization <hex>" and restored the synthetic to the bare
+  // 8-char fragment as the recordId argument. The whole ID and any span
+  // inside it must stay unmasked; unrelated entities nearby still mask.
+  const text = 'Please summarize record with Id 003cU00000g8PPHQA2 for Ada Lovelace.';
+  const fragment = 'g8PPHQA2', name = 'Ada Lovelace';
+  const org = { text: fragment, type: 'ORG', start: text.indexOf(fragment), end: text.indexOf(fragment) + fragment.length };
+  const person = { text: name, type: 'PERSON', start: text.indexOf(name), end: text.indexOf(name) + name.length };
+  expect(text.slice(org.start, org.end)).toBe(org.text);
+  expect(text.slice(person.start, person.end)).toBe(person.text);
+  expect(dropRecordIdSpans([org, person], text)).toEqual([person]);
+  const shortId = 'Record 003cU00000g8PPH for Ada Lovelace.';
+  const tail = 'g8PPH';
+  expect(dropRecordIdSpans([{ text: tail, type: 'ORG', start: shortId.indexOf(tail), end: shortId.indexOf(tail) + tail.length }], shortId)).toEqual([]);
+  expect(dropRecordIdSpans([person], 'Ada Lovelace')).toEqual([person]);
+  expect(dropRecordIdSpans([], text)).toEqual([]);
 });
 
 test('dob net ignores unlabeled dates', () => {
