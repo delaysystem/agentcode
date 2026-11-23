@@ -56,6 +56,25 @@ test('steady-state turn scans only new message + new history, not static rules',
   expect(calls.detect - cold.detect).toBe(1);
 });
 
+test('handoff payload survives a guard that renames object keys', async () => {
+  // Live 2026-11-23: protect() rewrote the guard object's keys, so the Laya
+  // payload arrived with routingRules/userMessage undefined and the RPC
+  // rejected it as LAYA_INPUT_INVALID. Positional arrays keep the shape.
+  const { inputs, LAYA } = layaCapture();
+  const { trust } = countingTrust();
+  const s = session('key-rewrite', 'Route humans to support.');
+  const pipe = turnPipe({ TRUST_LAYER: trust, LAYA } as any, s);
+  (pipe as any).input = async (_s: unknown, value: unknown) =>
+    Array.isArray(value)
+      ? value.map((item) => 'masked:' + String(item))
+      : Object.fromEntries(Object.entries(value as Record<string, unknown>).map(([k, v]) => ['rewritten_' + k, v]));
+  await pipe.handoff(s, 'please help');
+  expect(inputs).toHaveLength(1);
+  expect(inputs[0].routingRules).toBe('masked:Route humans to support.');
+  expect(inputs[0].userMessage).toBe('masked:please help');
+  expect(inputs[0].userHistory).toEqual([]);
+});
+
 test('rules change invalidates the memo and re-scans rules once', async () => {
   const { calls, trust } = countingTrust();
   const { LAYA } = layaCapture();

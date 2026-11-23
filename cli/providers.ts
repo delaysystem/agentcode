@@ -3,7 +3,10 @@ import { runAiModel, type TurnAiMeter } from './ai-meter.ts';
 export type ModelOperation='infer'|'synthesize'|'plan'|'fuse';
 export interface ModelExchange {parameters:any;raw:any;transport?:{request:any;response:any;status:number|null}}
 export interface ReasoningProvider { provider: string; model: string; call(operation: ModelOperation,input: any, turn: number,round: number): Promise<any>; lastUsage?:{inputTokens:number;outputTokens:number}|null; lastExchange?:ModelExchange|null; aiMeter?: TurnAiMeter|null }
-export const WORKERS_AI_MODEL='@cf/nvidia/nemotron-3-120b-a12b';
+// Nemotron 3 120b was deprecated by Workers AI on 2026-11-20 (error 5028).
+// Mistral Small 3.1 24b is live-probed in this account; the model id is a
+// deployment capability, so keeping it here is config, not an org fact.
+export const WORKERS_AI_MODEL='@cf/mistralai/mistral-small-3.1-24b-instruct';
 export const WORKERS_AI_GEMMA_4_MODEL='@cf/google/gemma-4-26b-a4b-it';
 export const WORKERS_AI_MODELS=[WORKERS_AI_MODEL,WORKERS_AI_GEMMA_4_MODEL] as const;
 abstract class JsonReasoningProvider implements ReasoningProvider {

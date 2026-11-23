@@ -1,6 +1,6 @@
 import { createHash } from 'node:crypto';
 
-export const VERSION = '0.5.0';
+export const VERSION = '0.5.1';
 export const IR_VERSION = '2';
 export function canonical(value: unknown): string {
   if (value === undefined) throw new Error('UNDEFINED_VALUE');

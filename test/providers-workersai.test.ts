@@ -3,10 +3,11 @@ import { WORKERS_AI_GEMMA_4_MODEL, WORKERS_AI_MODEL, WorkersAiProvider, liveProv
 
 const aiFor = (run: (model: string, body: any) => Promise<any>) => ({ run });
 
-test('workers-ai keeps the nemotron pin by default', () => {
+test('workers-ai uses the live-validated default pin', () => {
   const provider = new WorkersAiProvider(aiFor(async () => ({})) as any);
-  expect(provider.model).toBe('@cf/nvidia/nemotron-3-120b-a12b');
+  expect(provider.model).toBe('@cf/mistralai/mistral-small-3.1-24b-instruct');
   expect(provider.model).toBe(WORKERS_AI_MODEL);
+  expect(provider.model).not.toBe('@cf/nvidia/nemotron-3-120b-a12b');
 });
 
 test('workers-ai accepts gemma 4 and rejects unknown models', () => {

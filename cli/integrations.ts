@@ -93,7 +93,10 @@ export async function boundedRpc<T>(operation:()=>Promise<T>,code:string,timeout
     // the ladder breaker); masking it as generic _UNAVAILABLE would hide the
     // L3 degraded route from the caller.
     if(error instanceof Error && error.message==='TRUST_FAST_NER_EXHAUSTED')throw error;
-    throw new Error(code+'_UNAVAILABLE');
+    // Preserve structured upstream error codes (LAYA_INPUT_INVALID, etc.) in
+    // the trace. Arbitrary error text is never propagated: it can carry PII.
+    const upstream=error instanceof Error && /^[A-Z][A-Z_0-9]{2,63}$/.test(error.message)?':'+error.message:'';
+    throw new Error(code+'_UNAVAILABLE'+upstream);
   }
   finally {clearTimeout(timer);}
 }
@@ -1068,31 +1071,39 @@ export class IntegrationPipeline {
     const memoKey=hash([s.tenant,s.id,'handoff-guard']);
     let memo=IntegrationPipeline.handoffGuard.get(memoKey);
     if(!memo||memo.rules!==rules){
-      memo={rules,guardedRules:null,history:new Map()};
+      memo={rules,guardedRules:null as string|null,history:new Map()};
       IntegrationPipeline.handoffGuard.set(memoKey,memo);
       if(IntegrationPipeline.handoffGuard.size>64)IntegrationPipeline.handoffGuard.delete(IntegrationPipeline.handoffGuard.keys().next().value!);
     }
-    const guardedRules=memo.guardedRules??(memo.guardedRules=(await this.input(s,{routingRules:rules})).routingRules);
-    // The new message and every uncached history turn are independent texts;
-    // the NER RPC's fixed cost dominates its marginal characters, so scan them
-    // in one guarded payload instead of one call per text. Memo hits keep
-    // their guarded value untouched, exactly as when scanned separately.
+    // Guard values as a POSITIONAL array, never as an object keyed by field
+    // name: protect() rewrites strings (including object keys) when a known
+    // substitute occurs, so `{routingRules: ...}` can come back with its key
+    // renamed and the Laya payload arrives with undefined fields (observed
+    // live 2026-11-23 as LAYA_INPUT_INVALID). Array indices are structural
+    // and survive substitution intact.
     const recent=s.history.slice(-12);
-    const guardedHistory:unknown[]=new Array(recent.length);
     const pending:{index:number;turn:unknown}[]=[];
+    const guardedHistory:unknown[]=new Array(recent.length);
     recent.forEach((turn,index)=>{
       let turnKey='';try{turnKey=hash(turn);}catch{/* Unguardable shape: scan every turn. */}
       const hit=turnKey?memo.history.get(turnKey):undefined;
       if(hit!==undefined){guardedHistory[index]=hit;return;}
       pending.push({index,turn});
     });
-    const scanned=await this.input(s,{userMessage:message,...(pending.length?{userHistory:pending.map(item=>item.turn)}:{})}) as {userMessage:string;userHistory?:unknown[]};
+    const guardedRules=memo.guardedRules??(await this.input(s,[rules]))[0];
+    assert(typeof guardedRules==='string','LAYA_GUARDED_RULES_INVALID');
+    memo.guardedRules=guardedRules;
+    const texts=[message,...pending.map(item=>item.turn)];
+    const guarded=await this.input(s,texts) as unknown[];
+    const guardedMessage=guarded[0];
+    assert(typeof guardedMessage==='string','LAYA_GUARDED_MESSAGE_INVALID');
     pending.forEach(({index,turn},position)=>{
-      guardedHistory[index]=scanned.userHistory?.[position];
+      const value=guarded[position+1];
+      guardedHistory[index]=value;
       let turnKey='';try{turnKey=hash(turn);}catch{/* Unguardable shape: scan every turn. */}
-      if(turnKey){memo.history.set(turnKey,scanned.userHistory?.[position]);while(memo.history.size>24)memo.history.delete(memo.history.keys().next().value!);}
+      if(turnKey){memo.history.set(turnKey,value);while(memo.history.size>24)memo.history.delete(memo.history.keys().next().value!);}
     });
-    return {routingRules:guardedRules,userMessage:scanned.userMessage,userHistory:guardedHistory};
+    return {routingRules:guardedRules,userMessage:guardedMessage,userHistory:guardedHistory};
   }
 }
 
