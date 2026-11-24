@@ -253,8 +253,8 @@ export default {
     // Isolated so a purge failure never breaks channel enqueue.
     try {
       const purged = await purgeOldWebhookEvents(env.STATE);
-      if (purged.events > 0) {
-        console.log(JSON.stringify({ level: 'info', event: 'gateway_retention_purged', rows: purged.events }));
+      if (purged.events > 0 || purged.idempotency > 0) {
+        console.log(JSON.stringify({ level: 'info', event: 'gateway_retention_purged', rows: purged.events, idempotency: purged.idempotency }));
       }
     } catch (e) {
       console.log(JSON.stringify({ level: 'error', event: 'gateway_retention_failed', error: (e as Error).message }));

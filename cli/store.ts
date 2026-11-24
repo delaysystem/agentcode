@@ -131,13 +131,23 @@ export class Store {
   }
   private async encrypt(tenant:string,id:string,value:unknown,key:CryptoKey) {
     const iv = Buffer.from(randomBytes(12));
-    const bytes = await crypto.subtle.encrypt({name:'AES-GCM',iv,additionalData:new TextEncoder().encode(tenant+':'+id)},key,new TextEncoder().encode(canonical(value)));
+    // Gzip before encrypt: turn/registration payloads carry large Salesforce
+    // result JSON that compresses ~3-5x. Old rows stay readable via the
+    // JSON-first fallback in decrypt() below.
+    const gzBase64 = await gzip(value);
+    const bytes = await crypto.subtle.encrypt({name:'AES-GCM',iv,additionalData:new TextEncoder().encode(tenant+':'+id)},key,Buffer.from(gzBase64,'base64'));
     return iv.toString('base64')+'.'+Buffer.from(bytes).toString('base64');
   }
   private async decrypt(tenant: string,id: string,value: string,key:CryptoKey) {
     const [iv,body]=value.split('.');
-    try { return JSON.parse(new TextDecoder().decode(await crypto.subtle.decrypt({name:'AES-GCM',iv:Buffer.from(iv,'base64'),additionalData:new TextEncoder().encode(tenant+':'+id)},key,Buffer.from(body,'base64')))); }
+    let plain: ArrayBuffer;
+    try { plain = await crypto.subtle.decrypt({name:'AES-GCM',iv:Buffer.from(iv,'base64'),additionalData:new TextEncoder().encode(tenant+':'+id)},key,Buffer.from(body,'base64')); }
     catch { throw new Error('STATE_INTEGRITY_FAILED'); }
+    try { return JSON.parse(new TextDecoder().decode(plain)); }
+    catch {
+      try { return await gunzip(Buffer.from(new Uint8Array(plain)).toString('base64')); }
+      catch { throw new Error('STATE_INTEGRITY_FAILED'); }
+    }
   }
   async seal(tenant:string,id:string,value:unknown,subject?:string) {
     const session=id.split(':')[0];
@@ -303,8 +313,17 @@ export class Store {
       .bind(tenant,session.id,turn.turnId,await this.seal(session.tenant,session.id+':turn:'+turn.turnId,turn,session.subject),1,...params));
     if(extra?.intent) commands.push(this.db.prepare(`INSERT INTO intents(tenant,session,key,payload) SELECT ?,?,?,? WHERE EXISTS(${guard}) ON CONFLICT(tenant,session,key) DO UPDATE SET payload=excluded.payload`)
       .bind(tenant,session.id,extra.intent.key,await this.seal(session.tenant,session.id+':'+extra.intent.key,extra.intent.payload,session.subject),...params));
-    if(extra?.message) commands.push(this.db.prepare(`INSERT INTO messages(tenant,session,key,payload) SELECT ?,?,?,? WHERE EXISTS(${guard})`)
-      .bind(tenant,session.id,this.token(extra.message.id),await this.seal(session.tenant,session.id+':message:'+this.token(extra.message.id),extra.message.result,session.subject),...params));
+    if(extra?.message) {
+      // Dedup stub, not a full turn copy: the same turn is already stored
+      // once in session_turns. message() resolves the stub via session_turns.
+      // Storing the full turn here doubled ~870MB of D1 payload (identical
+      // LENGTH distributions in messages and session_turns). Old rows that
+      // hold a full turn still resolve directly in message().
+      const turn = extra.message.result;
+      const stub = { dedup: 1 as const, turnId: turn?.turnId ?? null, messageHash: turn?.messageHash ?? null };
+      commands.push(this.db.prepare(`INSERT INTO messages(tenant,session,key,payload) SELECT ?,?,?,? WHERE EXISTS(${guard})`)
+        .bind(tenant,session.id,this.token(extra.message.id),await this.seal(session.tenant,session.id+':message:'+this.token(extra.message.id),stub,session.subject),...params));
+    }
     if(extra?.decision) {
       const rows=await this.db.prepare('SELECT sequence,hash FROM decisions WHERE tenant=? AND session=? ORDER BY sequence DESC LIMIT 1').bind(tenant,session.id).first<any>();
       const sequence=(rows?.sequence ?? 0)+1,previousHash=rows?.hash ?? 'genesis';
@@ -342,7 +361,18 @@ export class Store {
   async message(tenant: string,id: string,message: string) {
     const key=this.token(message);
     const row=await this.db.prepare('SELECT payload FROM messages WHERE tenant=? AND session=? AND key=?').bind(this.token(tenant),id,key).first<any>();
-    return row ? this.open(tenant,id+':message:'+key,row.payload) : null;
+    if(!row) return null;
+    const opened = await this.open(tenant,id+':message:'+key,row.payload);
+    // New rows are dedup stubs pointing at the canonical session_turns row;
+    // old rows hold the full turn inline and return directly.
+    if(opened && typeof opened==='object' && (opened as {dedup?: unknown}).dedup===1) {
+      const turnId = (opened as {turnId?: unknown}).turnId;
+      if(typeof turnId!=='number' || !Number.isInteger(turnId)) return null;
+      const turnRow = await this.db.prepare('SELECT payload FROM session_turns WHERE tenant=? AND session=? AND turn=?').bind(this.token(tenant),id,turnId).first<any>();
+      if(!turnRow) return null;
+      return this.open(tenant,id+':turn:'+turnId,turnRow.payload);
+    }
+    return opened;
   }
   async intent(tenant: string,id: string,key: string) {
     const row=await this.db.prepare('SELECT payload FROM intents WHERE tenant=? AND session=? AND key=?').bind(this.token(tenant),id,key).first<any>();
