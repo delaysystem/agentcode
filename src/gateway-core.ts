@@ -222,6 +222,9 @@ async function sourceMetadata(found: CorpusSource) {
 
 export type ActionMode = 'auto' | 'console' | 'live' | 'real';
 
+const BUNDLE_MEM_CACHE = new Map<string, { bundle: string; description: string }>();
+const BUNDLE_MEM_CACHE_MAX = 32;
+
 export async function compileFor(env: GatewayEnv, found: CorpusSource, requestedMode?: string, opts?: { metadata?: Record<string, string>; contentHash?: string; excludedReferences?: string[] }) {
   const providerKind: string = env.GATEWAY_PROVIDER ?? 'groq';
   if (providerKind !== 'google' && providerKind !== 'google-direct' && providerKind !== 'groq' && providerKind !== 'workers-ai') throw httpError(500, 'GATEWAY_PROVIDER_INVALID');
@@ -232,9 +235,18 @@ export async function compileFor(env: GatewayEnv, found: CorpusSource, requested
   // injected); local-script turns load it for the cache key + file map.
   const contentHash = opts?.contentHash ?? hash((await loadCorpus()).FILES[found.file] ?? '');
   const cacheKey = bundleCacheKey({ source: found.id, content: contentHash, actionMode, provider: providerKind, celEngine: CEL_ENGINE_VERSION, irVersion: IR_VERSION });
+  const memHit = BUNDLE_MEM_CACHE.get(cacheKey);
+  if (memHit) return { bundle: JSON.parse(memHit.bundle), description: JSON.parse(memHit.description), actionMode };
   const cached = await env.STATE.prepare('SELECT bundle, description FROM gateway_bundles WHERE cache_key = ?').bind(cacheKey)
     .first<{ bundle: string; description: string }>().catch(() => null);
-  if (cached) return { bundle: JSON.parse(cached.bundle), description: JSON.parse(cached.description), actionMode };
+  if (cached) {
+    if (!BUNDLE_MEM_CACHE.has(cacheKey) && BUNDLE_MEM_CACHE.size >= BUNDLE_MEM_CACHE_MAX) {
+      const oldest = BUNDLE_MEM_CACHE.keys().next().value;
+      if (oldest !== undefined) BUNDLE_MEM_CACHE.delete(oldest);
+    }
+    BUNDLE_MEM_CACHE.set(cacheKey, cached);
+    return { bundle: JSON.parse(cached.bundle), description: JSON.parse(cached.description), actionMode };
+  }
   // Synthetic sources (Salesforce snapshots) inject their file map; corpus sources read the build-time bundle.
   const metadata = opts?.metadata ?? await sourceMetadata(found);
   const effectiveParseOptions = opts?.excludedReferences?.length ? { ...parseOptions, excludedReferences: opts.excludedReferences } : parseOptions;

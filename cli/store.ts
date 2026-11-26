@@ -3,14 +3,23 @@ import { assert, canonical, hash, type Bundle } from './common.ts';
 import { integrationSettings, legacyIntegrations, type IntegrationSettings } from './integrations.ts';
 import { outputSchema } from './action-output.ts';
 
+const STORE_TEXT_ENCODER = new TextEncoder();
+const STORE_TEXT_DECODER = new TextDecoder();
+
+async function gzipBytes(value: unknown): Promise<Uint8Array<ArrayBuffer>> {
+  const stream = new Blob([canonical(value)]).stream().pipeThrough(new CompressionStream('gzip'));
+  return new Uint8Array(await new Response(stream).arrayBuffer());
+}
+async function gunzipBytes(bytes: Uint8Array<ArrayBuffer>): Promise<any> {
+  const stream = new Blob([bytes]).stream().pipeThrough(new DecompressionStream('gzip'));
+  return JSON.parse(await new Response(stream).text());
+}
 async function gzip(value:unknown) {
-  const stream=new Blob([canonical(value)]).stream().pipeThrough(new CompressionStream('gzip'));
-  return Buffer.from(await new Response(stream).arrayBuffer()).toString('base64');
+  return Buffer.from(await gzipBytes(value)).toString('base64');
 }
 async function gunzip(value:string) {
-  const bytes=Buffer.from(value,'base64');
-  const stream=new Blob([bytes]).stream().pipeThrough(new DecompressionStream('gzip'));
-  return JSON.parse(await new Response(stream).text());
+  const buf = Buffer.from(value, 'base64');
+  return gunzipBytes(new Uint8Array(buf.buffer.slice(buf.byteOffset, buf.byteOffset + buf.byteLength)));
 }
 
 export interface Session {
@@ -131,24 +140,22 @@ export class Store {
   }
   private async encrypt(tenant:string,id:string,value:unknown,key:CryptoKey) {
     const iv = Buffer.from(randomBytes(12));
-    // Gzip before encrypt: turn/registration payloads carry large Salesforce
-    // result JSON that compresses ~3-5x. Old rows stay readable via the
-    // JSON-first fallback in decrypt() below.
-    const gzBase64 = await gzip(value);
-    const bytes = await crypto.subtle.encrypt({name:'AES-GCM',iv,additionalData:new TextEncoder().encode(tenant+':'+id)},key,Buffer.from(gzBase64,'base64'));
+    // Gzip directly to Uint8Array before AES-GCM (eliminates intermediate base64 round-trip).
+    const gz = await gzipBytes(value);
+    const bytes = await crypto.subtle.encrypt({name:'AES-GCM',iv,additionalData:STORE_TEXT_ENCODER.encode(tenant+':'+id)},key,gz);
     return iv.toString('base64')+'.'+Buffer.from(bytes).toString('base64');
   }
   private async decrypt(tenant: string,id: string,value: string,key:CryptoKey) {
     const [iv,body]=value.split('.');
     let plain: ArrayBuffer;
-    try { plain = await crypto.subtle.decrypt({name:'AES-GCM',iv:Buffer.from(iv,'base64'),additionalData:new TextEncoder().encode(tenant+':'+id)},key,Buffer.from(body,'base64')); }
+    try { plain = await crypto.subtle.decrypt({name:'AES-GCM',iv:Buffer.from(iv,'base64'),additionalData:STORE_TEXT_ENCODER.encode(tenant+':'+id)},key,Buffer.from(body,'base64')); }
     catch { throw new Error('STATE_INTEGRITY_FAILED'); }
     const bytes = new Uint8Array(plain);
     if (bytes.length >= 2 && bytes[0] === 0x1f && bytes[1] === 0x8b) {
-      try { return await gunzip(Buffer.from(bytes).toString('base64')); }
+      try { return await gunzipBytes(bytes); }
       catch { throw new Error('STATE_INTEGRITY_FAILED'); }
     }
-    try { return JSON.parse(new TextDecoder().decode(plain)); }
+    try { return JSON.parse(STORE_TEXT_DECODER.decode(plain)); }
     catch { throw new Error('STATE_INTEGRITY_FAILED'); }
   }
   async seal(tenant:string,id:string,value:unknown,subject?:string) {
@@ -251,20 +258,41 @@ export class Store {
     lastCleanupAttemptMs=now;
     const claimed=await this.db.prepare('INSERT INTO maintenance(key,next) VALUES(?,?) ON CONFLICT(key) DO UPDATE SET next=excluded.next WHERE maintenance.next<=?').bind('retention',now+60000,now).run();
     if(!claimed.meta.changes)return;
-    // Content-bearing state, dedup responses and intent arguments share the
-    // content TTL; the content-free decision chain has its own 13-month TTL.
-    await this.db.batch([
-      this.db.prepare('DELETE FROM messages WHERE EXISTS(SELECT 1 FROM sessions s WHERE s.tenant=messages.tenant AND s.id=messages.session AND s.content_expires<?)').bind(now),
-      this.db.prepare('DELETE FROM intents WHERE EXISTS(SELECT 1 FROM sessions s WHERE s.tenant=intents.tenant AND s.id=intents.session AND s.content_expires<?)').bind(now),
-      this.db.prepare('DELETE FROM leases WHERE EXISTS(SELECT 1 FROM sessions s WHERE s.tenant=leases.tenant AND s.id=leases.session AND s.content_expires<?)').bind(now),
-      this.db.prepare('DELETE FROM session_turns WHERE EXISTS(SELECT 1 FROM sessions s WHERE s.tenant=session_turns.tenant AND s.id=session_turns.session AND s.content_expires<?)').bind(now),
-      this.db.prepare('DELETE FROM sessions WHERE content_expires<?').bind(now),
-      this.db.prepare('DELETE FROM session_registrations WHERE expires<?').bind(now),
-      this.db.prepare('DELETE FROM content_keys WHERE NOT EXISTS(SELECT 1 FROM subject_sessions s JOIN sessions r ON r.tenant=s.tenant AND r.id=s.session WHERE s.tenant=content_keys.tenant AND s.subject=content_keys.subject)'),
-      this.db.prepare('DELETE FROM subject_sessions WHERE NOT EXISTS(SELECT 1 FROM sessions s WHERE s.tenant=subject_sessions.tenant AND s.id=subject_sessions.session)'),
-      this.db.prepare('DELETE FROM content_reads WHERE EXISTS(SELECT 1 FROM trace_retention r WHERE r.tenant=content_reads.tenant AND r.session=content_reads.session AND r.expires<?)').bind(now),
-      this.db.prepare('DELETE FROM decisions WHERE EXISTS(SELECT 1 FROM trace_retention r WHERE r.tenant=decisions.tenant AND r.session=decisions.session AND r.expires<?)').bind(now)
+    // Bounded batch cleanup: select up to 100 expired sessions & traces using
+    // indexed expiry scans instead of full-scanning 10 tables every 60s.
+    const CLEANUP_BATCH_LIMIT = 100;
+    const [expiredSessionsRes, expiredTracesRes] = await Promise.all([
+      this.db.prepare('SELECT tenant, id FROM sessions WHERE content_expires<? LIMIT ?').bind(now, CLEANUP_BATCH_LIMIT).all<{ tenant: string; id: string }>(),
+      this.db.prepare('SELECT tenant, session FROM trace_retention WHERE expires<? LIMIT ?').bind(now, CLEANUP_BATCH_LIMIT).all<{ tenant: string; session: string }>(),
     ]);
+    const expiredSessions = expiredSessionsRes.results ?? [];
+    const expiredTraces = expiredTracesRes.results ?? [];
+    const cleanupStmts: D1PreparedStatement[] = [
+      this.db.prepare('DELETE FROM session_registrations WHERE rowid IN (SELECT rowid FROM session_registrations WHERE expires<? LIMIT ?)').bind(now, CLEANUP_BATCH_LIMIT),
+    ];
+    for (const s of expiredSessions) {
+      cleanupStmts.push(
+        this.db.prepare('DELETE FROM messages WHERE tenant=? AND session=?').bind(s.tenant, s.id),
+        this.db.prepare('DELETE FROM intents WHERE tenant=? AND session=?').bind(s.tenant, s.id),
+        this.db.prepare('DELETE FROM leases WHERE tenant=? AND session=?').bind(s.tenant, s.id),
+        this.db.prepare('DELETE FROM session_turns WHERE tenant=? AND session=?').bind(s.tenant, s.id),
+        this.db.prepare('DELETE FROM subject_sessions WHERE tenant=? AND session=?').bind(s.tenant, s.id),
+        this.db.prepare('DELETE FROM sessions WHERE tenant=? AND id=?').bind(s.tenant, s.id),
+      );
+    }
+    for (const tr of expiredTraces) {
+      cleanupStmts.push(
+        this.db.prepare('DELETE FROM content_reads WHERE tenant=? AND session=?').bind(tr.tenant, tr.session),
+        this.db.prepare('DELETE FROM decisions WHERE tenant=? AND session=?').bind(tr.tenant, tr.session),
+        this.db.prepare('DELETE FROM trace_retention WHERE tenant=? AND session=?').bind(tr.tenant, tr.session),
+      );
+    }
+    if (expiredSessions.length > 0) {
+      cleanupStmts.push(
+        this.db.prepare('DELETE FROM content_keys WHERE NOT EXISTS(SELECT 1 FROM subject_sessions s WHERE s.tenant=content_keys.tenant AND s.subject=content_keys.subject)'),
+      );
+    }
+    await this.db.batch(cleanupStmts);
   }
   async create(session: Session) {
     const scope='subject:'+session.subject,owner=await this.acquire(session.tenant,scope);
@@ -359,6 +387,23 @@ export class Store {
     }
     session.version=next;session.updated=updated;
     session.traceCount=compact.traceCount;
+    // Propagate verified invariant forward to the new version so a post-save
+    // store.load() in the same isolate does not re-scan the entire decisions chain.
+    const prevInvKey = tenant + ':' + session.id + ':' + previous;
+    const prevInv = loadInvariantCache.get(prevInvKey);
+    if (prevInv) {
+      const nextInvKey = tenant + ':' + session.id + ':' + next;
+      const newCount = compact.traceCount;
+      loadInvariantCache.set(nextInvKey, {
+        count: newCount,
+        first: newCount > 0 ? 0 : null,
+        last: newCount > 0 ? newCount - 1 : null,
+        entries: prevInv.entries >= 0 ? prevInv.entries + (extra?.decision ? 1 : 0) : -1,
+        head: prevInv.head,
+      });
+      loadInvariantCache.delete(prevInvKey);
+      pruneLoadInvariantCache();
+    }
   }
   async message(tenant: string,id: string,message: string) {
     const key=this.token(message);

@@ -692,7 +692,10 @@ export class Runtime {
     }
     throw new Error('TRANSITION_BUDGET_EXHAUSTED');
   }
+  private static readonly warmedFormatBundles = new Set<string>();
   private async prepareFormats() {
+    const formatKey = this.bundle.bundleHash;
+    if (formatKey && Runtime.warmedFormatBundles.has(formatKey)) return;
     // A receiver may load a bundle compiled by another CEL Worker. Prepare
     // those expressions locally before enforcing measured execution limits.
     // Independent warmups issue together; asserts still run in bundle order.
@@ -722,6 +725,13 @@ export class Runtime {
     for(const [id,a] of Object.entries(this.bundle.policy.actions)){collect(actionFunction(this.bundle,id).parameters);collect(a.inputs);collect(a.outputs);collect((a as any).outputSchema);}
     await Promise.all([...programs].map(source=>this.cel.evaluate(source,{})));
     await Promise.all([...patterns].map(pattern=>this.cel.evaluate('variables.formatValue.matches('+JSON.stringify(pattern)+')',{formatValue:''})));
+    if (formatKey) {
+      if (Runtime.warmedFormatBundles.size >= 128) {
+        const oldest = Runtime.warmedFormatBundles.values().next().value;
+        if (oldest !== undefined) Runtime.warmedFormatBundles.delete(oldest);
+      }
+      Runtime.warmedFormatBundles.add(formatKey);
+    }
   }
   private async route(s:Session) {
     const agents=this.bundle.policy.subagents;

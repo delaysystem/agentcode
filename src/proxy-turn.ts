@@ -157,14 +157,34 @@ function equalHash(a: string, b: string): boolean {
   return difference === 0;
 }
 
+const PROXY_TURN_ENCODER = new TextEncoder();
+const AGENT_ORG_KEY_CACHE = new Map<string, CryptoKey>();
+const MAX_AGENT_ORG_KEYS = 256;
+
 async function sha256Hex(data: string): Promise<string> {
-  const digest = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(data));
+  const digest = await crypto.subtle.digest('SHA-256', PROXY_TURN_ENCODER.encode(data));
   return [...new Uint8Array(digest)].map((b) => b.toString(16).padStart(2, '0')).join('');
 }
 
-async function hmacBase64url(keyBytes: Uint8Array, data: string): Promise<string> {
-  const key = await crypto.subtle.importKey('raw', new Uint8Array(keyBytes), { name: 'HMAC', hash: 'SHA-256' }, false, ['sign']);
-  const raw = new Uint8Array(await crypto.subtle.sign('HMAC', key, new TextEncoder().encode(data)));
+async function cachedAgentOrgHmacKey(masterKey: string, orgId: string): Promise<CryptoKey> {
+  const cacheKey = `${masterKey}\0${orgId}`;
+  const hit = AGENT_ORG_KEY_CACHE.get(cacheKey);
+  if (hit) return hit;
+  const raw = await deriveAgentOrgKey(masterKey, orgId);
+  const cryptoKey = await crypto.subtle.importKey('raw', new Uint8Array(raw), { name: 'HMAC', hash: 'SHA-256' }, false, ['sign']);
+  if (AGENT_ORG_KEY_CACHE.size >= MAX_AGENT_ORG_KEYS) {
+    const oldest = AGENT_ORG_KEY_CACHE.keys().next().value;
+    if (oldest !== undefined) AGENT_ORG_KEY_CACHE.delete(oldest);
+  }
+  AGENT_ORG_KEY_CACHE.set(cacheKey, cryptoKey);
+  return cryptoKey;
+}
+
+async function hmacBase64url(keyOrBytes: Uint8Array | CryptoKey, data: string): Promise<string> {
+  const key = keyOrBytes instanceof CryptoKey
+    ? keyOrBytes
+    : await crypto.subtle.importKey('raw', new Uint8Array(keyOrBytes), { name: 'HMAC', hash: 'SHA-256' }, false, ['sign']);
+  const raw = new Uint8Array(await crypto.subtle.sign('HMAC', key, PROXY_TURN_ENCODER.encode(data)));
   let text = '';
   for (const b of raw) text += String.fromCharCode(b);
   return btoa(text).replaceAll('+', '-').replaceAll('/', '_').replaceAll('=', '');
@@ -173,11 +193,11 @@ async function hmacBase64url(keyBytes: Uint8Array, data: string): Promise<string
 /** Per-org HMAC key: HKDF-SHA256(masterKey, "tubot-rpc-org-v1",
  * "proxy-agent\\n" + orgId). Frozen scheme; do not drift. */
 async function deriveAgentOrgKey(masterKey: string, orgId: string): Promise<Uint8Array> {
-  const ikm = await crypto.subtle.importKey('raw', new TextEncoder().encode(masterKey), 'HKDF', false, ['deriveBits']);
+  const ikm = await crypto.subtle.importKey('raw', PROXY_TURN_ENCODER.encode(masterKey), 'HKDF', false, ['deriveBits']);
   const bits = await crypto.subtle.deriveBits(
     {
-      name: 'HKDF', hash: 'SHA-256', salt: new TextEncoder().encode(ORG_KDF_SALT),
-      info: new TextEncoder().encode(`${AGENT_RPC_CALLER_ID}\n${orgId}`),
+      name: 'HKDF', hash: 'SHA-256', salt: PROXY_TURN_ENCODER.encode(ORG_KDF_SALT),
+      info: PROXY_TURN_ENCODER.encode(`${AGENT_RPC_CALLER_ID}\n${orgId}`),
     },
     ikm, 256);
   return new Uint8Array(bits);
@@ -221,7 +241,7 @@ export async function verifyAgentEnvelope(
   const canonical = `${AGENT_RPC_CALLER_ID}\n${org}\n${method}\n${env.timestamp}\n${env.nonce}\n${await sha256Hex(stableJson(businessArgs))}`;
   for (const master of masterKeys) {
     if (typeof master !== 'string' || master.length < MIN_KEY_LENGTH) continue;
-    const signature = await hmacBase64url(await deriveAgentOrgKey(master, org), canonical);
+    const signature = await hmacBase64url(await cachedAgentOrgHmacKey(master, org), canonical);
     if (equalHash(signature, env.signature)) {
       const scope = businessArgs[0] as Record<string, unknown> | null;
       if (!scope || typeof scope !== 'object' || scope.orgId !== org) throw httpError(401, 'rpc_unauthorized');
@@ -543,9 +563,24 @@ export async function proxyTurn(
   // agentMs keeps its exact original meaning (through runMessage, excluding
   // the idempotency write); the phase sub-spans decompose it + the write.
   try {
-    const calls = ((view as { turn?: { modelCalls?: unknown } })?.turn?.modelCalls ?? []) as Array<{ operation?: unknown; durationMs?: unknown; status?: unknown; provider?: unknown }>;
+    const calls = ((view as { turn?: { modelCalls?: unknown } })?.turn?.modelCalls ?? []) as Array<{ operation?: unknown; durationMs?: unknown; status?: unknown; provider?: unknown; model?: unknown; errorCode?: unknown }>;
+    // Failure attribution for ops: turn-level code plus per-call rung +
+    // code. Allow-listed error-code shape preferred; otherwise a scrubbed
+    // preview (word chars + basic punctuation, 240 chars, no quotes or
+    // payload syntax) so free-text failures stay diagnosable.
+    const codeString = (v: unknown) => typeof v === 'string' && /^[A-Z0-9_]{3,80}$/.test(v) ? v : undefined;
+    const turnFailureRaw = (view as { turn?: { failure?: unknown } })?.turn?.failure;
+    const turnFailure = codeString(turnFailureRaw);
+    const failurePreview = (() => {
+      if (typeof turnFailureRaw !== 'string' || turnFailure) return undefined;
+      const scrubbed = turnFailureRaw.replace(/[^A-Za-z0-9 _.:/-]/g, '').replace(/\s+/g, ' ').trim().slice(0, 240);
+      return scrubbed || undefined;
+    })();
+    const rungString = (v: unknown) => typeof v === 'string' && v.length > 0 && v.length <= 96 && /^[A-Za-z0-9_.:@/-]+$/.test(v) ? v : '?';
+    const callErrors = calls.filter((c) => c?.status === 'FAILURE').map((c) => `${rungString(c?.provider)}:${rungString(c?.model)}:${codeString(c?.errorCode) ?? 'UNCLASSIFIED'}`).slice(0, 6);
     console.log(JSON.stringify({
       event: 'agent_turn_spans', agentMs: result.spans.agentMs, turnMs: (view as { turn?: { durationMs?: unknown } })?.turn?.durationMs ?? null,
+      ...(turnFailure ? { failure: turnFailure } : {}), ...(failurePreview ? { failurePreview } : {}), ...(callErrors.length ? { callErrors } : {}),
       modelMs: calls.reduce((n, c) => n + (typeof c?.durationMs === 'number' ? c.durationMs : 0), 0),
       calls: calls.map((c) => `${String(c?.operation)}:${typeof c?.durationMs === 'number' ? Math.round(c.durationMs) : '?'}${c?.status === 'FAILURE' ? '!' : ''}`).join(','),
       handoff: result.handoff, provider: result.spans.provider ?? null, model: result.spans.model ?? null,
