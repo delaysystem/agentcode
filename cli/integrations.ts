@@ -997,7 +997,8 @@ export class IntegrationPipeline {
   // Verdict and detection RPCs are independent reads over the same payload
   // and run together; detection carries no verdicts, so a moderation block
   // still surfaces deterministically while outages fail either code.
-  async input(s:Session,value:unknown){
+  async input(s:Session,value:unknown,opts?:{skipModerate?:boolean}){
+    if (opts?.skipModerate) return this.protect(s,value,'input');
     const [,guarded]=await Promise.all([this.moderate(s,JSON.stringify(value),'input'),this.protect(s,value,'input')]);
     return guarded;
   }
@@ -1027,7 +1028,7 @@ export class IntegrationPipeline {
   // guards memoize by content hash, and only the new message + new history
   // scan. FIFO-capped; eviction only re-scans.
   private static handoffGuard=new Map<string,{rules:string;guardedRules:string|null;history:Map<string,unknown>}>();
-  async handoff(s:Session,message:string){
+  async handoff(s:Session,message:string,opts?:{skipModerate?:boolean}){
     const handoffKill=this.env.LAYA_HANDOFF;
     if(typeof handoffKill==='string'&&['0','off','false','no'].includes(handoffKill.trim().toLowerCase()))return false;
     if(!this.settings(s).laya)return false;
@@ -1035,7 +1036,7 @@ export class IntegrationPipeline {
     // only the LAYA verdict degrades (defense-in-depth behind the
     // bundle's own keyword/interrupt handoff rules: a down handoff
     // service must not kill the turn).
-    const input=await this.handoffGuardedInput(s,message);
+    const input=await this.handoffGuardedInput(s,message,opts);
     // Same queue-directive sanitization as the moderation scan: the raw
     // developer-name token drags the handoff verdict below the bar, but
     // the token is routing detail, not intent signal. The queue
@@ -1065,7 +1066,7 @@ export class IntegrationPipeline {
     if(result.escalate_to_human){s.handoff={channel:result.channel,pausedAt:Date.now(),...(typeof result.reasoning==='string'&&result.reasoning?{reasoning:result.reasoning}:{})};return true;}
     return false;
   }
-  private async handoffGuardedInput(s:Session,message:string){
+  private async handoffGuardedInput(s:Session,message:string,opts?:{skipModerate?:boolean}){
     assert(this.env.LAYA,'LAYA_BINDING_REQUIRED');
     const rules=this.settings(s).routingRules;
     const memoKey=hash([s.tenant,s.id,'handoff-guard']);
@@ -1090,11 +1091,11 @@ export class IntegrationPipeline {
       if(hit!==undefined){guardedHistory[index]=hit;return;}
       pending.push({index,turn});
     });
-    const guardedRules=memo.guardedRules??(await this.input(s,[rules]))[0];
+    const guardedRules=memo.guardedRules??(await this.input(s,[rules],opts))[0];
     assert(typeof guardedRules==='string','LAYA_GUARDED_RULES_INVALID');
     memo.guardedRules=guardedRules;
     const texts=[message,...pending.map(item=>item.turn)];
-    const guarded=await this.input(s,texts) as unknown[];
+    const guarded=await this.input(s,texts,opts) as unknown[];
     const guardedMessage=guarded[0];
     assert(typeof guardedMessage==='string','LAYA_GUARDED_MESSAGE_INVALID');
     pending.forEach(({index,turn},position)=>{

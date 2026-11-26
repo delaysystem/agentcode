@@ -21,6 +21,10 @@ export { AgentTurnBroker } from './proxy-turn.ts';
 const withSecurity = (response: Response) => {
   const headers = new Headers(response.headers);
   headers.set('X-Content-Type-Options', 'nosniff');
+  headers.set('X-Frame-Options', 'DENY');
+  headers.set('Referrer-Policy', 'no-referrer');
+  headers.set('Strict-Transport-Security', 'max-age=31536000; includeSubDomains; preload');
+  headers.set('Content-Security-Policy', "default-src 'none'; frame-ancestors 'none'");
   headers.set('Cache-Control', 'no-store');
   return new Response(response.body, { status: response.status, statusText: response.statusText, headers });
 };
@@ -40,7 +44,10 @@ function errorResponse(e: unknown): Response {
     : /REQUIRED|INVALID|TOO_LARGE|REJECTED|SIZE_BUDGET|_FAILED$/.test(message) && !message.includes('INIT_FAILED') ? 400
     : message.includes('KEY_REQUIRED') ? 401
     : 500;
-  if (status === 500) console.error(JSON.stringify({ level: 'error', event: 'gateway_error', error: message }));
+  if (status === 500) {
+    console.error(JSON.stringify({ level: 'error', event: 'gateway_error', error: message }));
+    return json({ error: 'INTERNAL_ERROR' }, 500);
+  }
   return json({ error: message }, status);
 }
 
@@ -96,6 +103,9 @@ export default {
       // PartyKit WebSockets: authenticate before routing, then inject the
       // verified tenant so the room never trusts client-supplied identity.
       if (path.startsWith('/parties/')) {
+        if (path.endsWith('/publish') || path.includes('/publish/')) {
+          return json({ error: 'FORBIDDEN' }, 403);
+        }
         const gate = async (req: Request, lobby: { name: string }) => {
           const identity = await requireAuth(env, req);
           await getGatewaySession(env, identity, lobby.name);
@@ -103,6 +113,7 @@ export default {
           headers.set('X-Gateway-Tenant', identity.teamId);
           headers.set('X-Gateway-User', identity.userId);
           headers.delete('Authorization');
+          headers.delete('X-Gateway-Publish');
           return new Request(req, { headers });
         };
         const party = await routePartykitRequest(request, env, { prefix: 'parties', onBeforeConnect: gate, onBeforeRequest: gate });

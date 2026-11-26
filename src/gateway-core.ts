@@ -542,11 +542,21 @@ export async function createChannel(env: GatewayEnv, identity: PanelIdentity, in
   const found = await resolveScript(input.agentScript);
   let callbackUrl: string | null = null;
   if (input.callbackUrl !== undefined && input.callbackUrl !== null && input.callbackUrl !== '') {
-    if (typeof input.callbackUrl !== 'string') throw httpError(400, 'CALLBACK_URL_INVALID');
+    if (typeof input.callbackUrl !== 'string' || input.callbackUrl.length > 512) throw httpError(400, 'CALLBACK_URL_INVALID');
     let url: URL;
     try { url = new URL(input.callbackUrl); } catch { throw httpError(400, 'CALLBACK_URL_INVALID'); }
-    const local = ['127.0.0.1', 'localhost', '[::1]'].includes(url.hostname);
-    if (url.protocol !== 'https:' && !(url.protocol === 'http:' && local)) throw httpError(400, 'CALLBACK_URL_INVALID');
+    if (url.protocol !== 'https:' || url.username || url.password) throw httpError(400, 'CALLBACK_URL_INVALID');
+    const host = url.hostname.toLowerCase().replace(/\.$/, '');
+    if (!host || host.startsWith('[') || host.includes(':')) throw httpError(400, 'CALLBACK_URL_INVALID');
+    if (/(?:^|\.)(?:localhost|local|internal|home\.arpa|tubot\.lat|workers\.dev)$/i.test(host)) throw httpError(400, 'CALLBACK_URL_INVALID');
+    const v4 = host.match(/^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/);
+    if (v4) {
+      const [a, b] = [Number(v4[1]), Number(v4[2])];
+      if (a === 10 || a === 127 || a === 0 || (a === 169 && b === 254) || (a === 172 && b >= 16 && b <= 31) || (a === 192 && b === 168) || (a === 100 && b >= 64 && b <= 127) || a >= 224) {
+        throw httpError(400, 'CALLBACK_URL_INVALID');
+      }
+    }
+    if (!/^(?:[a-z0-9](?:[a-z0-9-]*[a-z0-9])?\.)+[a-z][a-z0-9-]*$/i.test(host)) throw httpError(400, 'CALLBACK_URL_INVALID');
     callbackUrl = url.toString();
   }
   let secret: string; let generated = false;
@@ -717,7 +727,7 @@ export async function processCron(env: GatewayEnv, message: { tenant: string; ch
   if (!channel || channel.tenant !== message.tenant || !channel.cron_enabled) return;
   const secret = await decryptChannelSecret(env, channel.secret_ciphertext);
   const identity: PanelIdentity = { userId: channel.default_subject, email: '', name: '', teamId: channel.tenant, teamName: '' };
-  const conversations = await env.STATE.prepare('SELECT gateway_session_id FROM gateway_conversations WHERE tenant = ? AND channel_id = ?')
+  const conversations = await env.STATE.prepare('SELECT gateway_session_id FROM gateway_conversations WHERE tenant = ? AND channel_id = ? LIMIT 100')
     .bind(channel.tenant, channel.id).all<{ gateway_session_id: string }>();
   for (const row of conversations.results) {
     const session = await getGatewaySession(env, identity, row.gateway_session_id);

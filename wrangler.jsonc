@@ -13,12 +13,13 @@
     {"binding":"NER_WORKER","service":"agentcode-ner","entrypoint":"NerWorker"}
   ],
   "compatibility_flags": ["nodejs_compat"],
-	"workers_dev": true,
+	"workers_dev": false,
+	"preview_urls": false,
 	"observability": {
 		"enabled": true,
 		// Billing: automatic invocation logs + traces bill per persisted event
 		// (Oct 2026: ~21M events ≈ $0.72). App console logs still persist.
-		"logs": { "enabled": true, "invocation_logs": false },
+		"logs": { "enabled": true, "invocation_logs": false, "head_sampling_rate": 0.1 },
 		"traces": { "enabled": false }
 	},
 	"upload_source_maps": true,
@@ -101,7 +102,6 @@
 					{ "queue": "agentcode-gateway-dlq-staging", "max_batch_size": 10, "max_retries": 1 }
 				]
 			},
-			"triggers": { "crons": ["* * * * *"] },
 			// Explicitly no routes: overrides (never inherits) the top-level
 			// ai.tubot.lat custom domain, which is production-only.
 			"routes": [],
@@ -118,7 +118,12 @@
 				// compiled (google-direct) bundle; new convos get Nemotron.
 				"GATEWAY_PROVIDER": "workers-ai",
 				"FALLBACK_L1_MODELS": "@cf/google/gemma-4-26b-a4b-it",
-				"FALLBACK_L2_PROVIDERS": "groq,workers-ai,google-direct",
+				"FALLBACK_L2_PROVIDERS": "regolo,groq,workers-ai,google-direct,routmy,anyapi,dreamprompting,experimentallabs,freemodel",
+				// EXPERIMENT 2026-11-26: L1 gemma answers but never chains
+				// contact lookup (MALFORMED_ID); force L2 so the qwen-family
+				// rung serves turns while the Workers AI outage persists.
+				// REVERT after the outage: delete this line.
+				"FALLBACK_L1": "off",
 				"FALLBACK_L2_WORKERS_AI_MODELS": "@cf/google/gemma-4-26b-a4b-it",
 				// Staging-only latency experiment (2026-11-22): delayed hedge on
 				// synthesize. Lane l1 (Gemma) is explicit: staging has no

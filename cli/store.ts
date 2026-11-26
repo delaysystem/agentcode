@@ -143,11 +143,13 @@ export class Store {
     let plain: ArrayBuffer;
     try { plain = await crypto.subtle.decrypt({name:'AES-GCM',iv:Buffer.from(iv,'base64'),additionalData:new TextEncoder().encode(tenant+':'+id)},key,Buffer.from(body,'base64')); }
     catch { throw new Error('STATE_INTEGRITY_FAILED'); }
-    try { return JSON.parse(new TextDecoder().decode(plain)); }
-    catch {
-      try { return await gunzip(Buffer.from(new Uint8Array(plain)).toString('base64')); }
+    const bytes = new Uint8Array(plain);
+    if (bytes.length >= 2 && bytes[0] === 0x1f && bytes[1] === 0x8b) {
+      try { return await gunzip(Buffer.from(bytes).toString('base64')); }
       catch { throw new Error('STATE_INTEGRITY_FAILED'); }
     }
+    try { return JSON.parse(new TextDecoder().decode(plain)); }
+    catch { throw new Error('STATE_INTEGRITY_FAILED'); }
   }
   async seal(tenant:string,id:string,value:unknown,subject?:string) {
     const session=id.split(':')[0];

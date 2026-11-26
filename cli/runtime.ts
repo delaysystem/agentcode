@@ -20,6 +20,8 @@ import { wrapModerateWithCache } from './moderation-cache.ts';
 import type { SignedWarmupBinding } from './sf-warmup.ts';
 import { buildAgentforceInput, actionFunction, expandRecordInfos, normalizeDateArguments, normalizeNumericArguments, userInputFunction, suppliedAgentforceProfile } from './agentforce-input.ts';
 
+const warmedCelBundles = new Set<string>();
+
 type VerbatimMergeRequirement={value:string;fallback:'repair'|'append';visibility:'natural'|'internal'};
 function mergeRequirements(results:any[]):VerbatimMergeRequirement[] {
   const byValue=new Map<string,VerbatimMergeRequirement>();
@@ -1293,7 +1295,11 @@ export class Runtime {
       // enforce the five-millisecond limit and never reuse these results.
       const expressions=this.bundle.nativeProgram?.expressions??[];
       assert(expressions.length<=200,'SOURCE_EXPRESSION_BUDGET');
-      await Promise.all(expressions.map(expression=>this.cel.value(expression.cel,clone(s.variables),{__inputs:message.entry?.inputs??{},__event:message.entry?.event??{}})));
+      if (!warmedCelBundles.has(this.bundle.bundleHash)) {
+        await Promise.all(expressions.map(expression=>this.cel.value(expression.cel,clone(s.variables),{__inputs:message.entry?.inputs??{},__event:message.entry?.event??{}})));
+        if (warmedCelBundles.size >= 128) warmedCelBundles.clear();
+        warmedCelBundles.add(this.bundle.bundleHash);
+      }
       this.reset();
       this.retryTurnId=retryOfTurnId;
       const now=Date.now(),ret=this.bundle.policy.retention;
@@ -1338,7 +1344,7 @@ export class Runtime {
         // and metrics, while handoff() re-scans its own payload internally
         // (input()) before the LAYA call, so neither reads the other's result.
         const trustGates=!noSend && !turn.handoffResumed;
-        const [,handedOffResult]=trustGates?await Promise.all([this.integrations?.moderate(s,message.text,'input'),!this.execution?.replaying && this.integrations?.handoff(s,message.text)]):[];
+        const [,handedOffResult]=trustGates?await Promise.all([this.integrations?.moderate(s,message.text,'input'),!this.execution?.replaying && this.integrations?.handoff(s,message.text,{skipModerate:true})]):[];
         const handedOff=handedOffResult||false;
         if(noSend) {
           const mutations=turn.phases.phase1_intercept.workerMutations;
