@@ -16,7 +16,10 @@ export interface IntegrationSettings {
 }
 export const defaultIntegrations: IntegrationSettings = {
   // Needle disabled: needle:'off',
-  laya:false,routingRules:'',inputPii:true,inputToxicity:true,outputPii:true,outputToxicity:true,fuseInference:false,trustAllowDegraded:false,trustFastNer:true};
+  // trustFastNer:false — fast NER ran on Workers AI (disabled account-wide
+  // 2026-11-26); all lanes take server-side detection. The setting stays
+  // for API compatibility and reads false so UIs report truthfully.
+  laya:false,routingRules:'',inputPii:true,inputToxicity:true,outputPii:true,outputToxicity:true,fuseInference:false,trustAllowDegraded:false,trustFastNer:false};
 export const legacyIntegrations: IntegrationSettings = {...defaultIntegrations,inputPii:false,inputToxicity:false,outputPii:false,outputToxicity:false};
 /** Default handoff routing rules for Salesforce-snapshot sessions. Snapshot
  * sources carry no @laya-routing marker and no policy rules, so without this
@@ -50,7 +53,7 @@ export function integrationSettings(value: unknown, base = defaultIntegrations):
   const patch=value as Record<string,unknown>;
   assert(Object.keys(patch).every(key=>Object.hasOwn(defaultIntegrations,key)),'INTEGRATIONS_INVALID');
   // Strip retired settings from older persisted sessions.
-  const {laya,routingRules,inputPii,inputToxicity,outputPii,outputToxicity,fuseInference=false,trustAllowDegraded=false,trustFastNer=true}=base;
+  const {laya,routingRules,inputPii,inputToxicity,outputPii,outputToxicity,fuseInference=false,trustAllowDegraded=false,trustFastNer=false}=base;
   const result={laya,routingRules,inputPii,inputToxicity,outputPii,outputToxicity,fuseInference,trustAllowDegraded,trustFastNer,...patch};
   // Needle disabled: assert(['off','activate','execute'].includes(result.needle),'NEEDLE_MODE_INVALID');
   for(const key of ['laya','inputPii','inputToxicity','outputPii','outputToxicity','fuseInference','trustAllowDegraded','trustFastNer'] as const)assert(typeof result[key]==='boolean','INTEGRATIONS_INVALID');

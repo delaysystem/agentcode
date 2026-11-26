@@ -44,13 +44,30 @@
         "logs": { "enabled": true, "invocation_logs": false },
         "traces": { "enabled": false }
       },
-      "vars": { "SIMULATION_LOCAL": "true" },
+      "vars": {
+        "SIMULATION_LOCAL": "true",
+        "PANEL_BASE_URL": "https://staging-panel.tubot.lat",
+        // Workers AI disabled account-wide (owner-ordered 2026-11-26):
+        // L1 off permanently; no workers-ai kind or model list below.
+        "FALLBACK_L2_PROVIDERS": "regolo,groq,google-direct,routmy,anyapi,dreamprompting,experimentallabs,freemodel",
+        "FALLBACK_L1": "off",
+        "MODEL_HEDGE": "on",
+        "MODEL_HEDGE_DELAY_MS": "1500",
+        "MODEL_HEDGE_OPERATIONS": "synthesize",
+        "MODEL_HEDGE_LANE": "l1",
+        "TRUST_MODERATION": "off",
+        "LAYA_HANDOFF": "on",
+        "TRUST_PII": "on",
+        "TRUST_ONNX_NER": "1",
+        "TRUST_CONTEXT_COMPACT": "skip-masked-history"
+      },
       "ai": { "binding": "AI", "remote": true },
       "services": [
         {"binding":"LAYA","service":"tubot-laya","entrypoint":"LayaRpc"},
         {"binding":"TRUST_LAYER","service":"tubot-trust-layer","entrypoint":"TrustLayerWorkerEntrypoint"},
         {"binding":"SF_AUTH","service":"tubot-sf-auth-staging","entrypoint":"TubotSfAuthEntrypoint"},
-        {"binding":"SEARCHER","service":"1action-searcher","entrypoint":"ActionSearcherEntrypoint"}
+        {"binding":"SEARCHER","service":"1action-searcher","entrypoint":"ActionSearcherEntrypoint"},
+        {"binding":"NER_WORKER","service":"agentcode-ner","entrypoint":"NerWorker"}
       ],
       "d1_databases": [
         {
@@ -86,7 +103,7 @@
           "custom_domain": true
         }
       ],
-      "vars": { "SIMULATION_LOCAL": "true", "TRUST_ACCESS_EDGE": "true" },
+      "vars": { "SIMULATION_LOCAL": "true", "TRUST_ACCESS_EDGE": "true", "FALLBACK_L1": "off" },
       "ai": { "binding": "AI", "remote": true },
       "services": [
         {"binding":"LAYA","service":"tubot-laya","entrypoint":"LayaRpc"},

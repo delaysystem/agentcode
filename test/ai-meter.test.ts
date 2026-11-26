@@ -4,7 +4,7 @@ import {
 } from '../cli/ai-meter.ts';
 import { IntegrationPipeline, integrationSettings } from '../cli/integrations.ts';
 import { NerSpanCache, NER_SPAN_CACHE_TTL_MS, sharedNerSpanCache, clearSharedNerSpanCache, splitNerLines } from '../cli/ner-span-cache.ts';
-import { WorkersAiProvider, WORKERS_AI_MODEL } from '../cli/providers.ts';
+import { WorkersAiProvider } from '../cli/providers.ts';
 import { Runtime, modelRetryDelayMs } from '../cli/runtime.ts';
 import { hash } from '../cli/common.ts';
 import type { Session } from '../cli/store.ts';
@@ -106,13 +106,9 @@ test('usage sampling logs below the rate and stays silent above it', () => {
 
 // --- quota fail-fast ---
 
-test('quota exhaustion maps to WORKERS_AI_ERROR_4006, never the rate-limit code', async () => {
-  const throwing = (error: any) => new WorkersAiProvider({ run: async () => { throw error; } } as any);
-  await expect(throwing({ code: 4006 }).call('infer', {})).rejects.toThrow('WORKERS_AI_ERROR_4006');
-  await expect(throwing({ status: 429, code: 4006 }).call('infer', {})).rejects.toThrow('WORKERS_AI_ERROR_4006');
-  await expect(throwing({ message: 'AiError: you have used up your daily free allocation of 10,000 neurons.' }).call('infer', {})).rejects.toThrow('WORKERS_AI_ERROR_4006');
-  // A bare 429 with no quota signal still retries as a rate limit.
-  await expect(throwing({ status: 429 }).call('infer', {})).rejects.toThrow('PROVIDER_RATE_LIMIT');
+test('disabled provider surfaces WORKERS_AI_DISABLED without mapping or transport', async () => {
+  const provider = new WorkersAiProvider({ run: async (): Promise<never> => { throw new Error('WORKERS_AI_MUST_NOT_BE_CALLED'); } } as any);
+  await expect(provider.call('infer', {})).rejects.toThrow('WORKERS_AI_DISABLED');
 });
 
 test('quota exhaustion never retries at any attempt', () => {
@@ -138,34 +134,29 @@ test('model call fails fast on quota exhaustion after a single attempt', async (
 
 // --- provider/pipeline meter wiring ---
 
-test('reasoning calls land on the installed turn meter with the operation label', async () => {
+test('choke records model calls on the installed turn meter with the operation label', async () => {
   const meter = new TurnAiMeter();
-  const provider = new WorkersAiProvider(
-    { run: async () => ({ response: '{"topicCandidates":[],"slotOps":[],"flags":{"language":"en","needsClarification":false}}', usage: { prompt_tokens: 9, completion_tokens: 3 } }) } as any,
+  await runAiModel(
+    { run: async () => ({ response: '{}', usage: { prompt_tokens: 9, completion_tokens: 3 } }) } as any,
+    ['synthetic-model'], { text: 'hi' }, { operation: 'infer', meter },
   );
-  provider.aiMeter = meter;
-  await provider.call('infer', { text: 'hi' });
-  expect(provider.model).toBe(WORKERS_AI_MODEL);
   const snapshot = meter.snapshot();
   expect(snapshot.calls).toBe(1);
-  expect(snapshot.byModel[WORKERS_AI_MODEL]).toEqual({ calls: 1, inputTokens: 9, outputTokens: 3 });
+  expect(snapshot.byModel['synthetic-model']).toEqual({ calls: 1, inputTokens: 9, outputTokens: 3 });
 });
 
-test('fast NER and trust detection share one turn meter without double counting', async () => {
+test('server NER records only the trust RPC on the turn meter (no model leg)', async () => {
   const meter = new TurnAiMeter();
   const s = { id: 'meter-test', tenant: 'meter-tenant', integrations: integrationSettings({}) } as Session;
   const pipe = new IntegrationPipeline({
     TRUST_LAYER: { async detect() { return { spans: [], count: 0 }; }, async moderate() { return { safe: true, action: 'allow' }; } },
-    AI: { async run() { return { response: '[]', usage: { prompt_tokens: 20, completion_tokens: 1 } }; } },
+    AI: { async run(): Promise<never> { throw new Error('WORKERS_AI_MUST_NOT_BE_CALLED'); } },
   } as any);
   pipe.aiMeter = meter;
   pipe.begin(s, Date.now() + 60000);
   await pipe.protect(s, { msg: 'nothing sensitive here' }, 'input');
   const snapshot = meter.snapshot();
-  // One NER model attempt (choke point) plus one deterministic trust RPC.
-  // The TRUST_FAST_NER rpc wrapper adds no second record for the same attempt.
-  expect(snapshot.calls).toBe(2);
-  expect(snapshot.byModel['@cf/meta/llama-3.2-3b-instruct']).toEqual({ calls: 1, inputTokens: 20, outputTokens: 1 });
+  expect(snapshot.calls).toBe(1);
   expect(snapshot.byModel['trust-layer'].calls).toBe(1);
 });
 
@@ -212,25 +203,21 @@ test('pipelines sharing a cache skip detection the second pipeline already scann
     expect(sharedNerSpanCache()).toBe(cache);
     const studio = () => {
       const calls: any[] = [];
-      return { calls, TRUST_LAYER: { async detect(chunk: string, options: any) { calls.push(chunk); return { spans: [], count: 0 }; }, async moderate() { return { safe: true, action: 'allow' }; } } };
+      return { calls, TRUST_LAYER: { async detect(chunk: string, options: any) { calls.push(chunk); const at = chunk.indexOf('Ada Lovelace'); return at === -1 ? { spans: [], count: 0 } : { spans: [{ text: 'Ada Lovelace', type: 'PERSON', start: at, end: at + 12 }], count: 1 }; }, async moderate() { return { safe: true, action: 'allow' }; } } };
     };
-    const entities = JSON.stringify([{ text: 'Ada Lovelace', type: 'PERSON' }]);
+    const noAi = { run: async (): Promise<never> => { throw new Error('WORKERS_AI_MUST_NOT_BE_CALLED'); } };
     const trust1 = studio();
-    const seen1: any[] = [];
-    const pipe1 = new IntegrationPipeline({ ...trust1, AI: { async run(m: string, p: any, o: any) { seen1.push(p); return { response: entities }; } } } as any, cache);
+    const pipe1 = new IntegrationPipeline({ ...trust1, AI: noAi } as any, cache);
     const s1 = session('shared-session');
     pipe1.begin(s1, Date.now() + 60000);
     await pipe1.protect(s1, { msg: 'Ada Lovelace is here.' }, 'input');
-    expect(seen1).toHaveLength(1);
     expect(trust1.calls).toHaveLength(1);
     // A new pipeline (next turn) reuses the scanned lines: zero new calls.
     const trust2 = studio();
-    const seen2: any[] = [];
-    const pipe2 = new IntegrationPipeline({ ...trust2, AI: { async run(m: string, p: any, o: any) { seen2.push(p); return { response: entities }; } } } as any, cache);
+    const pipe2 = new IntegrationPipeline({ ...trust2, AI: noAi } as any, cache);
     const s2 = session('shared-session');
     pipe2.begin(s2, Date.now() + 60000);
     const out = await pipe2.protect(s2, { msg: 'Ada Lovelace is here.' }, 'input');
-    expect(seen2).toHaveLength(0);
     expect(trust2.calls).toHaveLength(0);
     expect(out.msg).not.toContain('Ada Lovelace');
   } finally {
@@ -242,36 +229,44 @@ test('shared cache isolates sessions: a new session rescans', async () => {
   clearSharedNerSpanCache();
   try {
     const cache = sharedNerSpanCache();
-    const studio = () => ({ TRUST_LAYER: { async detect() { return { spans: [], count: 0 }; }, async moderate() { return { safe: true, action: 'allow' }; } } });
-    const seen1: any[] = [];
-    const pipe1 = new IntegrationPipeline({ ...studio(), AI: { async run(m: string, p: any) { seen1.push(p); return { response: '[]' }; } } } as any, cache);
+    const studio = () => {
+      const calls: any[] = [];
+      return { calls, TRUST_LAYER: { async detect(chunk: string, options: any) { calls.push(chunk); return { spans: [], count: 0 }; }, async moderate() { return { safe: true, action: 'allow' }; } } };
+    };
+    const noAi = { run: async (): Promise<never> => { throw new Error('WORKERS_AI_MUST_NOT_BE_CALLED'); } };
+    const trust1 = studio();
+    const pipe1 = new IntegrationPipeline({ ...trust1, AI: noAi } as any, cache);
     const s1 = session('session-one');
     pipe1.begin(s1, Date.now() + 60000);
     await pipe1.protect(s1, { msg: 'same text' }, 'input');
-    expect(seen1).toHaveLength(1);
-    const seen2: any[] = [];
-    const pipe2 = new IntegrationPipeline({ ...studio(), AI: { async run(m: string, p: any) { seen2.push(p); return { response: '[]' }; } } } as any, cache);
+    expect(trust1.calls).toHaveLength(1);
+    const trust2 = studio();
+    const pipe2 = new IntegrationPipeline({ ...trust2, AI: noAi } as any, cache);
     const s2 = session('session-two');
     pipe2.begin(s2, Date.now() + 60000);
     await pipe2.protect(s2, { msg: 'same text' }, 'input');
-    expect(seen2).toHaveLength(1);
+    expect(trust2.calls).toHaveLength(1);
   } finally {
     clearSharedNerSpanCache();
   }
 });
 
 test('default pipelines keep per-instance caches', async () => {
-  const studio = () => ({ TRUST_LAYER: { async detect() { return { spans: [], count: 0 }; }, async moderate() { return { safe: true, action: 'allow' }; } } });
-  const seen1: any[] = [];
-  const pipe1 = new IntegrationPipeline({ ...studio(), AI: { async run(m: string, p: any) { seen1.push(p); return { response: '[]' }; } } } as any);
+  const studio = () => {
+    const calls: any[] = [];
+    return { calls, TRUST_LAYER: { async detect(chunk: string, options: any) { calls.push(chunk); return { spans: [], count: 0 }; }, async moderate() { return { safe: true, action: 'allow' }; } } };
+  };
+  const noAi = { run: async (): Promise<never> => { throw new Error('WORKERS_AI_MUST_NOT_BE_CALLED'); } };
+  const trust1 = studio();
+  const pipe1 = new IntegrationPipeline({ ...trust1, AI: noAi } as any);
   const s1 = session('default-session');
   pipe1.begin(s1, Date.now() + 60000);
   await pipe1.protect(s1, { msg: 'same text' }, 'input');
-  const seen2: any[] = [];
-  const pipe2 = new IntegrationPipeline({ ...studio(), AI: { async run(m: string, p: any) { seen2.push(p); return { response: '[]' }; } } } as any);
+  const trust2 = studio();
+  const pipe2 = new IntegrationPipeline({ ...trust2, AI: noAi } as any);
   const s2 = session('default-session');
   pipe2.begin(s2, Date.now() + 60000);
   await pipe2.protect(s2, { msg: 'same text' }, 'input');
-  expect(seen1).toHaveLength(1);
-  expect(seen2).toHaveLength(1);
+  expect(trust1.calls).toHaveLength(1);
+  expect(trust2.calls).toHaveLength(1);
 });

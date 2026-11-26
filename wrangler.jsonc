@@ -55,6 +55,12 @@
 	"vars": {
 		"PANEL_BASE_URL": "https://panel.tubot.lat",
 		"GATEWAY_PROVIDER": "groq",
+		// Workers AI disabled account-wide (owner-ordered 2026-11-26): L1
+		// off (its only live rung was workers-ai; cerebras is 402-dead).
+		// L2 adds google-direct (keyed, gateway-independent) so prod keeps
+		// three vendors: groq primary, google, google-direct.
+		"FALLBACK_L1": "off",
+		"FALLBACK_L2_PROVIDERS": "groq,google,google-direct",
 		// Production flip 2026-11-20: use the in-Worker NER for anchored
 		// chunks. Ambiguous chunks still fall back to Workers AI (fail closed).
 		"TRUST_LOCAL_NER": "1",
@@ -118,14 +124,12 @@
 				// gateway groq. Never copy this to production vars. Note:
 				// already-pinned sessions keep their compiled bundle.
 				"GATEWAY_PROVIDER": "google",
-				"FALLBACK_L1_MODELS": "@cf/google/gemma-4-26b-a4b-it",
-				"FALLBACK_L2_PROVIDERS": "regolo,groq,workers-ai,google-direct,routmy,anyapi,dreamprompting,experimentallabs,freemodel",
-				// EXPERIMENT 2026-11-26: L1 gemma answers but never chains
-				// contact lookup (MALFORMED_ID); force L2 so the qwen-family
-				// rung serves turns while the Workers AI outage persists.
-				// REVERT after the outage: delete this line.
+				// Workers AI disabled account-wide (owner-ordered
+				// 2026-11-26): L1 stays off permanently (its only live
+				// rung was workers-ai; cerebras is 402-dead) and no
+				// workers-ai kind or model list may appear below.
+				"FALLBACK_L2_PROVIDERS": "regolo,groq,google-direct,routmy,anyapi,dreamprompting,experimentallabs,freemodel",
 				"FALLBACK_L1": "off",
-				"FALLBACK_L2_WORKERS_AI_MODELS": "@cf/google/gemma-4-26b-a4b-it",
 				// Staging-only latency experiment (2026-11-22): delayed hedge on
 				// synthesize. Lane l1 (Gemma) is explicit: staging has no
 				// GROQ_API_KEY, so the intended l2/Groq lane has no delegate and

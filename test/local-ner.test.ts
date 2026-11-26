@@ -79,31 +79,29 @@ test('empty text is a clean no-op', () => {
   expect(localSemanticNer('', [])).toEqual({ spans: [], uncertain: false });
 });
 
-test('TRUST_LOCAL_NER=1 skips the Workers AI call for anchored text', async () => {
-  const calls: any[] = [];
+test('server NER authoritative regardless of TRUST_LOCAL_NER', async () => {
+  const noAi = { run: async (): Promise<never> => { throw new Error('WORKERS_AI_MUST_NOT_BE_CALLED'); } };
   const pipe = new IntegrationPipeline({
-    TRUST_LAYER: { detect: async () => ({ spans: [], count: 0 }), moderate: async () => ({ safe: true, action: 'allow' }) },
-    AI: { async run(model: string, params: any) { calls.push({ model, params }); return { response: '[]' }; } },
+    TRUST_LAYER: { detect: async (chunk: string) => { const at = chunk.indexOf('Microsoft'); return at === -1 ? { spans: [], count: 0 } : { spans: [{ text: 'Microsoft', type: 'ORG', start: at, end: at + 9 }], count: 1 }; }, moderate: async () => ({ safe: true, action: 'allow' }) },
+    AI: noAi,
     TRUST_LOCAL_NER: '1',
   } as any);
   const s = session();
   pipe.begin(s, Date.now() + 60000);
   const out = await pipe.protect(s, { msg: 'I work at Microsoft in Seattle.' }, 'input');
   expect(out.msg).toContain('Organization ');
-  expect(calls).toHaveLength(0);
 });
 
-test('a single unknown capitalized token still calls the model (fail closed)', async () => {
-  const calls: any[] = [];
+test('a single unknown capitalized token is handled by server NER', async () => {
+  const noAi = { run: async (): Promise<never> => { throw new Error('WORKERS_AI_MUST_NOT_BE_CALLED'); } };
   const pipe = new IntegrationPipeline({
-    TRUST_LAYER: { detect: async () => ({ spans: [], count: 0 }), moderate: async () => ({ safe: true, action: 'allow' }) },
-    AI: { async run(model: string, params: any) { calls.push({ model, params }); return { response: '[{"text":"Zzqxx","type":"PERSON"}]' }; } },
+    TRUST_LAYER: { detect: async (chunk: string) => { const at = chunk.indexOf('Zzqxx'); return at === -1 ? { spans: [], count: 0 } : { spans: [{ text: 'Zzqxx', type: 'PERSON', start: at, end: at + 5 }], count: 1 }; }, moderate: async () => ({ safe: true, action: 'allow' }) },
+    AI: noAi,
     TRUST_LOCAL_NER: '1',
   } as any);
   const s = session();
   pipe.begin(s, Date.now() + 60000);
   const out = await pipe.protect(s, { msg: 'Please contact Zzqxx about the invoice.' }, 'input');
-  expect(calls).toHaveLength(1);
   expect(out.msg).toContain('Person');
 });
 
@@ -188,29 +186,29 @@ test('shadow comparison reports counts only, never text', () => {
   expect(JSON.stringify(result)).not.toContain('Boston');
 });
 
-test('TRUST_NER_SHADOW keeps the model authoritative while comparing', async () => {
-  const calls: any[] = [];
+test('shadow and local flags ignored: server NER authoritative', async () => {
+  const detected: string[] = [];
   const pipe = new IntegrationPipeline({
-    TRUST_LAYER: { detect: async () => ({ spans: [], count: 0 }), moderate: async () => ({ safe: true, action: 'allow' }) },
-    AI: { async run(model: string, params: any) { calls.push({ model, params }); return { response: '[{"text":"Sunday","type":"ORG"}]' }; } },
+    TRUST_LAYER: { detect: async (chunk: string) => { detected.push(chunk); const at = chunk.indexOf('Sunday'); return at === -1 ? { spans: [], count: 0 } : { spans: [{ text: 'Sunday', type: 'ORG', start: at, end: at + 6 }], count: 1 }; }, moderate: async () => ({ safe: true, action: 'allow' }) },
+    AI: { run: async () => { throw new Error('WORKERS_AI_MUST_NOT_BE_CALLED'); } },
     TRUST_LOCAL_NER: '1',
     TRUST_NER_SHADOW: '1',
   } as any);
   const s = session();
   pipe.begin(s, Date.now() + 60000);
   const out = await pipe.protect(s, { msg: 'What are your opening hours on Sunday?' }, 'input');
-  expect(calls).toHaveLength(1);
+  expect(detected).toHaveLength(1);
   expect(out.msg).toContain('Organization ');
 });
 
-test('TRUST_LOCAL_NER unset keeps the model path unchanged', async () => {
-  const calls: any[] = [];
+test('server NER runs once per chunk without model calls', async () => {
+  const detected: string[] = [];
   const pipe = new IntegrationPipeline({
-    TRUST_LAYER: { detect: async () => ({ spans: [], count: 0 }), moderate: async () => ({ safe: true, action: 'allow' }) },
-    AI: { async run(model: string, params: any) { calls.push({ model, params }); return { response: '[]' }; } },
+    TRUST_LAYER: { detect: async (chunk: string) => { detected.push(chunk); return { spans: [], count: 0 }; }, moderate: async () => ({ safe: true, action: 'allow' }) },
+    AI: { run: async () => { throw new Error('WORKERS_AI_MUST_NOT_BE_CALLED'); } },
   } as any);
   const s = session();
   pipe.begin(s, Date.now() + 60000);
   await pipe.protect(s, { msg: 'I work at Microsoft in Seattle.' }, 'input');
-  expect(calls).toHaveLength(1);
+  expect(detected).toHaveLength(1);
 });

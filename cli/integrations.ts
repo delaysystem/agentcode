@@ -488,11 +488,13 @@ export class IntegrationPipeline {
     recordGlobalAttempt(attempt);
   }
   private settings(s:Session){return s.integrations??legacyIntegrations;}
-  private fastNer(s:Session){
-    if(this.settings(s).trustFastNer===false)return false;
-    const kill=this.env.TRUST_FAST_NER;
-    if(typeof kill==='string' && ['0','off','false','no'].includes(kill.trim().toLowerCase()))return false;
-    return !!this.env.AI;
+  private fastNer(_s:Session){
+    // Workers AI disabled account-wide (owner-ordered 2026-11-26): the
+    // fast path ran a Workers AI llama, so every lane takes server-side
+    // detection instead. fastNerScan stays for unit coverage of the
+    // merge/guard path; TRUST_FAST_NER is now ignored (kept reserved).
+    void _s;
+    return false;
   }
   private localNer(s:Session){
     if(!this.fastNer(s))return false;
@@ -635,7 +637,8 @@ export class IntegrationPipeline {
         :local
           ?async()=>{const model=await this.modelSemantic(s,chunk,local);return {...model,spans:[...model.spans,...local.spans]};}
           :()=>this.fastNerScan(chunk);
-    const onnxPromise=this.onnxNerEnabled(s)?this.onnxSemantic(chunk):null;
+    // Only invoke ONNX NER worker when local semantic NER did not resolve cleanly (or in shadow mode).
+    const onnxPromise=(this.onnxNerEnabled(s) && (!useLocal || shadow))?this.onnxSemantic(chunk):null;
     let onnxInitCount=0;
     let onnxSource='';
     let onnxEngineMs=-1;

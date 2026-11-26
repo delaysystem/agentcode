@@ -11,17 +11,16 @@ test('workers-ai uses the live-validated default pin', () => {
 });
 
 test('workers-ai accepts gemma 4 and rejects unknown models', () => {
-  const seen: any[] = [];
-  const ai = aiFor(async (model, body) => { seen.push({ model, body }); return { response: '{"topicCandidates":[]}' }; });
+  const ai = aiFor(async () => ({}));
   const provider = new WorkersAiProvider(ai as any, WORKERS_AI_GEMMA_4_MODEL);
   expect(provider.model).toBe('@cf/google/gemma-4-26b-a4b-it');
-  return provider.call('infer', { text: 'hi' }).then((result) => {
-    expect(result).toEqual({ topicCandidates: [] });
-    expect(seen).toHaveLength(1);
-    expect(seen[0].model).toBe('@cf/google/gemma-4-26b-a4b-it');
-    expect(seen[0].body.messages[0].role).toBe('system');
-    expect(() => new WorkersAiProvider(ai as any, '@cf/unknown/model')).toThrow('WORKERS_AI_MODEL_REJECTED');
-  });
+  expect(() => new WorkersAiProvider(ai as any, '@cf/unknown/model')).toThrow('WORKERS_AI_MODEL_REJECTED');
+});
+
+test('workers-ai calls fail loud (disabled account-wide)', async () => {
+  const ai = aiFor(async () => { throw new Error('WORKERS_AI_MUST_NOT_BE_CALLED'); });
+  const provider = new WorkersAiProvider(ai as any, WORKERS_AI_GEMMA_4_MODEL);
+  await expect(provider.call('infer', { text: 'hi' })).rejects.toThrow('WORKERS_AI_DISABLED');
 });
 
 test('liveProvider honors policy model for workers-ai', () => {
