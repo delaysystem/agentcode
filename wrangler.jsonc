@@ -107,16 +107,17 @@
 			"routes": [],
 			"vars": {
 				"PANEL_BASE_URL": "https://staging-panel.tubot.lat",
-				// Staging-only: Nemotron primary (owner-ordered 2026-10-31:
-				// google-direct degraded progressively 0.7s -> 5s+/call with
-				// 14-21s spikes; Nemotron measured 0.9s/call in the live
-				// drill with quality held). Revert to "google-direct" when
-				// the provider recovers. Fallbacks: Gemma (L1), Groq (L2),
-				// Gemma (L2), google-direct last resort (slow but working).
-				// Production stays on gateway groq. Never copy this to
-				// production vars. Note: already-pinned sessions keep their
-				// compiled (google-direct) bundle; new convos get Nemotron.
-				"GATEWAY_PROVIDER": "workers-ai",
+				// Staging-only primary (2026-11-26): gateway google
+				// (gemini-3.5-flash-lite). The workers-ai primary pins
+				// mistral-small, which 8007s on every call; regolo 402s
+				// daily and groq 429s under load, so turns fell through to
+				// weak gemma and confirm replies failed grounded() 3/3
+				// (run 7 attempt-1 10 FAIL; widget repro). Gateway google
+				// is the web path's exact primary with all-green evidence
+				// this hour (06, confirms, probes). Production stays on
+				// gateway groq. Never copy this to production vars. Note:
+				// already-pinned sessions keep their compiled bundle.
+				"GATEWAY_PROVIDER": "google",
 				"FALLBACK_L1_MODELS": "@cf/google/gemma-4-26b-a4b-it",
 				"FALLBACK_L2_PROVIDERS": "regolo,groq,workers-ai,google-direct,routmy,anyapi,dreamprompting,experimentallabs,freemodel",
 				// EXPERIMENT 2026-11-26: L1 gemma answers but never chains
