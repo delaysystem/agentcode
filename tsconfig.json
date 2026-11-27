@@ -49,5 +49,5 @@
 		]
 	},
 	"exclude": ["test"],
-	"include": ["worker-configuration.d.ts", "src/**/*.ts"]
+	"include": ["worker-configuration.d.ts", "src/**/*.ts", "cli/wasm.d.ts", "../n-cel/src/wasm.d.ts"]
 }

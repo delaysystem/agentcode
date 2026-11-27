@@ -1,8 +1,8 @@
 import { assert } from './common.ts';
 import { recordGlobalAttempt } from './ai-meter.ts';
 import {
-  CEREBRAS_QWEN_3_8_27B_MODEL, GEMINI_3_5_FLASH_LITE_MODEL, GROQ_QWEN_27B_MODEL, WORKERS_AI_MODELS,
-  CerebrasProvider, GoogleDirectProvider, GoogleProvider, GroqProvider, WorkersAiProvider, buildTeamProvider, liveProvider,
+  CEREBRAS_QWEN_3_8_27B_MODEL, DIRECT_OPENAI_LADDER_RUNGS, GEMINI_3_5_FLASH_LITE_MODEL, GROQ_QWEN_27B_MODEL, WORKERS_AI_MODELS,
+  CerebrasProvider, GoogleDirectProvider, GoogleProvider, GroqProvider, OpenAiCompatProvider, WorkersAiProvider, buildTeamProvider, liveProvider,
   teamAiFromEnv, type ModelOperation, type ReasoningProvider,
 } from './providers.ts';
 
@@ -89,6 +89,9 @@ export const L4_UNAVAILABLE_REPLY = 'The assistant is temporarily unavailable. P
 
 /* ------------------------------------------------------------------ config */
 
+export type LadderL2Kind = 'groq' | 'google' | 'google-direct' | 'workers-ai'
+  | 'opentyphoon' | 'routmy' | 'experimentallabs' | 'anyapi' | 'dreamprompting' | 'regolo' | 'freemodel';
+
 export interface LadderConfig {
   /** Master switch (FALLBACK_LADDER, default on). Off = bare primary provider. */
   enabled: boolean;
@@ -100,8 +103,11 @@ export interface LadderConfig {
   l1Models: string[] | null;
   /** L2 provider kinds in try order (FALLBACK_L2_PROVIDERS, default groq,google).
    * 'workers-ai' expands FALLBACK_L2_WORKERS_AI_MODELS; 'google-direct' is the
-   * direct Google REST transport (a different rung from gateway 'google'). */
-  l2Providers: ('groq' | 'google' | 'google-direct' | 'workers-ai')[];
+   * direct Google REST transport (a different rung from gateway 'google').
+   * The seven direct OpenAI-compatible kinds (opentyphoon, routmy,
+   * experimentallabs, anyapi, dreamprompting, regolo, freemodel) resolve
+   * from DIRECT_OPENAI_LADDER_RUNGS, key-gated per rung. */
+  l2Providers: LadderL2Kind[];
   /** Workers AI models for L2 'workers-ai' entries; null = none. */
   l2WorkersAiModels: string[] | null;
   /** Tries per rung delegate (FALLBACK_L1_ATTEMPTS / FALLBACK_L2_ATTEMPTS, default 1). */
@@ -157,7 +163,10 @@ function csv(raw: unknown): string[] {
 
 export const LADDER_DEFAULTS: LadderConfig = {
   enabled: true, l1: true, l2: true, l3: true, order: ['L1', 'L2'], l1Models: null,
-  l2Providers: ['groq', 'google'], l2WorkersAiModels: null, l1Attempts: 1, l2Attempts: 1,
+  // Ordered by measured bench speed among schema-healthy rungs (2026-11-26).
+  // opentyphoon excluded: ignores json_schema (returns tool-shape 3/3);
+  // re-arm explicitly via FALLBACK_L2_PROVIDERS if that changes.
+  l2Providers: ['groq', 'google', 'regolo', 'routmy', 'anyapi', 'dreamprompting', 'experimentallabs', 'freemodel'], l2WorkersAiModels: null, l1Attempts: 1, l2Attempts: 1,
   breakerCooldownMs: 300_000, minRungMs: 1000, logSample: 0.05, primaryTailMs: 8_000,
   hedge: { enabled: false, delayMs: 1_500, operations: ['synthesize'], lane: 'l1' },
 };
@@ -165,7 +174,7 @@ export const LADDER_DEFAULTS: LadderConfig = {
 export function ladderConfigFromEnv(env: unknown): LadderConfig {
   const get = (key: string): unknown => (env as Record<string, unknown> | null)?.[key];
   const order = csv(get('FALLBACK_ORDER')).filter((t) => t === 'L1' || t === 'L2') as ('L1' | 'L2')[];
-  const l2 = csv(get('FALLBACK_L2_PROVIDERS')).filter((t) => t === 'groq' || t === 'google' || t === 'google-direct' || t === 'workers-ai') as ('groq' | 'google' | 'google-direct' | 'workers-ai')[];
+  const l2 = csv(get('FALLBACK_L2_PROVIDERS')).filter((t): t is LadderL2Kind => t === 'groq' || t === 'google' || t === 'google-direct' || t === 'workers-ai' || t in DIRECT_OPENAI_LADDER_RUNGS);
   const l1Models = csv(get('FALLBACK_L1_MODELS'));
   const l2WorkersAiModels = csv(get('FALLBACK_L2_WORKERS_AI_MODELS'));
   return {
@@ -608,8 +617,11 @@ function hasKey(env: unknown, name: string): boolean {
  * Owner-ordered 2026-11-23: qwen replaces the gpt-oss model after the
  * schema-quality regression; L2 =
  * FALLBACK_L2_PROVIDERS in order — gateway providers with configured keys,
- * direct Google REST, and FALLBACK_L2_WORKERS_AI_MODELS (exact transport
- * id excluded when it is the primary). */
+ * direct Google REST, FALLBACK_L2_WORKERS_AI_MODELS (exact transport
+ * id excluded when it is the primary), and the seven direct
+ * OpenAI-compatible rungs (opentyphoon, routmy, experimentallabs, anyapi,
+ * dreamprompting, regolo, freemodel), each armed only when its key env
+ * from DIRECT_OPENAI_LADDER_RUNGS is configured. */
 export function liveReasoningProvider(policy: any, env: unknown): ReasoningProvider {
   // Team BYOK override (free tier must, paid may): bare primary, never the
   // platform ladder — team-keyed turns must not spend platform inference.
@@ -647,6 +659,15 @@ export function liveReasoningProvider(policy: any, env: unknown): ReasoningProvi
         for (const model of config.l2WorkersAiModels ?? []) {
           if (model === (primary as ReasoningProvider).model) continue;
           l2.push(new WorkersAiProvider(ai as Pick<Ai, 'run'>, model));
+        }
+      } else if (kind in DIRECT_OPENAI_LADDER_RUNGS) {
+        // Direct OpenAI-compatible platform rungs: no AI Gateway hop, no
+        // AI binding needed. Key-gated: envs without the key skip the
+        // rung, so adding kinds never changes keyless environments.
+        const rung = DIRECT_OPENAI_LADDER_RUNGS[kind];
+        if (hasKey(env, rung.key)) {
+          l2.push(new OpenAiCompatProvider(
+            (env as Record<string, string>)[rung.key], rung.model, rung.base, null));
         }
       }
     }

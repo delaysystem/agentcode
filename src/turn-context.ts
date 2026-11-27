@@ -2,11 +2,13 @@
 // a client supplies (EndUserId and friends) against the live Salesforce
 // Conversation/MessagingSession/MessagingEndUser, then server truth OVERRIDES
 // supplied values. Spoofed, stale, or cross-conversation identifiers cannot
-// survive the override; keys the server cannot resolve pass through labeled
-// unverified. Runs once per session-create (pinned sessions reuse genesis
-// vars), never per turn. Reads only; never throws to the caller
-// (availability: verifier failure fails open on supplied values, honestly
-// labeled).
+// survive the override. Runs once per session-create (pinned sessions reuse
+// genesis vars), never per turn. Reads only; never throws to the caller.
+// Availability: verifier failure fails CLOSED on browser (guid) subjects —
+// supplied values become explicit nulls (the runtime accepts null-linked and
+// degrades per-action) instead of initializing the agent with unproven IDs.
+// Non-guid direct-path subjects keep labeled passthrough: no browser is in
+// that loop, so the RPC-authenticated caller is the originator.
 //
 // Snapshot schemas declare linked sources as dotted Salesforce paths
 // (linkedTo `@MessagingSession.MessagingEndUserId`, never the developer name),
@@ -230,12 +232,16 @@ export async function verifyTurnContext(
 ): Promise<VerifiedTurnContext> {
   const base = supplied ?? {};
   const passthrough = (): VerifiedTurnContext => ({ linked: { ...base }, verified: [], matched: {} });
+  const failClosed = (): VerifiedTurnContext => ({
+    linked: Object.fromEntries(Object.keys(base).map((k) => [k, null])),
+    verified: [], matched: {},
+  });
   try {
     // Only ConversationIdentifier guids map safely to a live session; other
     // subjects (direct-path session ids) skip verification, labeled.
     if (!isConversationGuid(scope.conversationId)) return passthrough();
-    if (typeof scope.teamId !== 'string' || !scope.teamId || scope.teamId.length > 128) return passthrough();
-    if (typeof scope.channelId !== 'string' || !scope.channelId || scope.channelId.length > 32) return passthrough();
+    if (typeof scope.teamId !== 'string' || !scope.teamId || scope.teamId.length > 128) return failClosed();
+    if (typeof scope.channelId !== 'string' || !scope.channelId || scope.channelId.length > 32) return failClosed();
     const connection = await resolveConnection(env, {
       teamId: scope.teamId, orgId: scope.orgId,
       channelId: scope.channelId, conversationId: scope.conversationId,
@@ -243,9 +249,9 @@ export async function verifyTurnContext(
     const version = await discoverApiVersion(connection);
     // Folded single-query fast path; the legacy 3-query sequence fires only
     // when the fold itself errors (org variance), never on empty (a missing
-    // session passes through exactly as before, without wasted queries).
-    // Auth failures (401/403) skip the fallback: the legacy queries would
-    // fail identically, so fail open immediately.
+    // session fails closed without wasted queries). Auth failures (401/403)
+    // skip the fallback: the legacy queries would fail identically, so fail
+    // closed immediately.
     let row: Record<string, unknown> | null;
     let endUser: Record<string, unknown> | null;
     try {
@@ -256,9 +262,9 @@ export async function verifyTurnContext(
       console.warn(JSON.stringify({ event: 'verify_fold_fallback' }));
       const conversationSfId = parseResolveConversationId(
         await sfQuery(connection, version, conversationResolveSoql(scope.conversationId)));
-      if (!conversationSfId) return passthrough();
+      if (!conversationSfId) return failClosed();
       row = firstRecord(await sfQuery(connection, version, sessionSoql(conversationSfId)));
-      if (!row) return passthrough();
+      if (!row) return failClosed();
       endUser = null;
       try {
         const endUserId = row['MessagingEndUserId'];
@@ -268,14 +274,14 @@ export async function verifyTurnContext(
       }
       return shapeLinked(base, scope.conversationId, row, endUser);
     }
-    if (!row) return passthrough();
+    if (!row) return failClosed();
     // End-user record rides the folded relationship: an unreadable user
     // (null nested lookup) keeps verified[] honest exactly like the legacy
     // isolated attempt (keys omitted, session truth intact).
     endUser = nestedEndUser(row);
     return shapeLinked(base, scope.conversationId, row, endUser);
   } catch {
-    return passthrough();
+    return failClosed();
   }
 }
 
