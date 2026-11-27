@@ -1,6 +1,7 @@
 {
   "$schema": "node_modules/wrangler/config-schema.json",
   "name": "agentcode-web-local",
+  "account_id": "3b27bbae23636a0e40eff144e12d7317",
   "observability": {
     "enabled": true,
     // Billing: automatic invocation logs + traces bill per persisted event
@@ -46,7 +47,7 @@
       },
       "vars": {
         "SIMULATION_LOCAL": "true",
-        "PANEL_BASE_URL": "https://staging-panel.tubot.lat",
+        "PANEL_BASE_URL": "https://tubot-new-panel-staging.delaysystem.workers.dev",
         // Workers AI disabled account-wide (owner-ordered 2026-11-26):
         // L1 off permanently; no workers-ai kind or model list below.
         "FALLBACK_L2_PROVIDERS": "regolo,groq,google-direct,routmy,anyapi,dreamprompting,experimentallabs,freemodel",
@@ -73,20 +74,19 @@
         {
           "binding": "STATE",
           "database_name": "agentcode-gateway-staging",
-          "database_id": "411122ef-4a99-4a0a-ba99-c15d7acffe27",
+          "database_id": "8124e13d-8f39-492c-bafc-dc01f62079fb",
           "migrations_dir": "migrations"
         }
       ],
       // Explicitly no routes: a future top-level route must never be
-      // inherited here. sandbox.tubot.lat lives on env.sandbox only.
+      // inherited here. agentcode-web-sandbox.delaysystem.workers.dev lives on env.sandbox only.
       "routes": []
     },
     "sandbox": {
       "name": "agentcode-web-sandbox",
-      // No workers.dev URL: the custom domain is the only entry point, and
-      // it is guarded by the Zero Trust Access application (service-token
-      // policy). Nothing bypasses the edge.
-      "workers_dev": false,
+      // No custom domain or Access app on this account yet: serve on
+      // workers.dev. Do not use for anything sensitive.
+      "workers_dev": true,
       "observability": {
         "enabled": true,
         // Billing: automatic invocation logs + traces bill per persisted event.
@@ -94,15 +94,8 @@
         "logs": { "enabled": true, "invocation_logs": false },
         "traces": { "enabled": false }
       },
-      // Sandbox-only: sandbox.tubot.lat must live here, never top-level.
-      // Top-level routes are inherited by every env, and a local or
-      // staging deploy would steal the domain.
-      "routes": [
-        {
-          "pattern": "sandbox.tubot.lat",
-          "custom_domain": true
-        }
-      ],
+      // No custom domains on this account (Zero Trust Access app not
+      // provisioned here; do not deploy sandbox publicly without one).
       "vars": { "SIMULATION_LOCAL": "true", "TRUST_ACCESS_EDGE": "true", "FALLBACK_L1": "off" },
       "ai": { "binding": "AI", "remote": true },
       "services": [
@@ -115,7 +108,7 @@
         {
           "binding": "STATE",
           "database_name": "agentcode-gateway-staging",
-          "database_id": "411122ef-4a99-4a0a-ba99-c15d7acffe27",
+          "database_id": "8124e13d-8f39-492c-bafc-dc01f62079fb",
           "migrations_dir": "migrations"
         }
       ]

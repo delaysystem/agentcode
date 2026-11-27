@@ -1,6 +1,7 @@
 {
 	"$schema": "node_modules/wrangler/config-schema.json",
 	"name": "agentcode",
+	"account_id": "3b27bbae23636a0e40eff144e12d7317",
 	"main": "src/index.ts",
 	"tsconfig": "tsconfig.gateway.json",
 	"compatibility_date": "2026-10-01",
@@ -13,7 +14,7 @@
     {"binding":"NER_WORKER","service":"agentcode-ner","entrypoint":"NerWorker"}
   ],
   "compatibility_flags": ["nodejs_compat"],
-	"workers_dev": false,
+	"workers_dev": true,
 	"preview_urls": false,
 	"observability": {
 		"enabled": true,
@@ -28,7 +29,7 @@
 		{
 			"binding": "STATE",
 			"database_name": "agentcode-gateway",
-			"database_id": "d9ddd932-84e4-48a1-a0a1-25584ea2b1b4",
+			"database_id": "7f727aba-59b8-4511-b8cf-f699afa382c6",
 			"migrations_dir": "migrations"
 		}
 	],
@@ -44,16 +45,9 @@
 		]
 	},
 	"triggers": { "crons": ["* * * * *"] },
-	// Prod API origin. Staging must never inherit this: it declares "routes": []
-	// below, so a staging deploy can never steal the domain.
-	"routes": [
-		{
-			"pattern": "ai.tubot.lat",
-			"custom_domain": true
-		}
-	],
+	// No custom domains on this account: all envs serve on workers.dev.
 	"vars": {
-		"PANEL_BASE_URL": "https://panel.tubot.lat",
+		"PANEL_BASE_URL": "https://tubot-new-panel.delaysystem.workers.dev",
 		"GATEWAY_PROVIDER": "groq",
 		// Workers AI disabled account-wide (owner-ordered 2026-11-26): L1
 		// off (its only live rung was workers-ai; cerebras is 402-dead).
@@ -93,7 +87,7 @@
 				{
 					"binding": "STATE",
 					"database_name": "agentcode-gateway-staging",
-					"database_id": "411122ef-4a99-4a0a-ba99-c15d7acffe27",
+					"database_id": "8124e13d-8f39-492c-bafc-dc01f62079fb",
 					"migrations_dir": "migrations"
 				}
 			],
@@ -108,11 +102,10 @@
 					{ "queue": "agentcode-gateway-dlq-staging", "max_batch_size": 10, "max_retries": 1 }
 				]
 			},
-			// Explicitly no routes: overrides (never inherits) the top-level
-			// ai.tubot.lat custom domain, which is production-only.
+			// Explicitly no routes (no custom domains on this account).
 			"routes": [],
 			"vars": {
-				"PANEL_BASE_URL": "https://staging-panel.tubot.lat",
+				"PANEL_BASE_URL": "https://tubot-new-panel-staging.delaysystem.workers.dev",
 				// Staging-only primary (2026-11-26): gateway google
 				// (gemini-3.5-flash-lite). The workers-ai primary pins
 				// mistral-small, which 8007s on every call; regolo 402s
