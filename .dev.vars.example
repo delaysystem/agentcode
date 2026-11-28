@@ -17,6 +17,23 @@ GOOGLE_API_KEY=""
 # L1 fallback reasoning: GPT OSS 120B via Cerebras through the same AI Gateway.
 # Armed automatically when set (tried after the Workers AI alternates).
 CEREBRAS_API_KEY=""
+# Direct OpenAI-compatible L2 rungs (no AI Gateway hop; Bearer + /chat/completions).
+# Each arms only when its key is set. Models pinned in DIRECT_OPENAI_LADDER_RUNGS
+# (cli/providers.ts), all live-probed with json_schema response_format.
+# Opentyphoon typhoon-v2.5-30b-a3b-instruct at https://api.opentyphoon.ai/v1
+OPENTYPHOON=""
+# rout.my deepseek/deepseek-v4-flash at https://api.rout.my/v1
+ROUTMY=""
+# Experiential Labs deepseek-v4.1-flash at https://api.experientiallabs.ai/v1
+EXPERIMENTALLABS=""
+# AnyAPI google/gemini-2.5-flash-lite at https://api.anyapi.ai/v1
+ANYAPI=""
+# DreamPrompting auto router at https://dreamprompting.com/api/v1
+DREAMPROMPTING=""
+# Regolo qwen3.8-27b at https://api.regolo.ai/v1
+REGOLO=""
+# FreeModel gpt-6-luna at https://freemodel.in/v1
+FREEMODEL=""
 # The default gateway is created automatically on first authenticated use.
 # Optionally select an existing gateway in the same Wrangler account.
 # CLOUDFLARE_AI_GATEWAY_ID="default"
@@ -31,6 +48,9 @@ CEREBRAS_API_KEY=""
 # FALLBACK_ORDER="L1,L2"
 # FALLBACK_L1_MODELS="@cf/google/gemma-4-26b-a4b-it"
 # FALLBACK_L2_PROVIDERS="groq,google"
+# Default L2 order (code): groq,google,regolo,routmy,anyapi,dreamprompting,experimentallabs,freemodel.
+# Direct kinds arm only when their key above is set. opentyphoon is a valid
+# kind but excluded from defaults (ignores json_schema in bench 3/3).
 # FALLBACK_L1_ATTEMPTS="1"
 # FALLBACK_L2_ATTEMPTS="1"
 # Same-account circuit-breaker cooldown before a half-open probe (ms).

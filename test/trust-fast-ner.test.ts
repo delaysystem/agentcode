@@ -177,22 +177,22 @@ const aiStudio = (response: unknown, seen: any[] = []) => ({
   AI: { async run(model: string, params: any, options: any) { seen.push({ model, params, options }); return response; } },
 });
 
-test('fast path engages by default: deterministic detect plus 3B NER', async () => {
+test('legacy server NER authoritative by default (fast path disabled)', async () => {
   const s = session();
-  expect(s.integrations.trustFastNer).toBe(true);
+  expect(s.integrations.trustFastNer).toBe(false);
   const trust = studio((chunk) => {
-    const at = chunk.indexOf('ada@example.com');
-    return at === -1 ? { spans: [], count: 0 } : { spans: [{ text: 'ada@example.com', type: 'EMAIL', start: at, end: at + 15 }], count: 1 };
+    const spans: any[] = [];
+    for (const [text, type] of [['Ada Lovelace', 'PERSON'], ['ada@example.com', 'EMAIL'], ['4214 Coral Reef Way', 'ADDRESS']]) {
+      const at = chunk.indexOf(text as string);
+      if (at !== -1) spans.push({ text, type, start: at, end: at + (text as string).length });
+    }
+    return { spans, count: spans.length };
   });
-  const ai = aiStudio({ response: '[{"text":"Ada Lovelace","type":"PERSON"}]' });
+  const ai = { AI: { run: async () => { throw new Error('WORKERS_AI_MUST_NOT_BE_CALLED'); } } };
   const pipe = new IntegrationPipeline({ ...trust, ...ai } as any);
   begin(pipe, s);
   const out = await pipe.protect(s, { msg: 'Ada Lovelace <ada@example.com> lives at 4214 Coral Reef Way.' }, 'input');
-  expect(trust.calls).toEqual([{ useLlama: false, allowDegraded: false }]);
-  expect(ai.seen).toHaveLength(1);
-  expect(ai.seen[0].model).toBe('@cf/meta/llama-3.2-3b-instruct');
-  expect(ai.seen[0].options.gateway.skipCache).toBe(false);
-  expect(typeof ai.seen[0].options.gateway.id).toBe('string');
+  expect(trust.calls).toEqual([{ useLlama: true, allowDegraded: false }]);
   expect(out.msg).not.toContain('Ada Lovelace');
   expect(out.msg).not.toContain('ada@example.com');
   expect(out.msg).not.toContain('4214 Coral Reef Way');
@@ -232,25 +232,17 @@ test('missing AI binding falls back to legacy server NER', async () => {
   expect(trust.calls).toEqual([{ useLlama: true, allowDegraded: false }]);
 });
 
-test('fast NER failure falls back to full server NER for the chunk', async () => {
+test('server NER failure fails the round closed with nothing masked', async () => {
   const s = session();
-  const email = 'ada@example.com';
-  const trust = studio((chunk, options) => {
-    if (options.useLlama) {
-      const at = chunk.indexOf(email);
-      return { spans: [{ text: email, type: 'EMAIL', start: at, end: at + email.length }], count: 1 };
-    }
-    return { spans: [], count: 0 };
-  });
-  const ai = { AI: { async run() { throw new Error('PROVIDER_DOWN'); } } };
+  const trust = studio(() => { throw new Error('PROVIDER_DOWN'); });
+  const ai = { AI: { run: async () => { throw new Error('WORKERS_AI_MUST_NOT_BE_CALLED'); } } };
   const pipe = new IntegrationPipeline({ ...trust, ...ai } as any);
   begin(pipe, s);
-  const out = await pipe.protect(s, { msg: `mail ${email}` }, 'input');
-  expect(trust.calls.map((c) => c.useLlama)).toEqual([false, true]);
-  expect(out.msg).not.toContain(email);
+  await expect(pipe.protect(s, { msg: 'mail ada@example.com' }, 'input')).rejects.toThrow('TRUST_DETECTION_UNAVAILABLE');
+  expect(s.piiMap ?? []).toEqual([]);
 });
 
-test('fast NER span carries types and model, never raw PII', async () => {
+test('server NER span carries types, never raw PII', async () => {
   const calls: any[] = [];
   const trace = { async run(kind: string, name: string, input: unknown, execute: () => Promise<any>, _r?: boolean, output?: (r: any) => unknown) {
     const result = await execute();
@@ -258,41 +250,45 @@ test('fast NER span carries types and model, never raw PII', async () => {
     return result;
   } };
   const s = session();
-  const trust = studio(() => ({ spans: [], count: 0, models: [] }));
-  const ai = aiStudio({ response: '[{"text":"Ada Lovelace","type":"PERSON"}]' });
+  const trust = studio((chunk) => {
+    const at = chunk.indexOf('Ada Lovelace');
+    return { spans: [{ text: 'Ada Lovelace', type: 'PERSON', start: at, end: at + 12 }], count: 1 };
+  });
+  const ai = { AI: { run: async () => { throw new Error('WORKERS_AI_MUST_NOT_BE_CALLED'); } } };
   const pipe = new IntegrationPipeline({ ...trust, ...ai } as any);
   pipe.begin(s, Date.now() + 60000, false, trace as any);
   await pipe.protect(s, { msg: 'Ada Lovelace says hi.' }, 'input');
-  const span = calls.find((c) => c.name === 'Trust fast NER (input)');
+  const span = calls.find((c) => c.name === 'Trust PII detection (input)');
   expect(span?.kind).toBe('integration');
-  expect(span?.output).toEqual({ spans: 1, types: ['PERSON'], models: ['@cf/meta/llama-3.2-3b-instruct'], entities: 1, outChars: 41 });
+  expect(span?.output).toEqual({ spans: 1, types: ['PERSON'] });
   expect(JSON.stringify(calls)).not.toContain('Ada Lovelace');
 });
 
-test('default integrations enable fast NER', () => {
-  expect(defaultIntegrations.trustFastNer).toBe(true);
+test('default integrations disable fast NER (server NER authoritative)', () => {
+  expect(defaultIntegrations.trustFastNer).toBe(false);
 });
 
 test('span cache narrows round-2 detection to new lines and reuses round-1 spans', async () => {
   const s = session();
-  const trust = studio(() => ({ spans: [], count: 0 }));
   const chunks: string[] = [];
-  const ai = { AI: { async run(_m: string, params: any) {
-    const chunk = params.messages[1].content as string;
+  const trust = studio((chunk) => {
     chunks.push(chunk);
-    const entities = [];
-    if (chunk.includes('Ada Lovelace')) entities.push({ text: 'Ada Lovelace', type: 'PERSON' });
-    if (chunk.includes('Bob Stone')) entities.push({ text: 'Bob Stone', type: 'PERSON' });
-    return { response: JSON.stringify(entities) };
-  } } };
-  const pipe = new IntegrationPipeline({ ...trust, ...ai } as any);
+    const spans: any[] = [];
+    for (const name of ['Ada Lovelace', 'Bob Stone']) {
+      const at = chunk.indexOf(name);
+      if (at !== -1) spans.push({ text: name, type: 'PERSON', start: at, end: at + name.length });
+    }
+    return { spans, count: spans.length };
+  });
+  const noAi = { AI: { run: async () => { throw new Error('WORKERS_AI_MUST_NOT_BE_CALLED'); } } };
+  const pipe = new IntegrationPipeline({ ...trust, ...noAi } as any);
   begin(pipe, s);
   const r1 = await pipe.protect(s, { msg: 'Ada Lovelace is here.' }, 'input');
   expect(r1.msg).not.toContain('Ada Lovelace');
   expect(chunks).toHaveLength(1);
   const r2 = await pipe.protect(s, { msg: 'Ada Lovelace is here.', extra: 'Bob Stone joined.' }, 'input');
   // Round 2 reuses the round-1 line (now synthetic) and scans only the span
-  // covering the new line: the round-2 NER chunk never sees Ada again.
+  // covering the new line: the round-2 chunk never sees Ada again.
   expect(chunks).toHaveLength(2);
   expect(chunks[1]).toContain('Bob Stone');
   expect(chunks[1]).not.toContain('Ada Lovelace');
@@ -304,40 +300,42 @@ test('span cache narrows round-2 detection to new lines and reuses round-1 spans
 
 test('identical repeat round performs zero new detection calls', async () => {
   const s = session();
-  const trust = studio(() => ({ spans: [], count: 0 }));
-  const ai = aiStudio({ response: '[{"text":"Ada Lovelace","type":"PERSON"}]' });
-  const pipe = new IntegrationPipeline({ ...trust, ...ai } as any);
+  const trust = studio((chunk) => {
+    const at = chunk.indexOf('Ada Lovelace');
+    return at === -1 ? { spans: [], count: 0 } : { spans: [{ text: 'Ada Lovelace', type: 'PERSON', start: at, end: at + 12 }], count: 1 };
+  });
+  const noAi = { AI: { run: async () => { throw new Error('WORKERS_AI_MUST_NOT_BE_CALLED'); } } };
+  const pipe = new IntegrationPipeline({ ...trust, ...noAi } as any);
   begin(pipe, s);
   const value = { msg: 'Ada Lovelace says hi.' };
   const r1 = await pipe.protect(s, structuredClone(value), 'input');
-  expect(ai.seen).toHaveLength(1);
   expect(trust.calls).toHaveLength(1);
   const r2 = await pipe.protect(s, structuredClone(value), 'input');
-  expect(ai.seen).toHaveLength(1);
   expect(trust.calls).toHaveLength(1);
   expect(r2).toEqual(r1);
 });
 
 test('TRUST_SPAN_CACHE=0 disables span reuse (every round scans fully)', async () => {
   const s = session();
-  const trust = studio(() => ({ spans: [], count: 0 }));
-  const ai = aiStudio({ response: '[]' });
-  const pipe = new IntegrationPipeline({ ...trust, ...ai, TRUST_SPAN_CACHE: '0' } as any);
+  const chunks: string[] = [];
+  const trust = studio((chunk) => { chunks.push(chunk); return { spans: [], count: 0 }; });
+  const noAi = { AI: { run: async () => { throw new Error('WORKERS_AI_MUST_NOT_BE_CALLED'); } } };
+  const pipe = new IntegrationPipeline({ ...trust, ...noAi, TRUST_SPAN_CACHE: '0' } as any);
   begin(pipe, s);
   await pipe.protect(s, { msg: 'hello' }, 'input');
   await pipe.protect(s, { msg: 'hello', extra: 'world' }, 'input');
-  expect(ai.seen).toHaveLength(2);
-  expect(ai.seen[1].params.messages[1].content).toBe('msg\nhello\nextra\nworld');
+  expect(chunks).toHaveLength(2);
+  expect(chunks[1]).toBe('msg\nhello\nextra\nworld');
   // Control: with caching the round-2 chunk narrows to new lines plus context.
   const s2 = session();
-  const trust2 = studio(() => ({ spans: [], count: 0 }));
-  const ai2 = aiStudio({ response: '[]' });
-  const pipe2 = new IntegrationPipeline({ ...trust2, ...ai2 } as any);
+  const chunks2: string[] = [];
+  const trust2 = studio((chunk) => { chunks2.push(chunk); return { spans: [], count: 0 }; });
+  const pipe2 = new IntegrationPipeline({ ...trust2, ...noAi } as any);
   begin(pipe2, s2);
   await pipe2.protect(s2, { msg: 'hello' }, 'input');
   await pipe2.protect(s2, { msg: 'hello', extra: 'world' }, 'input');
-  expect(ai2.seen).toHaveLength(2);
-  expect(ai2.seen[1].params.messages[1].content).toBe('hello\nextra\nworld');
+  expect(chunks2).toHaveLength(2);
+  expect(chunks2[1]).toBe('hello\nextra\nworld');
 });
 
 test('legacy server NER spans cache across rounds and narrow repeats', async () => {
@@ -359,26 +357,29 @@ test('legacy server NER spans cache across rounds and narrow repeats', async () 
   expect(r2.msg).toBe(r1.msg);
 });
 
-test('fallback spans cache: failed fast NER round still skips its repeat', async () => {
-  const s = session();
+test('transient server failure retries within the round; persistent failure fails closed', async () => {
   const email = 'ada@example.com';
-  const trust = studio((chunk, options) => {
-    if (options.useLlama) {
-      const at = chunk.indexOf(email);
-      return { spans: [{ text: email, type: 'EMAIL', start: at, end: at + email.length }], count: 1 };
-    }
-    return { spans: [], count: 0 };
+  // Transient: first attempt throws, retry succeeds, round redacts.
+  const s = session();
+  let calls = 0;
+  const trust = studio((chunk) => {
+    calls++;
+    if (calls === 1) throw new Error('PROVIDER_DOWN');
+    const at = chunk.indexOf(email);
+    return { spans: [{ text: email, type: 'EMAIL', start: at, end: at + email.length }], count: 1 };
   });
-  const ai = { AI: { async run() { throw new Error('PROVIDER_DOWN'); } } };
-  const pipe = new IntegrationPipeline({ ...trust, ...ai } as any);
+  const noAi = { AI: { run: async () => { throw new Error('WORKERS_AI_MUST_NOT_BE_CALLED'); } } };
+  const pipe = new IntegrationPipeline({ ...trust, ...noAi } as any);
   begin(pipe, s);
-  const value = { msg: `mail ${email}` };
-  const r1 = await pipe.protect(s, structuredClone(value), 'input');
+  const r1 = await pipe.protect(s, { msg: `mail ${email}` }, 'input');
+  expect(calls).toBe(2);
   expect(r1.msg).not.toContain(email);
-  expect(trust.calls.map((c) => c.useLlama)).toEqual([false, true]);
-  const r2 = await pipe.protect(s, structuredClone(value), 'input');
-  expect(trust.calls.map((c) => c.useLlama)).toEqual([false, true]);
-  expect(r2).toEqual(r1);
+  // Persistent: all attempts fail, round rejects, nothing masked.
+  const s2 = session();
+  const pipe2 = new IntegrationPipeline({ ...studio(() => { throw new Error('PROVIDER_DOWN'); }), ...noAi } as any);
+  begin(pipe2, s2);
+  await expect(pipe2.protect(s2, { msg: `mail ${email}` }, 'input')).rejects.toThrow('TRUST_DETECTION_UNAVAILABLE');
+  expect(s2.piiMap ?? []).toEqual([]);
 });
 
 test('identical chunks within one call share a single detection', async () => {
@@ -412,17 +413,26 @@ test('span-cache planning failure falls closed to full detection', async () => {
 
 test('reordered cached lines still mask boundary PII via seam windows', async () => {
   const s = session();
-  // Round 1 sees the label and the date apart (no net match, both cached
-  // clean); round 2 places them adjacently, which only a seam window scans.
-  const trust = studio(() => ({ spans: [], count: 0 }));
-  const ai = aiStudio({ response: '[]' });
-  const pipe = new IntegrationPipeline({ ...trust, ...ai } as any);
+  // Round 1 sees the label and the date apart (server finds nothing, both
+  // cached clean); round 2 places them adjacently, which only a seam
+  // window rescans.
+  const seen: string[] = [];
+  const trust = studio((chunk) => {
+    seen.push(chunk);
+    const pair = 'DOB\n1990-04-12';
+    const at = chunk.indexOf(pair);
+    if (at === -1) return { spans: [], count: 0 };
+    const ds = at + 4;
+    return { spans: [{ text: '1990-04-12', type: 'DOB', start: ds, end: ds + 10 }], count: 1 };
+  });
+  const noAi = { AI: { run: async () => { throw new Error('WORKERS_AI_MUST_NOT_BE_CALLED'); } } };
+  const pipe = new IntegrationPipeline({ ...trust, ...noAi } as any);
   begin(pipe, s);
   const r1 = await pipe.protect(s, { a: 'DOB', b: '1990-04-12', c: 'zzz' }, 'input');
   expect(r1).toEqual({ a: 'DOB', b: '1990-04-12', c: 'zzz' });
-  expect(ai.seen).toHaveLength(1);
+  expect(seen).toHaveLength(1);
   const r2 = await pipe.protect(s, ['DOB', '1990-04-12'], 'input');
-  expect(ai.seen).toHaveLength(2);
+  expect(seen).toHaveLength(2);
   expect(r2[0]).toBe('DOB');
   expect(r2[1]).not.toBe('1990-04-12');
   expect(r2[1]).toMatch(/^\d{4}-\d{2}-\d{2}$/);
@@ -549,33 +559,34 @@ test('scattered unseen lines batch into one synthetic window smaller than the sp
   expect(plan.span!.text.length).toBeLessThan(contiguous.length);
 });
 
-test('batched round masks scattered PII with one detection call and skips its repeat', async () => {
+test('legacy round scans contiguous spans and skips its repeat from cache', async () => {
   const s = session();
-  const trust = studio(() => ({ spans: [], count: 0 }));
   const chunks: string[] = [];
-  const ai = { AI: { async run(_m: string, params: any) {
-    const chunk = params.messages[1].content as string;
+  const trust = studio((chunk) => {
     chunks.push(chunk);
-    const entities = [];
-    if (chunk.includes('Ada Lovelace')) entities.push({ text: 'Ada Lovelace', type: 'PERSON' });
-    if (chunk.includes('Bob Stone')) entities.push({ text: 'Bob Stone', type: 'PERSON' });
-    return { response: JSON.stringify(entities) };
-  } } };
-  const pipe = new IntegrationPipeline({ ...trust, ...ai } as any);
+    const spans: any[] = [];
+    for (const name of ['Ada Lovelace', 'Bob Stone']) {
+      const at = chunk.indexOf(name);
+      if (at !== -1) spans.push({ text: name, type: 'PERSON', start: at, end: at + name.length });
+    }
+    return { spans, count: spans.length };
+  });
+  const noAi = { AI: { run: async () => { throw new Error('WORKERS_AI_MUST_NOT_BE_CALLED'); } } };
+  const pipe = new IntegrationPipeline({ ...trust, ...noAi } as any);
   begin(pipe, s);
   const pad = Object.fromEntries(Array.from({ length: 30 }, (_, i) => [`pad${i}`, `cached filler line number ${i} with enough words`]));
   await pipe.protect(s, { ...pad }, 'input');
   expect(chunks).toHaveLength(1);
   const r2 = await pipe.protect(s, { lead: 'Ada Lovelace arrived.', ...pad, tail: 'Bob Stone arrived.' }, 'input');
-  // One batched call covers both scattered lines; the cached pad never rescans.
+  // No batching in legacy mode: the rescan span stays contiguous.
   expect(chunks).toHaveLength(2);
   expect(chunks[1]).toContain('Ada Lovelace');
   expect(chunks[1]).toContain('Bob Stone');
-  expect(chunks[1]).not.toContain('filler line number 15');
+  expect(chunks[1]).toContain('filler line number 15');
   expect(r2.lead).not.toContain('Ada Lovelace');
   expect(r2.tail).not.toContain('Bob Stone');
   expect(s.piiMap!.map((e) => e.original).sort()).toEqual(['Ada Lovelace', 'Bob Stone']);
-  // Repeat round: per-segment observation recorded every pair, so zero new calls.
+  // Repeat round: cached, zero new calls.
   const r3 = await pipe.protect(s, { lead: 'Ada Lovelace arrived.', ...pad, tail: 'Bob Stone arrived.' }, 'input');
   expect(chunks).toHaveLength(2);
   expect(trust.calls).toHaveLength(2);
@@ -614,71 +625,14 @@ test('remap translates segment spans and drops delimiter phantoms', () => {
   expect(() => remapBatchedSpans([{ text: 'x', type: 'PERSON', start: 3, end: 1 } as any], batch)).toThrow('TRUST_RESPONSE_INVALID');
 });
 
-test('batch remap failure falls closed to a real-range rescan', async () => {
+test('malformed server spans fail the round closed', async () => {
   const s = session();
-  const trust = studio(() => ({ spans: [], count: 0 }));
-  const chunks: string[] = [];
-  const ai = { AI: { async run(_m: string, params: any) {
-    const chunk = params.messages[1].content as string;
-    chunks.push(chunk);
-    const entities = [];
-    if (chunk.includes('Ada Lovelace')) entities.push({ text: 'Ada Lovelace', type: 'PERSON' });
-    if (chunk.includes('Bob Stone')) entities.push({ text: 'Bob Stone', type: 'PERSON' });
-    return { response: JSON.stringify(entities) };
-  } } };
-  const pipe = new IntegrationPipeline({ ...trust, ...ai } as any);
-  // Swap the batch segments' real ranges: remapped spans cannot validate, so
-  // the round must rescan the real range (min/max survive the swap) instead
-  // of dropping or misplacing PII.
-  const cache = (pipe as any).nerCache as NerSpanCache;
-  const realPlan = cache.plan.bind(cache);
-  cache.plan = ((combined: string, opts: any) => {
-    const plan = realPlan(combined, opts);
-    const batch = plan.span?.batch;
-    if (batch && batch.length >= 2) {
-      const a = batch[0], b = batch[1];
-      const rs = a.realStart, re = a.realEnd;
-      a.realStart = b.realStart; a.realEnd = b.realEnd;
-      b.realStart = rs; b.realEnd = re;
-    }
-    return plan;
-  }) as any;
+  const trust = studio(() => ({ spans: [{ text: 'WRONG', type: 'PERSON', start: 0, end: 5 }], count: 1 }));
+  const noAi = { AI: { run: async () => { throw new Error('WORKERS_AI_MUST_NOT_BE_CALLED'); } } };
+  const pipe = new IntegrationPipeline({ ...trust, ...noAi } as any);
   begin(pipe, s);
-  const pad = Object.fromEntries(Array.from({ length: 30 }, (_, i) => [`pad${i}`, `cached filler line number ${i} with enough words`]));
-  await pipe.protect(s, { ...pad }, 'input');
-  const out = await pipe.protect(s, { lead: 'Ada Lovelace arrived.', ...pad, tail: 'Bob Stone arrived.' }, 'input');
-  // Synthetic scan plus real-range rescan; PII still fully masked.
-  expect(chunks).toHaveLength(3);
-  expect(out.lead).not.toContain('Ada Lovelace');
-  expect(out.tail).not.toContain('Bob Stone');
-  expect(s.piiMap!.map((e) => e.original).sort()).toEqual(['Ada Lovelace', 'Bob Stone']);
-});
-
-test('generation cap truncation backfills semantics but keeps exact spans', async () => {
-  expect(TRUST_FAST_NER_MAX_TOKENS).toBe(512);
-  const s = session();
-  const email = 'ada@example.com', phone = '+1-415-555-0132';
-  const trust = studio((chunk, options) => {
-    if (options.useLlama) {
-      const at = chunk.indexOf(email);
-      return { spans: [{ text: email, type: 'EMAIL', start: at, end: at + email.length }], count: 1 };
-    }
-    const at = chunk.indexOf(phone);
-    return { spans: [{ text: phone, type: 'PHONE', start: at, end: at + phone.length }], count: 1 };
-  });
-  // Cut off mid-entity with no closing bracket: truncation, not tolerance.
-  const ai = aiStudio({ response: '[{"text":"Ada Lovelace","type":"PERSON"}, {"text":"Bob Sto' });
-  const pipe = new IntegrationPipeline({ ...trust, ...ai } as any);
-  begin(pipe, s);
-  const out = await pipe.protect(s, { msg: `mail ${email} or ${phone}` }, 'input');
-  expect(ai.seen[0].params.max_tokens).toBe(512);
-  expect(ai.seen[0].params.repetition_penalty).toBeUndefined();
-  // Fast deterministic detect, then the semantic backfill (no full redo).
-  expect(trust.calls.map((c) => c.useLlama)).toEqual([false, true]);
-  // The backfilled semantic span AND the exact deterministic span both apply.
-  expect(out.msg).not.toContain(email);
-  expect(out.msg).not.toContain(phone);
-  expect(s.piiMap!.map((e) => e.original).sort()).toEqual([phone, email]);
+  await expect(pipe.protect(s, { msg: 'Ada Lovelace says hi.' }, 'input')).rejects.toThrow('TRUST_RESPONSE_INVALID');
+  expect(s.piiMap ?? []).toEqual([]);
 });
 
 test('batch disabled plans the contiguous span for scattered lines', () => {
@@ -705,21 +659,6 @@ test('legacy mode never batches: scattered lines scan the contiguous span', asyn
   expect(chunks).toHaveLength(2);
   expect(chunks[1]).not.toContain(NER_BATCH_DELIMITER);
   expect(chunks[1]).toContain('filler line number 15');
-});
-
-test('TRUST_NER_BATCH=0 disables batching in fast mode', async () => {
-  const s = session();
-  const trust = studio(() => ({ spans: [], count: 0 }));
-  const ai = aiStudio({ response: '[]' });
-  const pipe = new IntegrationPipeline({ ...trust, ...ai, TRUST_NER_BATCH: '0' } as any);
-  begin(pipe, s);
-  const pad = Object.fromEntries(Array.from({ length: 30 }, (_, i) => [`pad${i}`, `cached filler line number ${i} with enough words`]));
-  await pipe.protect(s, { ...pad }, 'input');
-  await pipe.protect(s, { lead: 'new first line.', ...pad, tail: 'new second line.' }, 'input');
-  expect(ai.seen).toHaveLength(2);
-  const chunk = ai.seen[1].params.messages[1].content as string;
-  expect(chunk).not.toContain(NER_BATCH_DELIMITER);
-  expect(chunk).toContain('filler line number 15');
 });
 
 test('truncation detector trusts finish metadata and clean unclosed ends', () => {
@@ -753,24 +692,3 @@ test('junk entity predicate flags function words and singles, keeps names', () =
   }
 });
 
-test('junk semantic entity fails closed to full server NER for the chunk', async () => {
-  const s = session();
-  const email = 'ada@example.com';
-  const trust = studio((chunk, options) => {
-    if (options.useLlama) {
-      const at = chunk.indexOf(email);
-      return { spans: [{ text: email, type: 'EMAIL', start: at, end: at + email.length }], count: 1 };
-    }
-    return { spans: [], count: 0 };
-  });
-  // Semantic leg mixes one junk entity with one legit value; the whole
-  // semantic layer is discarded and the server decides the chunk.
-  const ai = aiStudio({ response: `[{"text":"the","type":"ORG"},{"text":"${email}","type":"EMAIL"}]` });
-  const pipe = new IntegrationPipeline({ ...trust, ...ai } as any);
-  begin(pipe, s);
-  const out = await pipe.protect(s, { msg: `mail ${email}, the expert` }, 'input');
-  expect(trust.calls.map((c) => c.useLlama)).toEqual([false, true]);
-  expect(out.msg).not.toContain(email);
-  expect(out.msg).toContain('the');
-  expect(s.piiMap!.map((e) => e.original)).toEqual([email]);
-});

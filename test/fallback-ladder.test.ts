@@ -9,7 +9,7 @@ import {
 } from '../cli/fallback-ladder.ts';
 import { IntegrationPipeline, integrationSettings } from '../cli/integrations.ts';
 import {
-  CEREBRAS_QWEN_3_8_27B_MODEL, GEMINI_3_5_FLASH_LITE_MODEL, GROQ_QWEN_27B_MODEL, WORKERS_AI_GEMMA_4_MODEL, WORKERS_AI_MODEL,
+  CEREBRAS_QWEN_3_8_27B_MODEL, FREEMODEL_MODEL, GEMINI_3_5_FLASH_LITE_MODEL, GROQ_QWEN_27B_MODEL, REGOLO_MODEL, WORKERS_AI_GEMMA_4_MODEL, WORKERS_AI_MODEL,
   WorkersAiProvider,
 } from '../cli/providers.ts';
 import { Runtime } from '../cli/runtime.ts';
@@ -72,7 +72,9 @@ function ladderOf(primary: any, l1: any[] = [], l2: any[] = [], env: unknown = {
 
 test('ladder defaults enable every layer with a sane order and attempts', () => {
   expect(ladderConfigFromEnv({})).toEqual({
-    ...LADDER_DEFAULTS, order: ['L1', 'L2'], l2Providers: ['groq', 'google'],
+    ...LADDER_DEFAULTS,
+    order: ['L1', 'L2'],
+    l2Providers: ['groq', 'google', 'regolo', 'routmy', 'anyapi', 'dreamprompting', 'experimentallabs', 'freemodel'],
   });
   expect(LADDER_DEFAULTS).toMatchObject({ enabled: true, l1: true, l2: true, l3: true, l1Attempts: 1, l2Attempts: 1 });
 });
@@ -102,7 +104,12 @@ test('rung order, models, and attempts come from env with clamping', () => {
 
 test('unknown order tokens fall back to the default without failing', () => {
   expect(ladderConfigFromEnv({ FALLBACK_ORDER: 'L9,,bogus' }).order).toEqual(['L1', 'L2']);
-  expect(ladderConfigFromEnv({ FALLBACK_L2_PROVIDERS: 'mistral' }).l2Providers).toEqual(['groq', 'google']);
+  expect(ladderConfigFromEnv({ FALLBACK_L2_PROVIDERS: 'mistral' }).l2Providers).toEqual(LADDER_DEFAULTS.l2Providers);
+});
+
+test('direct OpenAI-compatible kinds parse from env in order', () => {
+  expect(ladderConfigFromEnv({ FALLBACK_L2_PROVIDERS: 'freemodel,regolo,bogus' }).l2Providers)
+    .toEqual(['freemodel', 'regolo']);
 });
 
 // --- taxonomy ---
@@ -499,6 +506,24 @@ test('cerebras qwen takes the first L1 slot when keyed, skipped without it', () 
   expect(killed.describe().l1).toEqual([]);
 });
 
+test('direct OpenAI-compatible L2 rungs arm per key, skip without it', () => {
+  const keyed = liveReasoningProvider(
+    { provider: { kind: 'workers-ai' } },
+    { AI: { run: async () => ({}) }, REGOLO: 'synthetic-regolo', FALLBACK_L2_PROVIDERS: 'regolo,freemodel' },
+  ) as LadderReasoningProvider;
+  // regolo armed (direct, no gateway needed); freemodel skipped (no key).
+  expect(keyed.describe().l2).toEqual([`byok/openai-compat:${REGOLO_MODEL}`]);
+  const both = liveReasoningProvider(
+    { provider: { kind: 'workers-ai' } },
+    { AI: { run: async () => ({}) }, REGOLO: 'synthetic-regolo', FREEMODEL: 'synthetic-fm', FALLBACK_L2_PROVIDERS: 'freemodel,regolo' },
+  ) as LadderReasoningProvider;
+  expect(both.describe().l2).toEqual([
+    `byok/openai-compat:${FREEMODEL_MODEL}`,
+    `byok/openai-compat:${REGOLO_MODEL}`,
+  ]);
+  expect(JSON.stringify(both.describe())).not.toContain('synthetic-');
+});
+
 test('L2 honors provider allowlist order and per-layer kill switches', () => {
   const env = { AI: gatewayAi(), GOOGLE_API_KEY: 'synthetic-google', GROQ_API_KEY: 'synthetic-groq' };
   const ordered = liveReasoningProvider({ provider: { kind: 'workers-ai' } }, { ...env, FALLBACK_L2_PROVIDERS: 'google,groq' }) as LadderReasoningProvider;
@@ -710,66 +735,72 @@ test('model calls install the ladder deadline and attribute the winning rung', a
 const nerSession = (patch: Record<string, unknown> = {}): Session =>
   ({ id: 'ladder-ner', tenant: 'ladder-tenant', integrations: integrationSettings(patch) }) as Session;
 
-test('fast-NER exhaustion degrades to deterministic-only with redaction, not failure', async () => {
-  const seen: unknown[] = [];
+test('fast NER disabled: server NER authoritative, model never attempted', async () => {
+  let runs = 0;
   const pipe = new IntegrationPipeline({
     TRUST_LAYER: {
-      async detect(chunk: string, options: any) {
-        if (options?.useLlama) throw new Error('TRUST_STUB_UNAVAILABLE');
-        const start = chunk.indexOf('Ada Lovelace');
-        return start === -1 ? { spans: [], count: 0 } : { spans: [{ text: 'Ada Lovelace', type: 'PERSON', start, end: start + 12 }], count: 1 };
+      async detect(chunk: string, _options: any) {
+        const spans: any[] = [];
+        const name = chunk.indexOf('Ada Lovelace');
+        if (name !== -1) spans.push({ text: 'Ada Lovelace', type: 'PERSON', start: name, end: name + 12 });
+        const dob = chunk.indexOf('1990-04-12');
+        if (dob !== -1) spans.push({ text: '1990-04-12', type: 'DOB', start: dob, end: dob + 10 });
+        return { spans, count: spans.length };
       },
       async moderate() { return { safe: true, action: 'allow' }; },
     },
-    AI: { async run(m: string, p: any) { seen.push([m, p]); throw { code: 4006 }; } },
+    AI: { async run(): Promise<never> { runs++; throw new Error('WORKERS_AI_MUST_NOT_BE_CALLED'); } },
   } as any);
   const s = nerSession({ trustAllowDegraded: true });
   pipe.begin(s, Date.now() + 60_000);
   const out = await pipe.protect(s, { msg: 'Call Ada Lovelace, DOB: 1990-04-12' }, 'input');
-  // One model attempt (fail-fast, no retries), then deterministic-only.
-  expect(seen).toHaveLength(1);
-  expect(workersAiBreaker().snapshot()).toMatchObject({ state: 'open', opens: 1 });
-  // Deterministic trust span + local fast-DOB net both redacted.
+  expect(runs).toBe(0);
   expect(out.msg).not.toContain('Ada Lovelace');
   expect(out.msg).not.toContain('1990-04-12');
   expect(s.piiMap!.length).toBe(2);
-  expect(pipe.degradedThisTurn).toEqual({ reason: 'fast-ner-exhausted', lanes: ['input'] });
+  expect(pipe.degradedThisTurn).toBeNull();
 });
 
-test('open breaker short-circuits model NER without burning the attempt', async () => {
+test('breaker state no longer affects detection: server NER always authoritative', async () => {
   let runs = 0;
+  let detects = 0;
   const pipe = new IntegrationPipeline({
     TRUST_LAYER: {
-      async detect() { return { spans: [], count: 0 }; },
+      async detect(chunk: string, _options: any) {
+        detects++;
+        const dob = chunk.indexOf('1990-04-12');
+        return dob === -1 ? { spans: [], count: 0 } : { spans: [{ text: '1990-04-12', type: 'DOB', start: dob, end: dob + 10 }], count: 1 };
+      },
       async moderate() { return { safe: true, action: 'allow' }; },
     },
-    AI: { async run() { runs++; return { response: '[]' }; } },
+    AI: { async run(): Promise<never> { runs++; throw new Error('WORKERS_AI_MUST_NOT_BE_CALLED'); } },
   } as any);
   workersAiBreaker().record('exhaustion');
   const s = nerSession({ trustAllowDegraded: true });
   pipe.begin(s, Date.now() + 60_000);
-  await pipe.protect(s, { msg: 'DOB: 1990-04-12' }, 'input');
+  const out = await pipe.protect(s, { msg: 'DOB: 1990-04-12' }, 'input');
   expect(runs).toBe(0);
-  expect(pipe.degradedThisTurn).toMatchObject({ reason: 'breaker-open', lanes: ['input'] });
+  expect(detects).toBe(1);
+  expect(out.msg).not.toContain('1990-04-12');
   expect(s.piiMap!.length).toBe(1);
+  expect(pipe.degradedThisTurn).toBeNull();
 });
 
-test('without the degraded opt-in, exhaustion fails closed through legacy NER', async () => {
+test('server NER failure fails closed without any model fallback', async () => {
   let runs = 0;
   const pipe = new IntegrationPipeline({
     TRUST_LAYER: {
-      async detect(_chunk: string, options: any) {
-        if (options?.useLlama) throw new Error('TRUST_STUB_UNAVAILABLE');
-        return { spans: [], count: 0 };
+      async detect(_chunk: string, _options: any) {
+        throw new Error('TRUST_STUB_UNAVAILABLE');
       },
       async moderate() { return { safe: true, action: 'allow' }; },
     },
-    AI: { async run() { runs++; throw { code: 4006 }; } },
+    AI: { async run(): Promise<never> { runs++; throw new Error('WORKERS_AI_MUST_NOT_BE_CALLED'); } },
   } as any);
   const s = nerSession({});
   pipe.begin(s, Date.now() + 60_000);
   await expect(pipe.protect(s, { msg: 'Call Ada Lovelace' }, 'input')).rejects.toThrow('TRUST_DETECTION_UNAVAILABLE');
-  expect(runs).toBe(1);
+  expect(runs).toBe(0);
   expect(pipe.degradedThisTurn).toBeNull();
   expect(s.piiMap ?? []).toEqual([]);
 });
@@ -789,23 +820,22 @@ test('degraded detection fails closed when deterministic layers fail', async () 
   expect(s.piiMap ?? []).toEqual([]);
 });
 
-test('non-exhaustion fast-NER failures keep the legacy path and leave the breaker closed', async () => {
+test('legacy path leaves the breaker closed and never touches the model', async () => {
   let runs = 0;
   const pipe = new IntegrationPipeline({
     TRUST_LAYER: {
-      async detect(_chunk: string, options: any) {
-        if (options?.useLlama) return { spans: [], count: 0 };
+      async detect(_chunk: string, _options: any) {
         return { spans: [], count: 0 };
       },
       async moderate() { return { safe: true, action: 'allow' }; },
     },
-    AI: { async run() { runs++; throw new Error('boom'); } },
+    AI: { async run(): Promise<never> { runs++; throw new Error('WORKERS_AI_MUST_NOT_BE_CALLED'); } },
   } as any);
   const s = nerSession({ trustAllowDegraded: true });
   pipe.begin(s, Date.now() + 60_000);
   const out = await pipe.protect(s, { msg: 'nothing sensitive here' }, 'input');
   expect(out).toEqual({ msg: 'nothing sensitive here' });
-  expect(runs).toBe(3);
+  expect(runs).toBe(0);
   expect(workersAiBreaker().snapshot().state).toBe('closed');
   expect(pipe.degradedThisTurn).toBeNull();
 });

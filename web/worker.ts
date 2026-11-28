@@ -18,7 +18,7 @@ import { CEL_ENGINE_VERSION, PROMPT_FILES, SOURCES, FILES } from './corpora.gen.
 import { backendRetryDelayMs, errorStatus } from './error-status.ts';
 
 type WebEnv = Omit<Env,'LAYA'|'TRUST_LAYER'|'SF_AUTH'> & import('../cli/integrations.ts').IntegrationBindings & { WEB_STAGING_UNLOCK_KEY?: string; WEB_DEBUG_LOGS?: string; TRUST_ACCESS_EDGE?: string }
-  & import('../cli/sf-auth.ts').SfAuthBindings & { SF_AUTH_CALLER_KEY?: string }
+  & import('../cli/sf-auth.ts').SfAuthBindings & { SF_AUTH_CALLER_KEY?: string; SF_AUTH_SNAPSHOT_CALLER_KEY?: string }
   & import('../cli/searcher.ts').SearcherBindings & { SEARCHER_CALLER_KEY?: string };
 
 /** Routine web lifecycle logs are debug-gated: the tester emits several per
@@ -82,7 +82,7 @@ async function cmd(env: WebEnv, name: string, input: any) {
 }
 
 function sfApi(env:WebEnv) {
-  const key = env.SF_AUTH_CALLER_KEY;
+  const key = env.SF_AUTH_SNAPSHOT_CALLER_KEY ?? env.SF_AUTH_CALLER_KEY;
   if (!env.SF_AUTH || typeof key !== 'string' || key.length < 32) throw new Error('SF_AUTH_NOT_CONFIGURED');
   return signedAuthBinding(env.SF_AUTH, key);
 }

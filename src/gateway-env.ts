@@ -35,6 +35,15 @@ export interface GatewaySecrets {
   GROQ_API_KEY?: string;
   /** Cerebras key for the L1 fallback rung, used through the AI Gateway binding (secret). */
   CEREBRAS_API_KEY?: string;
+  /** Direct OpenAI-compatible L2 rung keys (secrets, one per provider).
+   * Names mirror agentcode/.dev.vars; see DIRECT_OPENAI_LADDER_RUNGS. */
+  OPENTYPHOON?: string;
+  ROUTMY?: string;
+  EXPERIMENTALLABS?: string;
+  ANYAPI?: string;
+  DREAMPROMPTING?: string;
+  REGOLO?: string;
+  FREEMODEL?: string;
   WORKERS_AI_MODEL?: string;
   CLOUDFLARE_AI_GATEWAY_ID?: string;
   GATEWAY_RATE_LIMIT_PER_MIN?: string;

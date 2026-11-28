@@ -44,23 +44,14 @@ test('google fuse op requests structured JSON output', async () => {
   expect(seen[0].query.systemInstruction.parts[0].text).toContain('Required JSON response schema');
 });
 
-test('workers-ai fuse op passes the combined schema through', async () => {
-  const seen: any[] = [];
-  const ai = { run: async (model: string, body: any) => {
-    seen.push({ model, body });
-    return { response: JSON.stringify(fusedValue) };
-  } };
+test('workers-ai fuse op fails loud (disabled account-wide)', async () => {
+  const ai = { run: async (): Promise<never> => { throw new Error('WORKERS_AI_MUST_NOT_BE_CALLED'); } };
   const provider = new WorkersAiProvider(ai as any);
-  const result = await provider.call('fuse', { utterance: 'hello', fuseReply: { instructions: [], facts: {} } });
-  expect(result).toEqual(fusedValue);
-  expect(seen).toHaveLength(1);
-  expect(seen[0].body.temperature).toBe(0);
-  expect(seen[0].body.response_format.json_schema.name).toBe('fuse');
-  expect(seen[0].body.response_format.json_schema.schema.required).toEqual(['inference', 'assessment', 'reply']);
+  await expect(provider.call('fuse', { utterance: 'hello', fuseReply: { instructions: [], facts: {} } })).rejects.toThrow('WORKERS_AI_DISABLED');
 });
 
 test('fuse responses must parse as JSON like other ops', async () => {
-  const ai = { run: async () => ({ response: 'not json{{' }) };
-  const provider = new WorkersAiProvider(ai as any);
+  const ai = { gateway: (_id: string) => ({ run: async () => ok({ choices: [{ message: { content: 'not json{{' }, finish_reason: 'stop' }] }) }) };
+  const provider = new GroqProvider('gsk-test-key', GROQ_QWEN_27B_MODEL, ai as any, 'gw1');
   await expect(provider.call('fuse', {})).rejects.toThrow('REASONING_JSON_INVALID');
 });

@@ -4,6 +4,8 @@ import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import {
   purgeOldWebhookEvents,
+  IDEMPOTENCY_RETENTION_BATCH_LIMIT,
+  IDEMPOTENCY_RETENTION_MS,
   WEBHOOK_EVENT_RETENTION_BATCH_LIMIT,
   WEBHOOK_EVENT_RETENTION_MS,
 } from "../src/gateway-retention.ts";
@@ -12,7 +14,7 @@ import {
 // real migration DDL applied: the purge runs its shipped SQL verbatim.
 function makeD1() {
   const sqlite = new Database(":memory:");
-  for (const file of ["0009_gateway.sql", "0012_gateway_webhook_retention.sql"]) {
+  for (const file of ["0009_gateway.sql", "0012_gateway_webhook_retention.sql", "0015_gateway_idempotency_retention.sql"]) {
     sqlite.exec(readFileSync(join(import.meta.dir, "../migrations", file), "utf8"));
   }
   const db = {
@@ -64,7 +66,7 @@ describe("gateway webhook retention purge (F15)", () => {
     seedEvent("fresh", "DELIVERED", NOW - DAY_MS, NOW - DAY_MS);
 
     const purged = await purgeOldWebhookEvents(fx.db, NOW);
-    expect(purged).toEqual({ events: 5 });
+    expect(purged).toEqual({ events: 5, idempotency: 0 });
     expect(eventIds()).toEqual(["fresh"]);
   });
 
@@ -73,7 +75,7 @@ describe("gateway webhook retention purge (F15)", () => {
     seedEvent("updated-recent", "PROCESSING", old, NOW - DAY_MS);
     seedEvent("created-recent", "DELIVERED", NOW - DAY_MS, NOW - DAY_MS);
 
-    expect(await purgeOldWebhookEvents(fx.db, NOW)).toEqual({ events: 0 });
+    expect(await purgeOldWebhookEvents(fx.db, NOW)).toEqual({ events: 0, idempotency: 0 });
     expect(eventIds()).toEqual(["created-recent", "updated-recent"]);
   });
 
@@ -82,7 +84,7 @@ describe("gateway webhook retention purge (F15)", () => {
     seedEvent("edge", "DELIVERED", cutoff, cutoff);
     seedEvent("past", "DELIVERED", cutoff - 1, cutoff - 1);
 
-    expect(await purgeOldWebhookEvents(fx.db, NOW)).toEqual({ events: 1 });
+    expect(await purgeOldWebhookEvents(fx.db, NOW)).toEqual({ events: 1, idempotency: 0 });
     expect(eventIds()).toEqual(["edge"]);
   });
 
@@ -90,8 +92,8 @@ describe("gateway webhook retention purge (F15)", () => {
     const old = NOW - 8 * DAY_MS;
     seedEvent("old", "DELIVERED", old, old);
 
-    expect(await purgeOldWebhookEvents(fx.db, NOW)).toEqual({ events: 1 });
-    expect(await purgeOldWebhookEvents(fx.db, NOW)).toEqual({ events: 0 });
+    expect(await purgeOldWebhookEvents(fx.db, NOW)).toEqual({ events: 1, idempotency: 0 });
+    expect(await purgeOldWebhookEvents(fx.db, NOW)).toEqual({ events: 0, idempotency: 0 });
     expect(eventIds()).toEqual([]);
   });
 
@@ -107,8 +109,56 @@ describe("gateway webhook retention purge (F15)", () => {
     bulk(WEBHOOK_EVENT_RETENTION_BATCH_LIMIT + 3);
 
     expect(await purgeOldWebhookEvents(fx.db, NOW)).toEqual(
-      { events: WEBHOOK_EVENT_RETENTION_BATCH_LIMIT });
+      { events: WEBHOOK_EVENT_RETENTION_BATCH_LIMIT, idempotency: 0 });
     // Remainder drains on the next tick.
-    expect(await purgeOldWebhookEvents(fx.db, NOW)).toEqual({ events: 3 });
+    expect(await purgeOldWebhookEvents(fx.db, NOW)).toEqual({ events: 3, idempotency: 0 });
+  });
+
+  function seedIdem(tenant: string, key: string, endpoint: string, created: number): void {
+    fx.sqlite.prepare(`INSERT INTO gateway_idempotency
+      (tenant, idem_key, endpoint, payload_hash, status, response, created)
+      VALUES (?, ?, ?, 'h', 200, '{}', ?)`)
+      .run(tenant, key, endpoint, created);
+  }
+
+  function idemKeys(): string[] {
+    return (fx.sqlite.prepare(`SELECT idem_key FROM gateway_idempotency ORDER BY idem_key`)
+      .all() as { idem_key: string }[]).map(row => row.idem_key);
+  }
+
+  test("purges idempotency keys older than 7 days, keeps fresh keys", async () => {
+    const old = NOW - 8 * DAY_MS;
+    seedIdem("t1", "k-old1", "ep", old);
+    seedIdem("t1", "k-old2", "ep", old);
+    seedIdem("t1", "k-fresh", "ep", NOW - DAY_MS);
+
+    const purged = await purgeOldWebhookEvents(fx.db, NOW);
+    expect(purged).toEqual({ events: 0, idempotency: 2 });
+    expect(idemKeys()).toEqual(["k-fresh"]);
+  });
+
+  test("idempotency boundary: exactly at cutoff kept, one ms older purges", async () => {
+    const cutoff = NOW - IDEMPOTENCY_RETENTION_MS;
+    seedIdem("t1", "edge", "ep", cutoff);
+    seedIdem("t1", "past", "ep", cutoff - 1);
+
+    expect(await purgeOldWebhookEvents(fx.db, NOW)).toEqual({ events: 0, idempotency: 1 });
+    expect(idemKeys()).toEqual(["edge"]);
+  });
+
+  test("caps idempotency victims per tick at the batch limit", async () => {
+    expect(IDEMPOTENCY_RETENTION_BATCH_LIMIT).toBeLessThanOrEqual(1000);
+    const old = NOW - 8 * DAY_MS;
+    const insert = fx.sqlite.prepare(`INSERT INTO gateway_idempotency
+      (tenant, idem_key, endpoint, payload_hash, status, response, created)
+      VALUES ('t1', ?, 'ep', 'h', 200, '{}', ?)`);
+    const bulk = fx.sqlite.transaction((count: number) => {
+      for (let i = 0; i < count; i++) insert.run(`bulk${i}`, old);
+    });
+    bulk(IDEMPOTENCY_RETENTION_BATCH_LIMIT + 3);
+
+    expect(await purgeOldWebhookEvents(fx.db, NOW)).toEqual(
+      { events: 0, idempotency: IDEMPOTENCY_RETENTION_BATCH_LIMIT });
+    expect(await purgeOldWebhookEvents(fx.db, NOW)).toEqual({ events: 0, idempotency: 3 });
   });
 });

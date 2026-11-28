@@ -20,6 +20,8 @@ import { wrapModerateWithCache } from './moderation-cache.ts';
 import type { SignedWarmupBinding } from './sf-warmup.ts';
 import { buildAgentforceInput, actionFunction, expandRecordInfos, normalizeDateArguments, normalizeNumericArguments, userInputFunction, suppliedAgentforceProfile } from './agentforce-input.ts';
 
+const warmedCelBundles = new Set<string>();
+
 type VerbatimMergeRequirement={value:string;fallback:'repair'|'append';visibility:'natural'|'internal'};
 function mergeRequirements(results:any[]):VerbatimMergeRequirement[] {
   const byValue=new Map<string,VerbatimMergeRequirement>();
@@ -87,6 +89,36 @@ const isSuccessResult=(r:any)=>r&&typeof r==='object'&&(r.status==='SUCCESS'||(r
 const SYNTHETIC_SHAPES=[/\bPerson [0-9a-f]{16}\b/,/\bemail-[0-9a-f]{16}@example\.invalid\b/,/\+1-202-555-\d{4}\b/,/\b[0-9a-f]{16} Example Street\b/,/\bOrganization [0-9a-f]{16}\b/,/\b2001:db8:[0-9a-f:]+\b/,/\b198\.(?:18|19)\.\d{1,3}\.\d{1,3}\b/];
 const retryReply="I couldn't complete that request.";
 const skip=(reason:string)=>({executed:false,reason});
+// Amount-field evidence for grounded(): tool results often carry money
+// embedded in prose snapshots ("Amount__c: 37") rather than numeric
+// leaves, and hasNumber only sees standalone numerics — so replies
+// citing tool-returned amounts failed UNGROUNDED_REPLY whenever no
+// prior issue turn sat in-session (run 7 attempt-1 stage 10 FAIL;
+// fresh-context confirms). Only amount-named fields count, so record
+// IDs, dates, quantities, and phone-like fragments can never ground a
+// $ claim. Fail-closed: unparseable input yields no evidence. The user
+// utterance is never consulted (the anti-echo rule stays absolute);
+// extend the field set only with a test proving the new name is
+// money-semantic on its action's outputs.
+/** Base field names (case-insensitive, optional __c suffix) whose
+ * `Field: number` snapshot lines count as $ evidence. */
+export const AMOUNT_EVIDENCE_FIELDS=new Set(['amount','total']);
+const SNAPSHOT_AMOUNT_LINE_RE=/^([A-Za-z][A-Za-z0-9_.]*)\s*:\s*(-?\d+(?:\.\d+)?)\s*$/;
+export function snapshotAmountEvidence(value:unknown,target:number,depth=0):boolean {
+  if(depth>16)return false;
+  if(typeof value==='string') {
+    for(const raw of value.split('\n')) {
+      const m=SNAPSHOT_AMOUNT_LINE_RE.exec(raw.trim());
+      if(!m)continue;
+      const base=m[1].replace(/__c$/i,'').toLowerCase();
+      if(AMOUNT_EVIDENCE_FIELDS.has(base)&&Number(m[2])===target)return true;
+    }
+    return false;
+  }
+  if(Array.isArray(value))return value.some(v=>snapshotAmountEvidence(v,target,depth+1));
+  if(value&&typeof value==='object')return Object.values(value).some(v=>snapshotAmountEvidence(v,target,depth+1));
+  return false;
+}
 export function validValue(v: Variable,value: any): boolean {
   if(value===null)return v.kind==='linked'||v.kind==='mutable' && v.default===undefined;
   if (v.type==='string' && (typeof value!=='string' || value.length>4000)) return false;
@@ -660,7 +692,10 @@ export class Runtime {
     }
     throw new Error('TRANSITION_BUDGET_EXHAUSTED');
   }
+  private static readonly warmedFormatBundles = new Set<string>();
   private async prepareFormats() {
+    const formatKey = this.bundle.bundleHash;
+    if (formatKey && Runtime.warmedFormatBundles.has(formatKey)) return;
     // A receiver may load a bundle compiled by another CEL Worker. Prepare
     // those expressions locally before enforcing measured execution limits.
     // Independent warmups issue together; asserts still run in bundle order.
@@ -690,6 +725,13 @@ export class Runtime {
     for(const [id,a] of Object.entries(this.bundle.policy.actions)){collect(actionFunction(this.bundle,id).parameters);collect(a.inputs);collect(a.outputs);collect((a as any).outputSchema);}
     await Promise.all([...programs].map(source=>this.cel.evaluate(source,{})));
     await Promise.all([...patterns].map(pattern=>this.cel.evaluate('variables.formatValue.matches('+JSON.stringify(pattern)+')',{formatValue:''})));
+    if (formatKey) {
+      if (Runtime.warmedFormatBundles.size >= 128) {
+        const oldest = Runtime.warmedFormatBundles.values().next().value;
+        if (oldest !== undefined) Runtime.warmedFormatBundles.delete(oldest);
+      }
+      Runtime.warmedFormatBundles.add(formatKey);
+    }
   }
   private async route(s:Session) {
     const agents=this.bundle.policy.subagents;
@@ -1293,7 +1335,11 @@ export class Runtime {
       // enforce the five-millisecond limit and never reuse these results.
       const expressions=this.bundle.nativeProgram?.expressions??[];
       assert(expressions.length<=200,'SOURCE_EXPRESSION_BUDGET');
-      await Promise.all(expressions.map(expression=>this.cel.value(expression.cel,clone(s.variables),{__inputs:message.entry?.inputs??{},__event:message.entry?.event??{}})));
+      if (!warmedCelBundles.has(this.bundle.bundleHash)) {
+        await Promise.all(expressions.map(expression=>this.cel.value(expression.cel,clone(s.variables),{__inputs:message.entry?.inputs??{},__event:message.entry?.event??{}})));
+        if (warmedCelBundles.size >= 128) warmedCelBundles.clear();
+        warmedCelBundles.add(this.bundle.bundleHash);
+      }
       this.reset();
       this.retryTurnId=retryOfTurnId;
       const now=Date.now(),ret=this.bundle.policy.retention;
@@ -1338,7 +1384,7 @@ export class Runtime {
         // and metrics, while handoff() re-scans its own payload internally
         // (input()) before the LAYA call, so neither reads the other's result.
         const trustGates=!noSend && !turn.handoffResumed;
-        const [,handedOffResult]=trustGates?await Promise.all([this.integrations?.moderate(s,message.text,'input'),!this.execution?.replaying && this.integrations?.handoff(s,message.text)]):[];
+        const [,handedOffResult]=trustGates?await Promise.all([this.integrations?.moderate(s,message.text,'input'),!this.execution?.replaying && this.integrations?.handoff(s,message.text,{skipModerate:true})]):[];
         const handedOff=handedOffResult||false;
         if(noSend) {
           const mutations=turn.phases.phase1_intercept.workerMutations;
@@ -1838,7 +1884,12 @@ export class Runtime {
     const temporalEvidence=canonical([this.activeState?.working?.turn?.clientInput??'',turnClock(this.clock||this.started,this.activeState?.timeZone??'UTC')]);
     const tokens=text.match(/\$\d+(?:\.\d{2})?|\b\d{4}-\d{2}-\d{2}\b|\b[A-Z]{2,}-[\w-]+\b/g)??[];
     for(const token of tokens) {
-      if(token.startsWith('$')) {if(!hasNumber([facts,results,prior],Number(token.slice(1))))return false;}
+      // $ evidence: standalone numeric leaves anywhere in tool-side state,
+      // plus amount-named `Field: number` snapshot lines in tool OUTPUTS
+      // only (facts and model-built arguments excluded: both can mirror
+      // user text, and the anti-echo rule must not admit user-supplied
+      // numbers laundered through prose).
+      if(token.startsWith('$')) {const n=Number(token.slice(1));const out=(list:any)=>(Array.isArray(list)?list:[]).map((r:any)=>r?.outputs);if(!hasNumber([facts,results,prior],n)&&!snapshotAmountEvidence([out(results),out(prior)],n))return false;}
       else if(!evidence.includes(token) && !(/^\d{4}-\d{2}-\d{2}$/.test(token) && temporalEvidence.includes(token)))return false;
     }
     const stateWrite=Object.values<any>(facts).some(f=>f.source?.writer==='model');

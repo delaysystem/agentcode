@@ -1,6 +1,7 @@
 {
 	"$schema": "node_modules/wrangler/config-schema.json",
 	"name": "agentcode",
+	"account_id": "3b27bbae23636a0e40eff144e12d7317",
 	"main": "src/index.ts",
 	"tsconfig": "tsconfig.gateway.json",
 	"compatibility_date": "2026-10-01",
@@ -14,11 +15,12 @@
   ],
   "compatibility_flags": ["nodejs_compat"],
 	"workers_dev": true,
+	"preview_urls": false,
 	"observability": {
 		"enabled": true,
 		// Billing: automatic invocation logs + traces bill per persisted event
 		// (Oct 2026: ~21M events ≈ $0.72). App console logs still persist.
-		"logs": { "enabled": true, "invocation_logs": false },
+		"logs": { "enabled": true, "invocation_logs": false, "head_sampling_rate": 0.1 },
 		"traces": { "enabled": false }
 	},
 	"upload_source_maps": true,
@@ -27,7 +29,7 @@
 		{
 			"binding": "STATE",
 			"database_name": "agentcode-gateway",
-			"database_id": "d9ddd932-84e4-48a1-a0a1-25584ea2b1b4",
+			"database_id": "7f727aba-59b8-4511-b8cf-f699afa382c6",
 			"migrations_dir": "migrations"
 		}
 	],
@@ -43,17 +45,16 @@
 		]
 	},
 	"triggers": { "crons": ["* * * * *"] },
-	// Prod API origin. Staging must never inherit this: it declares "routes": []
-	// below, so a staging deploy can never steal the domain.
-	"routes": [
-		{
-			"pattern": "ai.tubot.lat",
-			"custom_domain": true
-		}
-	],
+	// No custom domains on this account: all envs serve on workers.dev.
 	"vars": {
-		"PANEL_BASE_URL": "https://panel.tubot.lat",
+		"PANEL_BASE_URL": "https://tubot-new-panel.delaysystem.workers.dev",
 		"GATEWAY_PROVIDER": "groq",
+		// Workers AI disabled account-wide (owner-ordered 2026-11-26): L1
+		// off (its only live rung was workers-ai; cerebras is 402-dead).
+		// L2 adds google-direct (keyed, gateway-independent) so prod keeps
+		// three vendors: groq primary, google, google-direct.
+		"FALLBACK_L1": "off",
+		"FALLBACK_L2_PROVIDERS": "groq,google,google-direct",
 		// Production flip 2026-11-20: use the in-Worker NER for anchored
 		// chunks. Ambiguous chunks still fall back to Workers AI (fail closed).
 		"TRUST_LOCAL_NER": "1",
@@ -86,7 +87,7 @@
 				{
 					"binding": "STATE",
 					"database_name": "agentcode-gateway-staging",
-					"database_id": "411122ef-4a99-4a0a-ba99-c15d7acffe27",
+					"database_id": "8124e13d-8f39-492c-bafc-dc01f62079fb",
 					"migrations_dir": "migrations"
 				}
 			],
@@ -101,25 +102,27 @@
 					{ "queue": "agentcode-gateway-dlq-staging", "max_batch_size": 10, "max_retries": 1 }
 				]
 			},
-			"triggers": { "crons": ["* * * * *"] },
-			// Explicitly no routes: overrides (never inherits) the top-level
-			// ai.tubot.lat custom domain, which is production-only.
+			// Explicitly no routes (no custom domains on this account).
 			"routes": [],
 			"vars": {
-				"PANEL_BASE_URL": "https://staging-panel.tubot.lat",
-				// Staging-only: Nemotron primary (owner-ordered 2026-10-31:
-				// google-direct degraded progressively 0.7s -> 5s+/call with
-				// 14-21s spikes; Nemotron measured 0.9s/call in the live
-				// drill with quality held). Revert to "google-direct" when
-				// the provider recovers. Fallbacks: Gemma (L1), Groq (L2),
-				// Gemma (L2), google-direct last resort (slow but working).
-				// Production stays on gateway groq. Never copy this to
-				// production vars. Note: already-pinned sessions keep their
-				// compiled (google-direct) bundle; new convos get Nemotron.
-				"GATEWAY_PROVIDER": "workers-ai",
-				"FALLBACK_L1_MODELS": "@cf/google/gemma-4-26b-a4b-it",
-				"FALLBACK_L2_PROVIDERS": "groq,workers-ai,google-direct",
-				"FALLBACK_L2_WORKERS_AI_MODELS": "@cf/google/gemma-4-26b-a4b-it",
+				"PANEL_BASE_URL": "https://tubot-new-panel-staging.delaysystem.workers.dev",
+				// Staging-only primary (2026-11-26): gateway google
+				// (gemini-3.5-flash-lite). The workers-ai primary pins
+				// mistral-small, which 8007s on every call; regolo 402s
+				// daily and groq 429s under load, so turns fell through to
+				// weak gemma and confirm replies failed grounded() 3/3
+				// (run 7 attempt-1 10 FAIL; widget repro). Gateway google
+				// is the web path's exact primary with all-green evidence
+				// this hour (06, confirms, probes). Production stays on
+				// gateway groq. Never copy this to production vars. Note:
+				// already-pinned sessions keep their compiled bundle.
+				"GATEWAY_PROVIDER": "google",
+				// Workers AI disabled account-wide (owner-ordered
+				// 2026-11-26): L1 stays off permanently (its only live
+				// rung was workers-ai; cerebras is 402-dead) and no
+				// workers-ai kind or model list may appear below.
+				"FALLBACK_L2_PROVIDERS": "regolo,groq,google-direct,routmy,anyapi,dreamprompting,experimentallabs,freemodel",
+				"FALLBACK_L1": "off",
 				// Staging-only latency experiment (2026-11-22): delayed hedge on
 				// synthesize. Lane l1 (Gemma) is explicit: staging has no
 				// GROQ_API_KEY, so the intended l2/Groq lane has no delegate and

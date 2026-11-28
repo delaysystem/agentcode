@@ -6,7 +6,7 @@
 // injects X-Gateway-Tenant / X-Gateway-User headers; this room trusts only
 // those internal headers and re-checks the session registration in D1.
 import { Server, type Connection, type ConnectionContext } from 'partyserver';
-import { httpError, type GatewayEnv, type PanelIdentity } from './gateway-env.ts';
+import { HttpError, httpError, type GatewayEnv, type PanelIdentity } from './gateway-env.ts';
 import { continueStub, getGatewaySession, getSnapshot, runMessage } from './gateway-core.ts';
 import { RATE_BUCKET_CAPACITY, consumeRateToken, type RateBucket } from './rate-bucket.ts';
 
@@ -68,7 +68,7 @@ export class SessionRoom extends Server<Cloudflare.Env> {
   }
 
   async onAlarm() {
-    this.broadcastEvent({ type: 'stub:expired', sessionId: this.name, sessionStatus: 'AWAITING_STUB' });
+    this.broadcastEvent({ type: 'stub:expired', sessionId: this.name, sessionStatus: 'EXPIRED' });
   }
 
   async onConnect(connection: Connection, ctx: ConnectionContext) {
@@ -78,7 +78,8 @@ export class SessionRoom extends Server<Cloudflare.Env> {
       const snapshot = await getSnapshot(this.gw(), identity, session).catch(() => null);
       connection.send(JSON.stringify({ type: 'init', sessionId: this.name, snapshot }));
     } catch (e) {
-      connection.send(JSON.stringify({ type: 'error', code: (e as Error).message }));
+      const code = e instanceof HttpError ? e.message : 'FORBIDDEN';
+      connection.send(JSON.stringify({ type: 'error', code }));
       connection.close(4403, 'forbidden');
     }
   }
@@ -89,7 +90,10 @@ export class SessionRoom extends Server<Cloudflare.Env> {
       connection.send(JSON.stringify({ type: 'error', code: 'UNAUTHORIZED' }));
       return;
     }
-    if (typeof message === 'string' && message.length > 16_384) {
+    const byteLength = typeof message === 'string'
+      ? new TextEncoder().encode(message).byteLength
+      : message.byteLength;
+    if (byteLength > 16_384) {
       connection.send(JSON.stringify({ type: 'error', code: 'MESSAGE_TOO_LARGE' }));
       return;
     }
@@ -126,7 +130,8 @@ export class SessionRoom extends Server<Cloudflare.Env> {
       }
       connection.send(JSON.stringify({ type: 'error', code: 'MESSAGE_TYPE_INVALID' }));
     } catch (e) {
-      connection.send(JSON.stringify({ type: 'error', code: (e as Error).message }));
+      const code = e instanceof HttpError ? e.message : 'INTERNAL_ERROR';
+      connection.send(JSON.stringify({ type: 'error', code }));
     }
   }
 
@@ -147,7 +152,8 @@ export class SessionRoom extends Server<Cloudflare.Env> {
       try {
         await this.checkedSession(request);
       } catch (e) {
-        return Response.json({ error: (e as Error).message }, { status: (e as { status?: number }).status ?? 403 });
+        const code = e instanceof HttpError ? e.message : 'FORBIDDEN';
+        return Response.json({ error: code }, { status: (e as { status?: number }).status ?? 403 });
       }
       const stream = new TransformStream<Uint8Array, Uint8Array>();
       const writer = stream.writable.getWriter();

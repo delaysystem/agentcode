@@ -55,7 +55,7 @@ abstract class JsonReasoningProvider implements ReasoningProvider {
     this.lastExchange={parameters,raw:null};
     try {data=await Promise.race([this.request(parameters),timeout]);}catch(e){
       this.lastExchange={...this.lastExchange,parameters,raw:null};
-      if(e instanceof Error && /^(GOOGLE|GROQ|CEREBRAS|BYOK)_[A-Z_0-9]+$/.test(e.message))throw e;
+      if(e instanceof Error && (e.message==='WORKERS_AI_DISABLED'||/^(GOOGLE|GROQ|CEREBRAS|BYOK)_[A-Z_0-9]+$/.test(e.message)))throw e;
       const error=e as {name?:string;status?:number;code?:string|number;message?:string};
       if(error.message==='PROVIDER_TIMEOUT' || error.name==="TimeoutError" || /^(3007|3008):/.test(error.message??""))throw new Error("PROVIDER_TIMEOUT");
       // Daily neuron allocation exhausted (observed REST shape: HTTP 429 with
@@ -99,16 +99,49 @@ abstract class JsonReasoningProvider implements ReasoningProvider {
     return value;
   }
 }
+/** Workers AI is disabled account-wide (owner-ordered 2026-11-26): no live
+ * inference may run on it anywhere. The class stays (constructor validates
+ * shape; the ladder skips failed rungs), but every call fails loud so a
+ * stale config can never silently route turns to a dead engine. */
 export class WorkersAiProvider extends JsonReasoningProvider {
   provider='cloudflare-workers-ai';
   readonly model:string;
   constructor(private ai:Pick<Ai,"run">|undefined,model=WORKERS_AI_MODEL){super();assert(ai && typeof ai.run==='function','WORKERS_AI_BINDING_REQUIRED');assert((WORKERS_AI_MODELS as readonly string[]).includes(model),'WORKERS_AI_MODEL_REJECTED');this.model=model;}
-  protected request(parameters:any){return runAiModel(this.ai!,[this.model],parameters,{operation:this.currentOperation,meter:this.aiMeter});}
+  protected request(_parameters:any):never{throw new Error('WORKERS_AI_DISABLED');}
 }
 export const GEMINI_3_5_FLASH_LITE_MODEL='gemini-3.5-flash-lite';
 export const GROQ_QWEN_27B_MODEL='qwen/qwen3.8-27b';
 /** Live-probed on Cerebras (GET /v1/models): qwen-3.8-27b, gpt-oss-120b. */
 export const CEREBRAS_QWEN_3_8_27B_MODEL='qwen-3.8-27b';
+/** Direct OpenAI-compatible ladder rungs, live-probed 2026-11-25 (GET
+ * /v1/models + chat with json_schema response_format, all HTTP 200 with
+ * valid JSON content). Env key names mirror agentcode/.dev.vars exactly. */
+export const OPENTYPHOON_MODEL='typhoon-v2.5-30b-a3b-instruct';
+export const OPENTYPHOON_BASE='https://api.opentyphoon.ai/v1';
+export const ROUTMY_MODEL='deepseek/deepseek-v4-flash';
+export const ROUTMY_BASE='https://api.rout.my/v1';
+export const EXPERIMENTALLABS_MODEL='deepseek-v4.1-flash';
+export const EXPERIMENTALLABS_BASE='https://api.experientiallabs.ai/v1';
+export const ANYAPI_MODEL='google/gemini-2.5-flash-lite';
+export const ANYAPI_BASE='https://api.anyapi.ai/v1';
+export const DREAMPROMPTING_MODEL='auto';
+export const DREAMPROMPTING_BASE='https://dreamprompting.com/api/v1';
+export const REGOLO_MODEL='qwen3.8-27b';
+export const REGOLO_BASE='https://api.regolo.ai/v1';
+export const FREEMODEL_MODEL='gpt-6-luna';
+export const FREEMODEL_BASE='https://freemodel.in/v1';
+/** kind -> key env var, direct base, pinned model. All seven speak
+ * OpenAI chat/completions + json_schema, so OpenAiCompatProvider direct
+ * carries them with no custom schema class. */
+export const DIRECT_OPENAI_LADDER_RUNGS:Record<string,{key:string;base:string;model:string}>={
+  opentyphoon:{key:'OPENTYPHOON',base:OPENTYPHOON_BASE,model:OPENTYPHOON_MODEL},
+  routmy:{key:'ROUTMY',base:ROUTMY_BASE,model:ROUTMY_MODEL},
+  experimentallabs:{key:'EXPERIMENTALLABS',base:EXPERIMENTALLABS_BASE,model:EXPERIMENTALLABS_MODEL},
+  anyapi:{key:'ANYAPI',base:ANYAPI_BASE,model:ANYAPI_MODEL},
+  dreamprompting:{key:'DREAMPROMPTING',base:DREAMPROMPTING_BASE,model:DREAMPROMPTING_MODEL},
+  regolo:{key:'REGOLO',base:REGOLO_BASE,model:REGOLO_MODEL},
+  freemodel:{key:'FREEMODEL',base:FREEMODEL_BASE,model:FREEMODEL_MODEL},
+};
 export class GoogleProvider extends JsonReasoningProvider {
   provider='cloudflare-ai-gateway/google-ai-studio';
   readonly model:string;
@@ -234,8 +267,9 @@ export function teamAiFromEnv(env:unknown):TeamAiOverride|null{
 /** Team platform-model pins (ids mirror the platform constants; unknown ids
  * are ignored so a stale pin can never break the ladder). */
 const PLATFORM_PIN:Record<string,{kind:'workers-ai'|'google'|'groq';model:string}>={};
-PLATFORM_PIN[WORKERS_AI_MODEL]={kind:'workers-ai',model:WORKERS_AI_MODEL};
-PLATFORM_PIN[WORKERS_AI_GEMMA_4_MODEL]={kind:'workers-ai',model:WORKERS_AI_GEMMA_4_MODEL};
+// Workers AI pins removed (disabled account-wide 2026-11-26): stored @cf
+// pins become unknown ids, which platformPinFromEnv ignores so the pinned
+// team falls back to its policy provider instead of breaking.
 PLATFORM_PIN[GEMINI_3_5_FLASH_LITE_MODEL]={kind:'google',model:GEMINI_3_5_FLASH_LITE_MODEL};
 PLATFORM_PIN[GROQ_QWEN_27B_MODEL]={kind:'groq',model:GROQ_QWEN_27B_MODEL};
 export function platformPinFromEnv(env:unknown):{kind:'workers-ai'|'google'|'groq';model:string}|null{

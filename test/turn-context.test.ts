@@ -74,16 +74,19 @@ describe('parseSuppliedLinked', () => {
 });
 
 describe('verifyTurnContext', () => {
-  test('non-guid subjects and bad scopes pass through labeled (no SF calls)', async () => {
+  test('non-guid subjects pass through labeled; bad scopes on guid subjects fail closed (no SF calls)', async () => {
     stubFetch();
     const supplied = { EndUserId: 'forged' };
+    const direct = await verifyTurnContext(makeEnv(), scopeOf({ conversationId: 'subj-direct-1' }), supplied);
+    expect(direct.linked).toEqual(supplied);
+    expect(direct.verified).toEqual([]);
+    expect(direct.matched).toEqual({});
     for (const scope of [
-      scopeOf({ conversationId: 'subj-direct-1' }),
       scopeOf({ teamId: '' }),
       scopeOf({ channelId: 'x'.repeat(33) }),
     ]) {
       const out = await verifyTurnContext(makeEnv(), scope, supplied);
-      expect(out.linked).toEqual(supplied);
+      expect(out.linked).toEqual({ EndUserId: null });
       expect(out.verified).toEqual([]);
       expect(out.matched).toEqual({});
     }
@@ -111,7 +114,7 @@ describe('verifyTurnContext', () => {
     expect(fetchQueue).toHaveLength(0);
   });
 
-  test('matching supplied values verify clean; unknown conversation fails open', async () => {
+  test('matching supplied values verify clean; unknown conversation fails closed', async () => {
     stubFetch();
     fetchQueue = [
       jsonOk([{ version: '68.0' }]),
@@ -126,17 +129,17 @@ describe('verifyTurnContext', () => {
     resetApiVersionCacheForTests();
     fetchQueue = [jsonOk([{ version: '68.0' }]), jsonOk({ records: [] })];
     const miss = await verifyTurnContext(makeEnv(), scopeOf(), { EndUserId: ENDUSER_ID });
-    expect(miss.linked).toEqual({ EndUserId: ENDUSER_ID });
+    expect(miss.linked).toEqual({ EndUserId: null });
     expect(miss.verified).toEqual([]);
-    // Empty fold passes through without firing the legacy fallback.
+    // Empty fold fails closed without firing the legacy fallback.
     expect(fetchQueue).toHaveLength(0);
   });
 
-  test('SF/auth failures fail open on supplied values, never throw', async () => {
+  test('SF/auth failures fail closed on nulls, never throw', async () => {
     stubFetch();
     fetchQueue = [() => { throw new Error('socket hangup'); }];
     const out = await verifyTurnContext(makeEnv(), scopeOf(), { EndUserId: ENDUSER_ID });
-    expect(out.linked).toEqual({ EndUserId: ENDUSER_ID });
+    expect(out.linked).toEqual({ EndUserId: null });
     expect(out.verified).toEqual([]);
   });
 });
@@ -308,14 +311,14 @@ describe('verifyTurnContext folded fast path + legacy fallback', () => {
     expect(out.verified).toContain('@MessagingEndUser.ContactId');
     expect(fetchQueue).toHaveLength(0);
   });
-  test('auth failure on the fold skips the legacy fallback and fails open', async () => {
+  test('auth failure on the fold skips the legacy fallback and fails closed', async () => {
     stubFetch();
     fetchQueue = [
       jsonOk([{ version: '68.0' }]),
       () => { throw new HttpError(401, 'SF_TOKEN_REJECTED'); },
     ];
     const out = await verifyTurnContext(makeEnv(), scopeOf(), { EndUserId: ENDUSER_ID });
-    expect(out.linked).toEqual({ EndUserId: ENDUSER_ID });
+    expect(out.linked).toEqual({ EndUserId: null });
     expect(out.verified).toEqual([]);
     expect(fetchQueue).toHaveLength(0);
   });
