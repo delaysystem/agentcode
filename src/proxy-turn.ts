@@ -417,6 +417,7 @@ export async function proxyTurn(
   const input = parseProxyTurnInput(raw);
   const started = Date.now();
   const channelKey = pinChannelKey(input.channel);
+  console.log(JSON.stringify({ event: 'proxy_turn_start', conv: String(input.conversationId).slice(0, 8), text: String(input.message).slice(0, 60), req: String(input.requestKey).slice(0, 8) }));
   // Phase sub-spans (ops telemetry only, same agent_turn_spans line below):
   // batchMs = idempotency+pin read, sessMs = session resume-or-create,
   // verifyMs/createMs = create-path split (null on pinned turns),
@@ -540,8 +541,10 @@ export async function proxyTurn(
   const message = { ...(input.messageId ? { id: input.messageId } : {}), text: input.message };
   let view;
   const tRun = Date.now();
+  console.log(JSON.stringify({ event: 'proxy_turn_run_start', conv: String(input.conversationId).slice(0, 8), pinned, sessMs: spans.sessMs }));
   try {
     view = await deps.runMessage(env, identity, session, message);
+    console.log(JSON.stringify({ event: 'proxy_turn_run_done', conv: String(input.conversationId).slice(0, 8), runMs: Date.now() - tRun }));
   } catch (e) {
     const gone = !(e instanceof HttpError) && e instanceof Error && RECREATABLE_PIN_FAILURES.has(e.message);
     if (!pinned || !gone) throw e;

@@ -24,9 +24,11 @@ export const stubAlarmFailures = { set: 0, clear: 0 };
 export const resetStubAlarmFailuresForTests = () => { stubAlarmFailures.set = 0; stubAlarmFailures.clear = 0; };
 
 export class SessionRoom extends Server<Cloudflare.Env> {
+  static options = { hibernate: true };
   private sseWriters = new Set<WritableStreamDefaultWriter<Uint8Array>>();
   private heartbeat: ReturnType<typeof setInterval> | null = null;
   private rate = new Map<string, RateBucket>();
+  private alarmArmed = false;
 
   private gw(): GatewayEnv {
     return this.env as unknown as GatewayEnv;
@@ -45,21 +47,33 @@ export class SessionRoom extends Server<Cloudflare.Env> {
     return { identity, session };
   }
 
+  private removeStreamWriter(writer: WritableStreamDefaultWriter<Uint8Array>) {
+    this.sseWriters.delete(writer);
+    if (!this.sseWriters.size && this.heartbeat) {
+      clearInterval(this.heartbeat);
+      this.heartbeat = null;
+    }
+  }
+
   private broadcastEvent(payload: Record<string, unknown>) {
     const text = JSON.stringify(payload);
     this.broadcast(text);
-    const frame = new TextEncoder().encode('event: ' + (typeof payload.type === 'string' ? payload.type : 'message') + '\ndata: ' + text + '\n\n');
-    for (const writer of this.sseWriters) {
-      writer.write(frame).catch(() => this.sseWriters.delete(writer));
+    if (this.sseWriters.size) {
+      const frame = new TextEncoder().encode('event: ' + (typeof payload.type === 'string' ? payload.type : 'message') + '\ndata: ' + text + '\n\n');
+      for (const writer of this.sseWriters) {
+        writer.write(frame).catch(() => this.removeStreamWriter(writer));
+      }
     }
     // Stub timeout alarm: one alarm per room, replaced on each new pause.
     const storage = this.ctx.storage as unknown as { setAlarm?: (t: number) => Promise<void>; deleteAlarm?: () => Promise<void> };
     if (payload.sessionStatus === 'AWAITING_STUB') {
+      this.alarmArmed = true;
       storage.setAlarm?.(Date.now() + STUB_EXPIRY_MS).catch((error) => {
         stubAlarmFailures.set++;
         console.error(JSON.stringify({ level: 'error', event: 'stub_alarm_set_failed', session: this.name, error: String((error as Error)?.message ?? error) }));
       });
-    } else if (payload.sessionStatus === 'OPEN') {
+    } else if (payload.sessionStatus === 'OPEN' && this.alarmArmed) {
+      this.alarmArmed = false;
       storage.deleteAlarm?.().catch((error) => {
         stubAlarmFailures.clear++;
         console.error(JSON.stringify({ level: 'error', event: 'stub_alarm_clear_failed', session: this.name, error: String((error as Error)?.message ?? error) }));
@@ -68,6 +82,7 @@ export class SessionRoom extends Server<Cloudflare.Env> {
   }
 
   async onAlarm() {
+    this.alarmArmed = false;
     this.broadcastEvent({ type: 'stub:expired', sessionId: this.name, sessionStatus: 'EXPIRED' });
   }
 
@@ -163,17 +178,16 @@ export class SessionRoom extends Server<Cloudflare.Env> {
       // yet, TransformStream backpressure would deadlock the response.
       this.ctx.waitUntil(
         writer.write(encoder.encode('event: init\ndata: ' + JSON.stringify({ type: 'init', sessionId: this.name }) + '\n\n'))
-          .catch(() => this.sseWriters.delete(writer))
+          .catch(() => this.removeStreamWriter(writer))
       );
       if (!this.heartbeat) {
+        const frame = encoder.encode(': heartbeat\n\n');
         this.heartbeat = setInterval(() => {
-          const frame = encoder.encode(': heartbeat\n\n');
-          for (const w of this.sseWriters) w.write(frame).catch(() => this.sseWriters.delete(w));
-          if (!this.sseWriters.size && this.heartbeat) { clearInterval(this.heartbeat); this.heartbeat = null; }
+          for (const w of this.sseWriters) w.write(frame).catch(() => this.removeStreamWriter(w));
         }, 15_000);
       }
       request.signal.addEventListener('abort', () => {
-        this.sseWriters.delete(writer);
+        this.removeStreamWriter(writer);
         writer.close().catch(() => {});
       });
       return new Response(stream.readable, {

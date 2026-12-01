@@ -700,12 +700,28 @@ export class IntegrationPipeline {
     const grounded=truncated?[]:entities;
     return {spans:groundFastNerEntities(grounded,chunk),entities:entities.length,outChars:fastNerRawString(raw).length,truncated};
   }
+  /** Decoupled ONNX NER path: runs NER_WORKER concurrently with deterministic
+   * trust-layer detection even when Workers AI (fastNer) is disabled. Falls
+   * back to full server NER (legacyDetect) when NER_WORKER returns null or
+   * needsModel. */
+  private async onnxDetect(s:Session,chunk:string,lane:'input'|'output',note?:Record<string,unknown>):Promise<Span[]> {
+    const nets=[...fastStreetNet(chunk),...fastDobNet(chunk)];
+    const [detected,onnx]=await Promise.all([
+      this.deterministicDetect(s,chunk,lane,note),
+      this.onnxSemantic(chunk),
+    ]);
+    if(!onnx||onnx.needsModel)return await this.legacyDetect(s,chunk,lane,note);
+    const merged=mergeFastNerSpans([...detected,...nets],onnx.spans,chunk);
+    assert(merged.length<=4096,'PII_MAPPING_BUDGET_EXHAUSTED');
+    for(const span of merged)assert(Number.isInteger(span.start)&&Number.isInteger(span.end)&&span.start>=0&&span.end<=chunk.length&&span.end>span.start&&typeof span.type==='string'&&chunk.slice(span.start,span.end)===span.text,'TRUST_RESPONSE_INVALID');
+    return merged;
+  }
   /** Runs detection over text in service-capped chunks with overlap to
    * preserve entities across chunk boundaries. Returns text-relative spans.
    * Chunk results memoize by content (plus detection mode) so identical
    * chunks anywhere in the turn share one detection. */
   private async detectCombined(s:Session,text:string,lane:'input'|'output',note?:Record<string,unknown>):Promise<Span[]> {
-    const mode=this.fastNer(s)?'fast':'legacy';
+    const mode=this.fastNer(s)?'fast':this.onnxNerEnabled(s)?'onnx':'legacy';
     const spans:Span[]=[];let chunkStart=0;
     while(chunkStart<text.length){
       let chunkEnd=Math.min(text.length,chunkStart+12000);
@@ -726,6 +742,12 @@ export class IntegrationPipeline {
             if(error instanceof Error && error.message==='TRUST_FAST_NER_EXHAUSTED' && this.degradedNerAllowed(s))detected=await this.degradedPath(s,chunk,lane,note,'fast-ner-exhausted');
             else detected=await this.legacyDetect(s,chunk,lane,note);
           }
+        }else if(this.onnxNerEnabled(s)){
+          try{detected=await this.onnxDetect(s,chunk,lane,note);}
+          catch(error){
+            if(error instanceof Error && error.message==='TURN_TIME_BUDGET_EXHAUSTED')throw error;
+            detected=await this.legacyDetect(s,chunk,lane,note);
+          }
         }else detected=await this.legacyDetect(s,chunk,lane,note);
         assert(Array.isArray(detected) && detected.length<=4096,'TRUST_RESPONSE_INVALID');
         this.detected.set(cacheKey,detected);
@@ -744,7 +766,7 @@ export class IntegrationPipeline {
    * ever adds recall versus re-detection. Detector errors propagate exactly
    * as without the cache; only cache planning and cache writes fall back. */
   private async cachedDetect(s:Session,combined:string,lane:'input'|'output'):Promise<Span[]> {
-    const mode=this.fastNer(s)?'fast':'legacy';
+    const mode=this.fastNer(s)?'fast':this.onnxNerEnabled(s)?'onnx':'legacy';
     const scope=[s.tenant,s.id],restoreLine=makeLineRestorer(s.piiMap??[]);
     let plan;
     try{plan=this.nerCache.plan(combined,{scope,mode,restoreLine,batch:this.nerBatch(s)});}

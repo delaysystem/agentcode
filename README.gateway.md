@@ -111,18 +111,18 @@ curl -s -X POST $GW/v1/sessions/$ID/continuations \
   | jq '{sessionStatus, summary: .turn.entryOutputs.summary}'
 ```
 
-## 4. Real-time: SSE (default) and PartyKit WebSocket
+## 4. Real-time: PartyKit WebSocket and SSE
+
+Use WebSockets for long-lived listeners so the session room can hibernate between messages.
 
 ```sh
-# Server-sent events: open first, then send messages; a "turn" event arrives.
-curl -N $GW/v1/sessions/$ID/stream -H "Authorization: Bearer $TOKEN"
-
-# WebSocket room (PartyKit Durable Object). Browsers cannot set headers, so
-# the token travels as ?access_token= here; curl clients may use either.
-websocat "ws://127.0.0.1:8792/parties/session-room/$ID?access_token=$TOKEN"
+websocat -H="Authorization: Bearer $TOKEN" "ws://127.0.0.1:8792/parties/session-room/$ID"
 # > {"type":"ping"}                       -> {"type":"pong","at":…}
 # > {"type":"message","id":"m-2","text":"…"} -> {"type":"turn",…} broadcast
 # > {"type":"continuation","pendingId":"…","output":{…}}
+
+# Server-sent events: open first, then send messages; a "turn" event arrives.
+curl -N $GW/v1/sessions/$ID/stream -H "Authorization: Bearer $TOKEN"
 ```
 
 ## 5. Webhooks
@@ -139,7 +139,7 @@ echo $CH | jq '{webhookPath, webhookSecret}'
 ```
 
 Channels accept the same `"integrations"` object as session creation; it
-becomes the policy for that channel's webhook/cron conversation sessions
+becomes the policy for that channel's webhook conversation sessions
 (omitted means the secure session default). `GET /v1/channels` reports each
 channel's stored policy, or `null` when it predates the setting.
 

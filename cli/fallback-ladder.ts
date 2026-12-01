@@ -618,9 +618,9 @@ function hasKey(env: unknown, name: string): boolean {
  * schema-quality regression; L2 =
  * FALLBACK_L2_PROVIDERS in order — gateway providers with configured keys,
  * direct Google REST, FALLBACK_L2_WORKERS_AI_MODELS (exact transport
- * id excluded when it is the primary), and the seven direct
- * OpenAI-compatible rungs (opentyphoon, routmy, experimentallabs, anyapi,
- * dreamprompting, regolo, freemodel), each armed only when its key env
+ * id excluded when it is the primary), and the direct OpenAI-compatible
+ * rungs (opentyphoon, routmy, experimentallabs, anyapi, dreamprompting,
+ * regolo, freemodel, vireonix), each armed only when its key env
  * from DIRECT_OPENAI_LADDER_RUNGS is configured. */
 export function liveReasoningProvider(policy: any, env: unknown): ReasoningProvider {
   // Team BYOK override (free tier must, paid may): bare primary, never the
@@ -663,11 +663,15 @@ export function liveReasoningProvider(policy: any, env: unknown): ReasoningProvi
       } else if (kind in DIRECT_OPENAI_LADDER_RUNGS) {
         // Direct OpenAI-compatible platform rungs: no AI Gateway hop, no
         // AI binding needed. Key-gated: envs without the key skip the
-        // rung, so adding kinds never changes keyless environments.
+        // rung, so adding kinds never changes keyless environments —
+        // except rungs flagged keyless (free no-auth APIs), which arm
+        // without a key and send no Authorization header.
         const rung = DIRECT_OPENAI_LADDER_RUNGS[kind];
-        if (hasKey(env, rung.key)) {
+        const keyed = hasKey(env, rung.key);
+        if (keyed || rung.keyless) {
           l2.push(new OpenAiCompatProvider(
-            (env as Record<string, string>)[rung.key], rung.model, rung.base, null));
+            (env as Record<string, string>)[rung.key], rung.model, rung.base, null,
+            undefined, 'default', !keyed && rung.keyless ? 'none' : 'bearer'));
         }
       }
     }

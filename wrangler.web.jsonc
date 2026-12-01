@@ -6,7 +6,7 @@
     "enabled": true,
     // Billing: automatic invocation logs + traces bill per persisted event
     // (Oct 2026: ~21M events ≈ $0.72). App console logs still persist.
-    "logs": { "enabled": true, "invocation_logs": false },
+    "logs": { "enabled": true, "invocation_logs": false, "head_sampling_rate": 0.1 },
     "traces": { "enabled": false }
   },
   "main": "web/worker.ts",
@@ -42,7 +42,7 @@
         "enabled": true,
         // Billing: automatic invocation logs + traces bill per persisted event.
         // App console logs still persist.
-        "logs": { "enabled": true, "invocation_logs": false },
+        "logs": { "enabled": true, "invocation_logs": false, "head_sampling_rate": 0.1 },
         "traces": { "enabled": false }
       },
       "vars": {
@@ -91,7 +91,7 @@
         "enabled": true,
         // Billing: automatic invocation logs + traces bill per persisted event.
         // App console logs still persist.
-        "logs": { "enabled": true, "invocation_logs": false },
+        "logs": { "enabled": true, "invocation_logs": false, "head_sampling_rate": 0.1 },
         "traces": { "enabled": false }
       },
       // No custom domains on this account (Zero Trust Access app not

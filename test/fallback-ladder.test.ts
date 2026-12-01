@@ -9,7 +9,7 @@ import {
 } from '../cli/fallback-ladder.ts';
 import { IntegrationPipeline, integrationSettings } from '../cli/integrations.ts';
 import {
-  CEREBRAS_QWEN_3_8_27B_MODEL, FREEMODEL_MODEL, GEMINI_3_5_FLASH_LITE_MODEL, GROQ_QWEN_27B_MODEL, REGOLO_MODEL, WORKERS_AI_GEMMA_4_MODEL, WORKERS_AI_MODEL,
+  CEREBRAS_QWEN_3_8_27B_MODEL, FREEMODEL_MODEL, GEMINI_3_5_FLASH_LITE_MODEL, GROQ_QWEN_27B_MODEL, REGOLO_MODEL, VIREONIX_MODEL, WORKERS_AI_GEMMA_4_MODEL, WORKERS_AI_MODEL,
   WorkersAiProvider,
 } from '../cli/providers.ts';
 import { Runtime } from '../cli/runtime.ts';
@@ -110,6 +110,8 @@ test('unknown order tokens fall back to the default without failing', () => {
 test('direct OpenAI-compatible kinds parse from env in order', () => {
   expect(ladderConfigFromEnv({ FALLBACK_L2_PROVIDERS: 'freemodel,regolo,bogus' }).l2Providers)
     .toEqual(['freemodel', 'regolo']);
+  expect(ladderConfigFromEnv({ FALLBACK_L2_PROVIDERS: 'vireonix,regolo' }).l2Providers)
+    .toEqual(['vireonix', 'regolo']);
 });
 
 // --- taxonomy ---
@@ -522,6 +524,17 @@ test('direct OpenAI-compatible L2 rungs arm per key, skip without it', () => {
     `byok/openai-compat:${REGOLO_MODEL}`,
   ]);
   expect(JSON.stringify(both.describe())).not.toContain('synthetic-');
+  const vireonix = liveReasoningProvider(
+    { provider: { kind: 'workers-ai' } },
+    { AI: { run: async () => ({}) }, VIREONIX_API_KEY: 'synthetic-vireonix', FALLBACK_L2_PROVIDERS: 'vireonix' },
+  ) as LadderReasoningProvider;
+  expect(vireonix.describe().l2).toEqual([`byok/openai-compat:${VIREONIX_MODEL}`]);
+  // Keyless rung: arms without a key (free no-auth API), unlike keyed rungs.
+  const keyless = liveReasoningProvider(
+    { provider: { kind: 'workers-ai' } },
+    { AI: { run: async () => ({}) }, FALLBACK_L2_PROVIDERS: 'vireonix' },
+  ) as LadderReasoningProvider;
+  expect(keyless.describe().l2).toEqual([`byok/openai-compat:${VIREONIX_MODEL}`]);
 });
 
 test('L2 honors provider allowlist order and per-layer kill switches', () => {

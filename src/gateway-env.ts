@@ -76,7 +76,7 @@ export interface PanelIdentity {
 }
 
 export interface GatewayQueueMessage {
-  kind: 'webhook' | 'cron';
+  kind: 'webhook';
   tenant: string;
   channelId: string;
   event?: { id: string; type: string; occurredAt: string; payload: Record<string, unknown>; subject?: string };

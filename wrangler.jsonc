@@ -44,7 +44,7 @@
 			{ "queue": "agentcode-gateway-dlq", "max_batch_size": 10, "max_retries": 1 }
 		]
 	},
-	"triggers": { "crons": ["* * * * *"] },
+	"triggers": { "crons": ["0 * * * *"] },
 	// No custom domains on this account: all envs serve on workers.dev.
 	"vars": {
 		"PANEL_BASE_URL": "https://tubot-new-panel.delaysystem.workers.dev",
@@ -53,8 +53,12 @@
 		// off (its only live rung was workers-ai; cerebras is 402-dead).
 		// L2 adds google-direct (keyed, gateway-independent) so prod keeps
 		// three vendors: groq primary, google, google-direct.
+		// 2026-11-29: direct OpenAI-compat rungs appended (owner-ordered,
+		// all keys already deployed): they fire only when the head fails,
+		// so this is additive recovery, never a behavior change on green.
+		// vireonix last: keyless free tier (no account), verified live.
 		"FALLBACK_L1": "off",
-		"FALLBACK_L2_PROVIDERS": "groq,google,google-direct",
+		"FALLBACK_L2_PROVIDERS": "groq,google,google-direct,regolo,routmy,anyapi,dreamprompting,experimentallabs,freemodel,opentyphoon,vireonix",
 		// Production flip 2026-11-20: use the in-Worker NER for anchored
 		// chunks. Ambiguous chunks still fall back to Workers AI (fail closed).
 		"TRUST_LOCAL_NER": "1",
@@ -121,7 +125,10 @@
 				// 2026-11-26): L1 stays off permanently (its only live
 				// rung was workers-ai; cerebras is 402-dead) and no
 				// workers-ai kind or model list may appear below.
-				"FALLBACK_L2_PROVIDERS": "regolo,groq,google-direct,routmy,anyapi,dreamprompting,experimentallabs,freemodel",
+				// 2026-11-29: appended opentyphoon (key was deployed but
+				// never listed) and vireonix (keyless free tier, verified
+				// live); tail-only additions, green-path unchanged.
+				"FALLBACK_L2_PROVIDERS": "regolo,groq,google-direct,routmy,anyapi,dreamprompting,experimentallabs,freemodel,opentyphoon,vireonix",
 				"FALLBACK_L1": "off",
 				// Staging-only latency experiment (2026-11-22): delayed hedge on
 				// synthesize. Lane l1 (Gemma) is explicit: staging has no

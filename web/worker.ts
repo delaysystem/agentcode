@@ -154,22 +154,79 @@ function linkedContext(variables:Record<string,any>,supplied:unknown) {
   return parsed;
 }
 
+const WEB_BUNDLE_MEM_CACHE = new Map<string, { bundle: string; description: string; policy: string }>();
+const WEB_BUNDLE_MEM_CACHE_MAX = 32;
+
+function webBundleEdgeCache(): Cache | null {
+  return typeof caches !== 'undefined' && (caches as unknown as { default?: Cache }).default
+    ? (caches as unknown as { default: Cache }).default
+    : null;
+}
+
+function webBundleCacheRequest(id: string): Request {
+  return new Request(`https://bundle-cache.internal/${encodeURIComponent(id)}`);
+}
+
+function setWebBundleMemCache(key: string, entry: { bundle: string; description: string; policy: string }) {
+  if (!WEB_BUNDLE_MEM_CACHE.has(key) && WEB_BUNDLE_MEM_CACHE.size >= WEB_BUNDLE_MEM_CACHE_MAX) {
+    const oldest = WEB_BUNDLE_MEM_CACHE.keys().next().value;
+    if (oldest !== undefined) WEB_BUNDLE_MEM_CACHE.delete(oldest);
+  }
+  WEB_BUNDLE_MEM_CACHE.set(key, entry);
+}
+
+async function putWebBundleEdgeCache(key: string, entry: { bundle: string; description: string; policy: string }) {
+  const edge = webBundleEdgeCache();
+  if (!edge) return;
+  await edge.put(
+    webBundleCacheRequest(key),
+    new Response(JSON.stringify(entry), {
+      headers: { 'content-type': 'application/json', 'cache-control': 'public, max-age=3600, immutable' },
+    })
+  ).catch(() => undefined);
+}
+
 /** Version-pinned compiled-bundle cache (see gateway_bundles). Reads and
  * writes fail soft: a missing table or corrupt row just means recompile. */
 async function readWebBundleCache(env:WebEnv,key:string):Promise<{bundle:any;description:any;policy:any}|null> {
   try {
+    const memHit = WEB_BUNDLE_MEM_CACHE.get(key);
+    if (memHit) {
+      const bundle = JSON.parse(memHit.bundle), description = JSON.parse(memHit.description), policy = JSON.parse(memHit.policy);
+      if (bundle && description && policy) return { bundle, description, policy };
+    }
+    const edge = webBundleEdgeCache();
+    if (edge) {
+      const edgeRes = await edge.match(webBundleCacheRequest(key)).catch(() => undefined);
+      if (edgeRes) {
+        const edgeHit = await edgeRes.json<{bundle:string;description:string;policy:string}>().catch(() => null);
+        if (edgeHit?.bundle && edgeHit?.description && edgeHit?.policy) {
+          const bundle = JSON.parse(edgeHit.bundle), description = JSON.parse(edgeHit.description), policy = JSON.parse(edgeHit.policy);
+          if (bundle && description && policy) {
+            setWebBundleMemCache(key, edgeHit);
+            return { bundle, description, policy };
+          }
+        }
+      }
+    }
     const row = await env.STATE.prepare('SELECT bundle, description, policy FROM web_bundles WHERE cache_key = ?').bind(key)
       .first<{bundle:string;description:string;policy:string}>();
     if (!row) return null;
     const bundle = JSON.parse(row.bundle), description = JSON.parse(row.description), policy = JSON.parse(row.policy);
     if (!bundle || !description || !policy) return null;
+    setWebBundleMemCache(key, row);
+    await putWebBundleEdgeCache(key, row);
     return { bundle, description, policy };
   } catch { return null; }
 }
 async function writeWebBundleCache(env:WebEnv,id:string,key:string,sourceId:string,bundle:any,description:any,policy:any) {
   try {
+    const bundleJson = JSON.stringify(bundle), descriptionJson = JSON.stringify(description), policyJson = JSON.stringify(policy);
     await env.STATE.prepare('INSERT OR REPLACE INTO web_bundles(cache_key, source_id, bundle_hash, bundle, description, policy, updated) VALUES(?,?,?,?,?,?,?)')
-      .bind(key, sourceId, String(bundle?.bundleHash ?? ''), JSON.stringify(bundle), JSON.stringify(description), JSON.stringify(policy), Date.now()).run();
+      .bind(key, sourceId, String(bundle?.bundleHash ?? ''), bundleJson, descriptionJson, policyJson, Date.now()).run();
+    const entry = { bundle: bundleJson, description: descriptionJson, policy: policyJson };
+    setWebBundleMemCache(key, entry);
+    await putWebBundleEdgeCache(key, entry);
   } catch (e) { wlog(env, '[web] ' + id + ' bundle-cache write skipped ' + (e instanceof Error ? e.message : String(e))); }
 }
 

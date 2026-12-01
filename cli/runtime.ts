@@ -21,6 +21,9 @@ import type { SignedWarmupBinding } from './sf-warmup.ts';
 import { buildAgentforceInput, actionFunction, expandRecordInfos, normalizeDateArguments, normalizeNumericArguments, userInputFunction, suppliedAgentforceProfile } from './agentforce-input.ts';
 
 const warmedCelBundles = new Set<string>();
+const SF_PREWARM_COOLDOWN_MS = 5 * 60_000;
+const sfPrewarmCooldown = new Map<string, number>();
+export const resetSfPrewarmCooldownForTests = () => { sfPrewarmCooldown.clear(); };
 
 type VerbatimMergeRequirement={value:string;fallback:'repair'|'append';visibility:'natural'|'internal'};
 function mergeRequirements(results:any[]):VerbatimMergeRequirement[] {
@@ -196,6 +199,12 @@ export class Runtime {
   private prewarmSfToken(s:Session) {
     try {
       if(this.bundle.policy.actionMode!=='real'||!s.sfOrg||!this.sfWarmup)return;
+      const cooldownKey=`${s.tenant}:${s.sfOrg}:${s.sfChannelId??''}`;
+      const now=Date.now();
+      const lastWarmed=sfPrewarmCooldown.get(cooldownKey);
+      if(lastWarmed!==undefined&&now-lastWarmed<SF_PREWARM_COOLDOWN_MS)return;
+      if(sfPrewarmCooldown.size>1_000)sfPrewarmCooldown.clear();
+      sfPrewarmCooldown.set(cooldownKey,now);
       const warm=this.sfWarmup();
       const span=this.trace.start('integration','SF token pre-warm',{org:s.sfOrg},this.execution?.replaying);
       const fired=s.sfChannelId
@@ -1047,6 +1056,7 @@ export class Runtime {
     let error:Error|null=null,previousModelError:string|null=null;
     for(let attempt=0;;attempt++) {
       let request:any=null,response:any,projected=false,requestProtected=false;
+      try{console.log(JSON.stringify({event:'model_call_start',operation,attempt:attempt+1,round}));}catch{}
       const span=this.trace.start('model-attempt',operation+' · attempt '+(attempt+1),{operation,input:this.activeState?.integrations?.inputPii?'Protected model input':input,round,historyTurns:Array.isArray(input?.history)?input.history.length:0,inputChars:JSON.stringify(input??null).length});
       const callStarted=Date.now();
       try {

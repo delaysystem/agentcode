@@ -1,6 +1,6 @@
 // Agentcode gateway Worker: curl-first, panel-authenticated access to the
-// agent runtime. SSE is the default realtime stream; WebSockets run through
-// the PartyKit SessionRoom Durable Object. Webhooks are HMAC-signed in and
+// agent runtime. WebSockets and SSE run through the PartyKit SessionRoom
+// Durable Object. Webhooks are HMAC-signed in and
 // out and delivered through Queues. See README.gateway.md.
 import { routePartykitRequest } from 'partyserver';
 import { hash } from '../cli/common.ts';
@@ -8,8 +8,8 @@ import { VERSION } from '../cli/common.ts';
 import { HttpError, httpError, type GatewayEnv, type GatewayQueueMessage, type PanelIdentity } from './gateway-env.ts';
 import {
   acceptWebhook, checkRateLimit, closeSession, configureSession, continueStub, createChannel,
-  createSession, deleteChannel, deliverEvent, enqueueCronChannels, eraseSubject, getGatewaySession,
-  getSnapshot, getTurns, listChannels, listScripts, listSfAgents, processCron, processWebhook, publishSessionEventBestEffort,
+  createSession, deleteChannel, deliverEvent, eraseSubject, getGatewaySession,
+  getSnapshot, getTurns, listChannels, listScripts, listSfAgents, processWebhook, publishSessionEventBestEffort,
   readBounded, requireAuth, runMessage, verifyWebhook,
 } from './gateway-core.ts';
 import { SessionRoom } from './session-room.ts';
@@ -247,7 +247,6 @@ export default {
           if (!message.body.event) { message.ack(); continue; }
           await processWebhook(env, { tenant: message.body.tenant, channelId: message.body.channelId, event: message.body.event });
         }
-        else if (message.body.kind === 'cron') await processCron(env, message.body);
         message.ack();
       } catch (e) {
         console.error(JSON.stringify({ level: 'error', event: 'gateway_queue_failed', error: (e as Error).message }));
@@ -256,12 +255,9 @@ export default {
     }
   },
 
-  async scheduled(_controller: ScheduledController, env: GatewayEnv, ctx: ExecutionContext): Promise<void> {
-    ctx.waitUntil(enqueueCronChannels(env).then((count) => {
-      if (count) console.log(JSON.stringify({ level: 'info', event: 'gateway_cron_enqueued', channels: count }));
-    }));
-    // F15 retention: best-effort batch purge piggybacked on the cron tick.
-    // Isolated so a purge failure never breaks channel enqueue.
+  async scheduled(controller: ScheduledController, env: GatewayEnv): Promise<void> {
+    // The previous minute trigger may still fire while the hourly schedule propagates.
+    if (new Date(controller.scheduledTime).getUTCMinutes() !== 0) return;
     try {
       const purged = await purgeOldWebhookEvents(env.STATE);
       if (purged.events > 0 || purged.idempotency > 0) {

@@ -1,8 +1,7 @@
 /// <reference types="@cloudflare/workers-types" />
 // F15 retention: TTL purge for gateway_webhook_events, previously write-mostly
-// with no readers and no cleanup. Runs piggybacked on the existing per-minute
-// gateway cron tick (see scheduled() in index.ts): one small batch per tick
-// drains quietly with no new state table and no daily write spike. Idle ticks
+// with no readers and no cleanup. The hourly gateway cron runs one small batch
+// per tick to spread cleanup throughout the day. Idle ticks
 // pay a single indexed seek that matches zero rows.
 //
 // A row is purgeable only when BOTH created and updated are older than
@@ -17,7 +16,7 @@
 //     either stamp, whatever the status.
 
 export const WEBHOOK_EVENT_RETENTION_MS = 7 * 24 * 60 * 60 * 1000;
-// Victim rows per cron tick. 1440 ticks/day x 500 = 720k rows/day drain,
+// Victim rows per cron tick. 24 ticks/day x 500 = 12k rows/day drain,
 // far above webhook volume; each batch is one indexed statement.
 export const WEBHOOK_EVENT_RETENTION_BATCH_LIMIT = 500;
 

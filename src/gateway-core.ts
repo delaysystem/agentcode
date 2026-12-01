@@ -129,19 +129,24 @@ export async function requireAuth(env: GatewayEnv, request: Request): Promise<Pa
 
 /* ---------------------------------------------------------- rate limiting */
 
-export async function checkRateLimit(env: GatewayEnv, key: string, limit: number) {
+const RATE_LIMIT_MAP_MAX = 5_000;
+const rateLimits = new Map<string, { windowStart: number; count: number }>();
+
+const TRUST_WARMUP_COOLDOWN_MS = 5 * 60_000;
+let lastTrustWarmupAt = 0;
+
+export async function checkRateLimit(_env: GatewayEnv, key: string, limit: number) {
   const windowStart = Math.floor(Date.now() / 60_000);
-  const row = await env.STATE.prepare(
-    `INSERT INTO gateway_rate_limits(rate_key, window_start, count) VALUES(?,?,1)
-     ON CONFLICT(rate_key) DO UPDATE SET
-       count = CASE WHEN window_start = excluded.window_start THEN count + 1 ELSE 1 END,
-       window_start = excluded.window_start
-     RETURNING count`
-  ).bind(key, windowStart).first<{ count: number }>();
-  if ((row?.count ?? 1) === 1) {
-    await env.STATE.prepare('DELETE FROM gateway_rate_limits WHERE window_start < ?').bind(windowStart - 60).run();
+  if (rateLimits.size > RATE_LIMIT_MAP_MAX) {
+    for (const [k, v] of rateLimits) {
+      if (v.windowStart < windowStart) rateLimits.delete(k);
+    }
+    if (rateLimits.size > RATE_LIMIT_MAP_MAX) rateLimits.clear();
   }
-  if ((row?.count ?? 1) > limit) throw httpError(429, 'RATE_LIMITED');
+  const existing = rateLimits.get(key);
+  const count = existing && existing.windowStart === windowStart ? existing.count + 1 : 1;
+  rateLimits.set(key, { windowStart, count });
+  if (count > limit) throw httpError(429, 'RATE_LIMITED');
 }
 
 /* -------------------------------------------------------------- scripts */
@@ -225,6 +230,35 @@ export type ActionMode = 'auto' | 'console' | 'live' | 'real';
 const BUNDLE_MEM_CACHE = new Map<string, { bundle: string; description: string }>();
 const BUNDLE_MEM_CACHE_MAX = 32;
 
+function bundleEdgeCache(): Cache | null {
+  return typeof caches !== 'undefined' && (caches as unknown as { default?: Cache }).default
+    ? (caches as unknown as { default: Cache }).default
+    : null;
+}
+
+function bundleCacheRequest(id: string): Request {
+  return new Request(`https://bundle-cache.internal/${encodeURIComponent(id)}`);
+}
+
+function setBundleMemCache(cacheKey: string, entry: { bundle: string; description: string }) {
+  if (!BUNDLE_MEM_CACHE.has(cacheKey) && BUNDLE_MEM_CACHE.size >= BUNDLE_MEM_CACHE_MAX) {
+    const oldest = BUNDLE_MEM_CACHE.keys().next().value;
+    if (oldest !== undefined) BUNDLE_MEM_CACHE.delete(oldest);
+  }
+  BUNDLE_MEM_CACHE.set(cacheKey, entry);
+}
+
+async function putBundleEdgeCache(cacheKey: string, entry: { bundle: string; description: string }) {
+  const edge = bundleEdgeCache();
+  if (!edge) return;
+  await edge.put(
+    bundleCacheRequest(cacheKey),
+    new Response(JSON.stringify(entry), {
+      headers: { 'content-type': 'application/json', 'cache-control': 'public, max-age=3600, immutable' },
+    })
+  ).catch(() => undefined);
+}
+
 export async function compileFor(env: GatewayEnv, found: CorpusSource, requestedMode?: string, opts?: { metadata?: Record<string, string>; contentHash?: string; excludedReferences?: string[] }) {
   const providerKind: string = env.GATEWAY_PROVIDER ?? 'groq';
   if (providerKind !== 'google' && providerKind !== 'google-direct' && providerKind !== 'groq' && providerKind !== 'workers-ai') throw httpError(500, 'GATEWAY_PROVIDER_INVALID');
@@ -237,14 +271,22 @@ export async function compileFor(env: GatewayEnv, found: CorpusSource, requested
   const cacheKey = bundleCacheKey({ source: found.id, content: contentHash, actionMode, provider: providerKind, celEngine: CEL_ENGINE_VERSION, irVersion: IR_VERSION });
   const memHit = BUNDLE_MEM_CACHE.get(cacheKey);
   if (memHit) return { bundle: JSON.parse(memHit.bundle), description: JSON.parse(memHit.description), actionMode };
+  const edge = bundleEdgeCache();
+  if (edge) {
+    const edgeRes = await edge.match(bundleCacheRequest(cacheKey)).catch(() => undefined);
+    if (edgeRes) {
+      const edgeHit = await edgeRes.json<{ bundle: string; description: string }>().catch(() => null);
+      if (edgeHit?.bundle && edgeHit?.description) {
+        setBundleMemCache(cacheKey, edgeHit);
+        return { bundle: JSON.parse(edgeHit.bundle), description: JSON.parse(edgeHit.description), actionMode };
+      }
+    }
+  }
   const cached = await env.STATE.prepare('SELECT bundle, description FROM gateway_bundles WHERE cache_key = ?').bind(cacheKey)
     .first<{ bundle: string; description: string }>().catch(() => null);
   if (cached) {
-    if (!BUNDLE_MEM_CACHE.has(cacheKey) && BUNDLE_MEM_CACHE.size >= BUNDLE_MEM_CACHE_MAX) {
-      const oldest = BUNDLE_MEM_CACHE.keys().next().value;
-      if (oldest !== undefined) BUNDLE_MEM_CACHE.delete(oldest);
-    }
-    BUNDLE_MEM_CACHE.set(cacheKey, cached);
+    setBundleMemCache(cacheKey, cached);
+    await putBundleEdgeCache(cacheKey, cached);
     return { bundle: JSON.parse(cached.bundle), description: JSON.parse(cached.description), actionMode };
   }
   // Synthetic sources (Salesforce snapshots) inject their file map; corpus sources read the build-time bundle.
@@ -277,8 +319,13 @@ export async function compileFor(env: GatewayEnv, found: CorpusSource, requested
   if (!compiled.bundle) {
     throw httpError(400, 'COMPILATION_REJECTED: ' + JSON.stringify(compiled.diagnostics?.filter((d: { severity: string }) => d.severity === 'error') ?? []));
   }
+  const bundleJson = JSON.stringify(compiled.bundle);
+  const descriptionJson = JSON.stringify(description0.description);
   await env.STATE.prepare('INSERT OR REPLACE INTO gateway_bundles(cache_key, source_id, bundle_hash, bundle, description, updated) VALUES(?,?,?,?,?,?)')
-    .bind(cacheKey, found.id, compiled.bundle.bundleHash, JSON.stringify(compiled.bundle), JSON.stringify(description0.description), Date.now()).run();
+    .bind(cacheKey, found.id, compiled.bundle.bundleHash, bundleJson, descriptionJson, Date.now()).run();
+  const entry = { bundle: bundleJson, description: descriptionJson };
+  setBundleMemCache(cacheKey, entry);
+  await putBundleEdgeCache(cacheKey, entry);
   return { bundle: compiled.bundle, description: description0.description, actionMode };
 }
 
@@ -355,19 +402,24 @@ export interface CreateSessionInput {
 export async function createSession(env: GatewayEnv, identity: PanelIdentity, input: CreateSessionInput, scriptFromHeader?: string | null) {
   const scriptRef = input.agentScript ?? scriptFromHeader ?? undefined;
   if (input.sfAuth != null && scriptRef !== undefined) throw httpError(400, 'SF_AUTH_SOURCE_CONFLICT');
+  const csStart = Date.now();
+  const csMark = (phase: string) => { try { console.log(JSON.stringify({ event: 'create_phase', phase, ms: Date.now() - csStart, subject: typeof input.subject === 'string' ? input.subject.slice(0, 8) : null })); } catch {} };
   let found: CorpusSource;
   let sfSource: { metadata: Record<string, string>; sha: string; excludedReferences: string[] } | undefined;
   if (input.sfAuth != null) {
     const resolved = await resolveSfScript(env, identity.teamId, input.sfAuth);
+    csMark('resolveSfScript');
     found = resolved.source;
     sfSource = resolved;
   } else {
     found = await resolveScript(scriptRef);
+    csMark('resolveScript');
   }
   const subject = typeof input.subject === 'string' && input.subject.trim() ? input.subject.trim().slice(0, 256) : identity.userId;
   const channel = typeof input.channel === 'string' && input.channel.trim() ? input.channel.trim().slice(0, 128) : 'curl';
   const { bundle, description } = await compileFor(env, found, input.actionMode,
     sfSource ? { metadata: sfSource.metadata, contentHash: sfSource.sha, excludedReferences: sfSource.excludedReferences } : undefined);
+  csMark('compileFor');
   const dropped: string[] = [];
   const linked = linkedContext(description.variables, input.linked,
     input.linkedDropUnknown === true ? { dropUnknown: true, dropped } : undefined);
@@ -404,14 +456,21 @@ export async function createSession(env: GatewayEnv, identity: PanelIdentity, in
   };
   // Trust warmup rides in parallel with session init: first turns otherwise
   // pay full cold-start (~7s) on the trust/NER isolates. Fail-open (the
-  // warmer never throws) and gated on trust lanes + bindings + kill switch.
-  const warming = trustWarmupAllowed(env as unknown as Parameters<typeof warmTrustPath>[0], request.integrations)
+  // warmer never throws) and gated on trust lanes + bindings + kill switch,
+  // with a 5-minute isolate-local cooldown to avoid redundant RPCs.
+  const now = Date.now();
+  const shouldWarmTrust =
+    now - lastTrustWarmupAt >= TRUST_WARMUP_COOLDOWN_MS &&
+    trustWarmupAllowed(env as unknown as Parameters<typeof warmTrustPath>[0], request.integrations);
+  if (shouldWarmTrust) lastTrustWarmupAt = now;
+  const warming = shouldWarmTrust
     ? warmTrustPath(env as unknown as Parameters<typeof warmTrustPath>[0])
     : null;
   const [result] = await Promise.all([
     cmd(env, 'run', { ...request, resume: undefined, messages: [], ...(input.mockWait === true ? { mockWait: true } : {}) }),
     warming,
   ]);
+  csMark('runInit');
   if (result.summary?.outcome === 'FAILED') throw httpError(500, 'SESSION_INIT_FAILED');
   const id = crypto.randomUUID();
   const session: GatewaySession = { id, workerSession: result.sessionId, bundle, tenant: identity.teamId, context, request, agentScript: found.id };
@@ -528,7 +587,7 @@ async function decryptChannelSecret(env: GatewayEnv, ciphertext: string) {
 
 export interface ChannelRow {
   id: string; tenant: string; name: string; agent_script: string; action_mode: string;
-  default_subject: string; callback_url: string | null; secret_ciphertext: string; cron_enabled: number;
+  default_subject: string; callback_url: string | null; secret_ciphertext: string;
   integrations: string | null;
 }
 
@@ -580,26 +639,25 @@ export async function createChannel(env: GatewayEnv, identity: PanelIdentity, in
     generated = true;
   }
   const { bundle } = await compileFor(env, found, input.actionMode);
-  const cronEnabled = Object.values<any>(bundle.nativeProgram?.triggers ?? {}).some((t) => t.schedule) ? 1 : 0;
   const settings = integrationSettings(input.integrations ?? {}, { ...defaultIntegrations, routingRules: bundle.policy.handoffRoutingRules ?? '' });
   const id = crypto.randomUUID();
   try {
-    await env.STATE.prepare('INSERT INTO gateway_channels(id, tenant, name, agent_script, action_mode, default_subject, callback_url, secret_ciphertext, cron_enabled, integrations, created) VALUES(?,?,?,?,?,?,?,?,?,?,?)')
+    await env.STATE.prepare('INSERT INTO gateway_channels(id, tenant, name, agent_script, action_mode, default_subject, callback_url, secret_ciphertext, integrations, created) VALUES(?,?,?,?,?,?,?,?,?,?)')
       .bind(id, identity.teamId, name, found.id, bundle.policy.actionMode === 'console' ? 'console' : bundle.policy.actionMode === 'real' ? 'real' : 'live',
         typeof input.subject === 'string' && input.subject.trim() ? input.subject.trim().slice(0, 256) : identity.userId,
-        callbackUrl, await encryptChannelSecret(env, secret), cronEnabled, JSON.stringify(settings), Date.now()).run();
+        callbackUrl, await encryptChannelSecret(env, secret), JSON.stringify(settings), Date.now()).run();
   } catch {
     throw httpError(409, 'CHANNEL_EXISTS');
   }
   return {
-    id, channel: name, agentScript: found.id, cronEnabled: cronEnabled === 1, integrations: settings,
+    id, channel: name, agentScript: found.id, cronEnabled: false, integrations: settings,
     webhookPath: '/v1/webhooks/' + id,
     ...(generated ? { webhookSecret: secret } : { webhookSecretProvided: true }),
   };
 }
 
 export async function listChannels(env: GatewayEnv, identity: PanelIdentity) {
-  const rows = await env.STATE.prepare('SELECT id, name, agent_script, action_mode, default_subject, callback_url, cron_enabled, integrations, created FROM gateway_channels WHERE tenant = ? ORDER BY created')
+  const rows = await env.STATE.prepare('SELECT id, name, agent_script, action_mode, default_subject, callback_url, 0 AS cron_enabled, integrations, created FROM gateway_channels WHERE tenant = ? ORDER BY created')
     .bind(identity.teamId).all<Record<string, unknown>>();
   return rows.results.map((row) => ({ ...row, integrations: channelIntegrations(row as unknown as ChannelRow) ?? null, webhookPath: '/v1/webhooks/' + row.id }));
 }
@@ -733,30 +791,3 @@ export async function processWebhook(env: GatewayEnv, message: { tenant: string;
     throw e;
   }
 }
-
-export async function processCron(env: GatewayEnv, message: { tenant: string; channelId: string }) {
-  const channel = await getChannelById(env, message.channelId);
-  if (!channel || channel.tenant !== message.tenant || !channel.cron_enabled) return;
-  const secret = await decryptChannelSecret(env, channel.secret_ciphertext);
-  const identity: PanelIdentity = { userId: channel.default_subject, email: '', name: '', teamId: channel.tenant, teamName: '' };
-  const conversations = await env.STATE.prepare('SELECT gateway_session_id FROM gateway_conversations WHERE tenant = ? AND channel_id = ? LIMIT 100')
-    .bind(channel.tenant, channel.id).all<{ gateway_session_id: string }>();
-  for (const row of conversations.results) {
-    const session = await getGatewaySession(env, identity, row.gateway_session_id);
-    const result = await cmd(env, 'cron', { bundle: session.bundle, tenant: channel.tenant, context: session.context, inputs: {} });
-    for (const delivery of result.deliveries ?? []) {
-      await publishSessionEventBestEffort(env, session.id, { type: 'turn', source: 'cron', sessionId: session.id, turn: delivery.turn });
-      await sendCallback(env, channel, secret, {
-        channel: channel.name, sessionId: session.id, status: delivery.turn?.failure ? 'FAILURE' : 'DELIVERED',
-        trigger: delivery.trigger, reply: delivery.turn?.turnOutput?.conversationalText ?? null,
-      }, 'cron:' + delivery.trigger + ':' + session.id + ':' + Math.floor(Date.now() / 60_000));
-    }
-  }
-}
-
-export async function enqueueCronChannels(env: GatewayEnv) {
-  const rows = await env.STATE.prepare('SELECT id, tenant FROM gateway_channels WHERE cron_enabled = 1 LIMIT 100').all<{ id: string; tenant: string }>();
-  for (const row of rows.results) await env.GATEWAY_QUEUE.send({ kind: 'cron', tenant: row.tenant, channelId: row.id });
-  return rows.results.length;
-}
-

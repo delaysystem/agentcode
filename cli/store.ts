@@ -442,7 +442,13 @@ export class Store {
   async verify(tenant: string,id: string) {
     const rows=await this.db.prepare('SELECT sequence,payload,hash FROM decisions WHERE tenant=? AND session=? ORDER BY sequence').bind(this.token(tenant),id).all<any>();
     let previous='genesis',sequence=0;
-    for(const row of rows.results) { const value=JSON.parse(row.payload); assert(row.sequence===++sequence && value.previousHash===previous && this.token(canonical(value))===row.hash,'TRACE_INTEGRITY_FAILED'); previous=row.hash; }
+    for (const row of rows.results) {
+      const value = JSON.parse(row.payload);
+      // Saves store canonical JSON. Older equivalent encodings still verify through canonicalization.
+      assert(row.sequence === ++sequence && value.previousHash === previous &&
+        (this.token(row.payload) === row.hash || this.token(canonical(value)) === row.hash), 'TRACE_INTEGRITY_FAILED');
+      previous = row.hash;
+    }
     return {entries:sequence,head:previous};
   }
 }

@@ -130,10 +130,12 @@ export const REGOLO_MODEL='qwen3.8-27b';
 export const REGOLO_BASE='https://api.regolo.ai/v1';
 export const FREEMODEL_MODEL='gpt-6-luna';
 export const FREEMODEL_BASE='https://freemodel.in/v1';
+export const VIREONIX_MODEL='auto';
+export const VIREONIX_BASE='https://vireonix.ai/v1';
 /** kind -> key env var, direct base, pinned model. All seven speak
  * OpenAI chat/completions + json_schema, so OpenAiCompatProvider direct
  * carries them with no custom schema class. */
-export const DIRECT_OPENAI_LADDER_RUNGS:Record<string,{key:string;base:string;model:string}>={
+export const DIRECT_OPENAI_LADDER_RUNGS:Record<string,{key:string;base:string;model:string;keyless?:boolean}>={
   opentyphoon:{key:'OPENTYPHOON',base:OPENTYPHOON_BASE,model:OPENTYPHOON_MODEL},
   routmy:{key:'ROUTMY',base:ROUTMY_BASE,model:ROUTMY_MODEL},
   experimentallabs:{key:'EXPERIMENTALLABS',base:EXPERIMENTALLABS_BASE,model:EXPERIMENTALLABS_MODEL},
@@ -141,6 +143,7 @@ export const DIRECT_OPENAI_LADDER_RUNGS:Record<string,{key:string;base:string;mo
   dreamprompting:{key:'DREAMPROMPTING',base:DREAMPROMPTING_BASE,model:DREAMPROMPTING_MODEL},
   regolo:{key:'REGOLO',base:REGOLO_BASE,model:REGOLO_MODEL},
   freemodel:{key:'FREEMODEL',base:FREEMODEL_BASE,model:FREEMODEL_MODEL},
+  vireonix:{key:'VIREONIX_API_KEY',base:VIREONIX_BASE,model:VIREONIX_MODEL,keyless:true},
 };
 export class GoogleProvider extends JsonReasoningProvider {
   provider='cloudflare-ai-gateway/google-ai-studio';
@@ -286,16 +289,19 @@ export class OpenAiCompatProvider extends JsonReasoningProvider {
   readonly model:string;
   private gatewayProvider:string|null;
   private directBase:string|null;
-  constructor(private apiKey:string|undefined,model:string,baseUrl:string|null,gatewayProvider:string|null,private ai?:Ai,private gatewayId='default'){super();assert(apiKey&&apiKey.trim(),'BYOK_KEY_REQUIRED');assert(/^[a-zA-Z0-9._/:~-]{1,128}$/.test(model),'BYOK_MODEL_INVALID');assert(gatewayProvider||baseUrl,'BYOK_TRANSPORT_INVALID');if(gatewayProvider){assert(ai&&typeof ai.gateway==='function','AI_GATEWAY_BINDING_REQUIRED');assert(/^[a-zA-Z0-9_-]{1,64}$/.test(gatewayId),'AI_GATEWAY_ID_INVALID');}this.model=model;this.gatewayProvider=gatewayProvider;this.directBase=baseUrl;}
+  constructor(private apiKey:string|undefined,model:string,baseUrl:string|null,gatewayProvider:string|null,private ai?:Ai,private gatewayId='default',private authMode:'bearer'|'none'='bearer'){super();if(authMode==='bearer')assert(apiKey&&apiKey.trim(),'BYOK_KEY_REQUIRED');assert(/^[a-zA-Z0-9._/:~-]{1,128}$/.test(model),'BYOK_MODEL_INVALID');assert(gatewayProvider||baseUrl,'BYOK_TRANSPORT_INVALID');if(gatewayProvider){assert(ai&&typeof ai.gateway==='function','AI_GATEWAY_BINDING_REQUIRED');assert(/^[a-zA-Z0-9_-]{1,64}$/.test(gatewayId),'AI_GATEWAY_ID_INVALID');}this.model=model;this.gatewayProvider=gatewayProvider;this.directBase=baseUrl;}
   protected async request(parameters:any){
     const body={model:this.model,messages:parameters.messages,temperature:parameters.temperature,max_completion_tokens:parameters.max_completion_tokens,response_format:parameters.response_format};
     const transport={request:body,response:null as any,status:null as number|null};
     if(this.lastExchange)this.lastExchange.transport=transport;
     let response:Response;
+    const headers:Record<string,string>=this.authMode==='none'||!this.apiKey?.trim()
+      ?{'Content-Type':'application/json'}
+      :{'Authorization':'Bearer '+this.apiKey!,'Content-Type':'application/json'};
     try{
       response=this.gatewayProvider
-        ?await this.ai!.gateway(this.gatewayId).run({provider:this.gatewayProvider,endpoint:'chat/completions',headers:{'Authorization':'Bearer '+this.apiKey!,'Content-Type':'application/json'},query:body},{gateway:{id:this.gatewayId,skipCache:true,collectLog:false},signal:AbortSignal.timeout(60000)})
-        :await fetch(this.directBase!+'/chat/completions',{method:'POST',headers:{'Authorization':'Bearer '+this.apiKey!,'Content-Type':'application/json'},body:JSON.stringify(body),signal:AbortSignal.timeout(60000)});
+        ?await this.ai!.gateway(this.gatewayId).run({provider:this.gatewayProvider,endpoint:'chat/completions',headers,query:body},{gateway:{id:this.gatewayId,skipCache:true,collectLog:false},signal:AbortSignal.timeout(60000)})
+        :await fetch(this.directBase!+'/chat/completions',{method:'POST',headers,body:JSON.stringify(body),signal:AbortSignal.timeout(60000)});
     }catch(e){throw new Error((e as Error).name==='TimeoutError'?'BYOK_TIMEOUT':'BYOK_NETWORK_ERROR');}
     transport.status=response.status;
     if(!response.ok){const failure=await response.json().catch(()=>null) as any;transport.response=failure;const message=String(failure?.error?.message??'');const category=/json[\s_-]*schema|response_format/i.test(message)?'_SCHEMA_REJECTED':/invalid api key|authentication|unauthorized/i.test(message)?'_KEY_REJECTED':/model/i.test(message)&&/not found|does not exist|decommissioned/i.test(message)?'_MODEL_REJECTED':/rate.?limit|quota|429/i.test(message)?'_RATE_LIMIT':'';throw new Error('BYOK_HTTP_'+response.status+category);}

@@ -1,6 +1,10 @@
-import { expect, test } from 'bun:test';
-import { Runtime } from '../cli/runtime.ts';
+import { beforeEach, expect, test } from 'bun:test';
+import { Runtime, resetSfPrewarmCooldownForTests } from '../cli/runtime.ts';
 import { hash } from '../cli/common.ts';
+
+beforeEach(() => {
+  resetSfPrewarmCooldownForTests();
+});
 
 const ORG = '00DEc00000oShN3MAK';
 const CHANNEL = '0MjEc0000015tWLKAY';
@@ -80,4 +84,12 @@ test('prewarm skips console mode, missing org, and missing factory', () => {
   runtimeFor('real', factory).prewarmSfToken({ ...sfSession(), sfOrg: undefined });
   runtimeFor('real', undefined).prewarmSfToken(sfSession());
   expect(calls).toBe(0);
+});
+
+test('prewarm throttles repeated calls for the same org/channel within the 5-minute cooldown', () => {
+  let calls = 0;
+  const runtime = runtimeFor('real', () => ({ warmToken: async () => { calls++; }, warmTokenForOrg: async () => { calls++; } }));
+  runtime.prewarmSfToken(sfSession());
+  runtime.prewarmSfToken(sfSession());
+  expect(calls).toBe(1);
 });

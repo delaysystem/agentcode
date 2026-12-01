@@ -34,6 +34,8 @@ DREAMPROMPTING=""
 REGOLO=""
 # FreeModel gpt-6-luna at https://freemodel.in/v1
 FREEMODEL=""
+# Vireonix auto router at https://vireonix.ai/v1 (keyless free tier; key reserved for a future paid tier)
+VIREONIX_API_KEY=""
 # The default gateway is created automatically on first authenticated use.
 # Optionally select an existing gateway in the same Wrangler account.
 # CLOUDFLARE_AI_GATEWAY_ID="default"
