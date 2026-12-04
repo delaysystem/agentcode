@@ -55,7 +55,7 @@
     "wrangler": "4.147.0"
   },
   "dependencies": {
-    "@types/bun": "^1.4.2",
+    "@types/bun": "^1.4.5",
     "ajv": "^8.20.0",
     "ajv-formats": "^3.0.1",
     "fast-xml-parser": "^5.11.2",
